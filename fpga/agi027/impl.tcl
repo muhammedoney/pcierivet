@@ -6,6 +6,10 @@
 #
 #   fpga\agi027\impl.cmd
 
+# Line-buffer so batch progress shows in the console as each stage runs.
+fconfigure stdout -buffering line
+fconfigure stderr -buffering line
+
 set script_dir [file normalize [file dirname [info script]]]
 set qpf [file join $script_dir build rivet_agi027.qpf]
 
