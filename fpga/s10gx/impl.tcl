@@ -1,7 +1,7 @@
 # Copyright 2026 Rivet contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Compile the Stratix 10 controller-only project: synthesis, fit, timing, assembly.
+# Compile the DK-DEV-1SGX-H-A Gen2 x4 Endpoint: synthesis, fit, timing, assembly.
 # Does not create the project. A missing license fails synthesis.
 #
 #   fpga\s10gx\impl.cmd

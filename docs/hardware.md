@@ -31,7 +31,7 @@ Full rationale, PG239 device list, and PHY mapping: [boards.md](boards.md). The 
 
 `fpga/agi027/` is a Quartus compile check of the soft controller on a DK-DEV-AGI027-RA-B (AGIB027R29A1E1VB). It is not a board PHY: the kit edge is R-tile PIPE SerDes.
 
-`fpga/s10gx/` is the same compile check on the Stratix 10 GX FPGA Development Kit device (1SG280HU2F50E2VG). Pins stay virtual until a board name is confirmed.
+`fpga/s10gx/` is the Gen2 ×4 Endpoint for the Stratix 10 GX H-tile kit DK-DEV-1SGX-H-A (1SG280HU2F50E2VG): soft controller plus H-tile Native PHY in PIPE mode.
 
 ## Sponsorship / lab status
 

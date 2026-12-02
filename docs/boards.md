@@ -75,6 +75,6 @@ Lab project: `fpga/vmk180/create_project.tcl` (part **XCVM1802-VSVA2197-2MP-E-S*
 
 `fpga/agi027/` targets the **DK-DEV-AGI027-RA-B** (device **AGIB027R29A1E1VB**) only to elaborate `rivet_pcie_ctrl`. The kit PCIe edge is R-tile 14C PIPE 5.1 SerDes, not 16-bit Gen2 PIPE, so the project assigns no edge pins. See `fpga/agi027/README.md`. The Quartus project directory is `fpga/agi027/build/` (gitignored).
 
-## Stratix 10 GX compile check
+## Stratix 10 GX H-tile kit (DK-DEV-1SGX-H-A)
 
-`fpga/s10gx/` targets the **Stratix 10 GX FPGA Development Kit** device **1SG280HU2F50E2VG** only to elaborate `rivet_pcie_ctrl`. Edge pins stay unassigned until a board name is confirmed. See `fpga/s10gx/README.md`. The Quartus project directory is `fpga/s10gx/build/` (gitignored).
+`fpga/s10gx/` is the Gen2 ×4 Endpoint for **DK-DEV-1SGX-H-A** (device **1SG280HU2F50E2VG**). The shell is `rivet_pcie_ctrl` plus `rivet_pcie_phy_s10` (H-tile Native PHY in 16-bit PIPE mode, fPLL, and Reset Release IP) and `rivet_tl_pio_app`. Lanes 0–3 use the PCIe edge. Generated IP stays in `fpga/s10gx/build/` (gitignored). See `fpga/s10gx/README.md`.

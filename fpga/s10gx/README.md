@@ -1,17 +1,31 @@
-# Stratix 10 GX controller compile
+# Stratix 10 GX H-tile Endpoint (DK-DEV-1SGX-H-A)
 
-Quartus project for a compile check of the default Gen2 ×4 soft controller on the Stratix 10 GX FPGA Development Kit device. Gen3 and Gen4 x4 are closed in simulation; this project does not elaborate them.
+Gen2 ×4 Endpoint for the Stratix 10 GX H-tile development kit. The shell matches `rivet_pcie`: `rivet_pcie_ctrl` plus a family PHY. The PHY is the H-tile Native PHY in 16-bit PCIe PIPE mode, with an fPLL and the Reset Release IP.
 
 | Item | Value |
 |------|-------|
-| Kit | Stratix 10 GX FPGA Development Kit |
+| Kit | DK-DEV-1SGX-H-A |
 | Device | 1SG280HU2F50E2VG |
 | Top | `rivet_s10gx_ep` |
-| What is compiled | `rivet_pcie_ctrl` (`MODE=EP`, `GEN=2`, `LANES=4`) plus `rivet_tl_pio_app` |
+| Controller | `rivet_pcie_ctrl` (`MODE=EP`, `GEN=2`, `LANES=4`, 16-bit PIPE) |
+| PHY | `rtl/phy/stratix/rivet_pcie_phy_s10.sv` |
+| Application | `rivet_tl_pio_app` (BAR0 Mem32). RQ/RC idle |
 
-The part is the device Quartus ships with that kit. `clk`, `reset_n`, and `led` are virtual pins. `clk` is constrained at 4.000 ns, the Gen2 16-bit PIPE period. RX PIPE is held in electrical idle. Edge pins stay unassigned until a board name is confirmed.
+`rivet_pcie` is unchanged. That top takes `pclk` in, and this PHY produces `pclk` from the bonding-master `tx_clkout`.
 
-This is not a bitstream for the slot, and it does not instantiate an H-tile PHY.
+## Pins
+
+Lanes 0–3 of the PCIe edge. Set the kit width switch to ×4.
+
+| Signal | Pin | I/O standard |
+|--------|-----|--------------|
+| `refclk` / `refclk(n)` | AK41 / AK40 | HCSL, 100 MHz |
+| `perst_n` | AJ34 | 3.0 V LVCMOS, active-low |
+| `tx_serial[0:3]` | BJ46, BF45, BG47, BE47 | High Speed Differential I/O |
+| `rx_serial[0:3]` | BH41, BJ43, BG43, BE43 | High Speed Differential I/O |
+| `led[0:3]` | B19, E17, D18, D19 | 1.8 V |
+
+`led[0]` is `link_up`, `led[1]` is L0, `led[2]` is a heartbeat, `led[3]` is PIPE activity.
 
 ## Create and compile
 
@@ -22,4 +36,6 @@ fpga\s10gx\create_project.cmd
 fpga\s10gx\impl.cmd
 ```
 
-`create_project.cmd` writes `fpga/s10gx/build/rivet_s10gx.qpf` (gitignored). `impl.cmd` runs synthesis, fit, timing, and assembly, and prints each step in the console. Quartus also writes its own logs under `fpga/s10gx/build/`.
+`create_project.cmd` writes `fpga/s10gx/build/rivet_s10gx.qpf` (gitignored). If the PHY wrappers are missing it runs `fpga/s10gx/ip/create_phy.tcl` and generates the three IP files. Those files stay under `fpga/s10gx/build/ip/` and are not committed. `impl.cmd` runs synthesis, fit, timing, and assembly.
+
+The Reset Release IP is in the PHY wrapper. Its `ninit_done` output is what clears Quartus critical warning 20615.

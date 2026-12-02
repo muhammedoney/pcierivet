@@ -1,22 +1,53 @@
 // Copyright 2026 Rivet contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Stratix 10 GX FPGA Development Kit compile check: Gen2 x4 soft
-// controller on 1SG280HU2F50E2VG. clk, reset_n, and led are virtual
-// pins. RX PIPE is held in electrical idle. No H-tile PHY.
+// DK-DEV-1SGX-H-A Endpoint: Rivet Gen2 x4 controller plus the H-tile
+// PIPE PHY (rivet_pcie_phy_s10). Config completions stay inside the
+// controller. BAR0 Mem32 uses rivet_tl_pio_app. Requester (RQ/RC) is idle.
+//
+// refclk is the edge 100 MHz HCSL reference (P AK41, N AK40).
+// perst_n is the edge PERST# (AJ34, active-low).
+// Serial lanes 0-3 are the PCIe edge. Set the kit width switch to x4.
 
 module rivet_s10gx_ep (
-  input  logic       clk,
-  input  logic       reset_n,
+  input  logic       refclk,
+  input  logic       perst_n,
+  output logic [3:0] tx_serial,
+  input  logic [3:0] rx_serial,
   output logic [3:0] led
 );
 
   localparam int unsigned LANES           = 4;
   localparam int unsigned PIPE_DATA_WIDTH = 16;
 
-  logic [23:0] hb_q;
+  logic        pclk;
+  logic        phy_ready;
+  logic        ninit_done;
+  logic        sys_rst_n;
   logic        link_up;
   logic [5:0]  cfg_ltssm_state;
+  logic [23:0] hb_q;
+
+  logic                             phy_txdetectrx;
+  logic [LANES-1:0]                 phy_txelecidle;
+  logic [LANES-1:0]                 phy_txcompliance;
+  logic [LANES-1:0]                 phy_rxpolarity;
+  logic [1:0]                       phy_powerdown;
+  logic [2:0]                       phy_rate;
+  logic [2:0]                       phy_txmargin;
+  logic                             phy_txswing;
+  logic                             phy_txdeemph;
+  logic [LANES-1:0]                 phy_txdata_valid;
+
+  logic [PIPE_DATA_WIDTH*LANES-1:0] mac_txdata;
+  logic [2*LANES-1:0]               mac_txdatak;
+  logic [PIPE_DATA_WIDTH*LANES-1:0] mac_rxdata;
+  logic [2*LANES-1:0]               mac_rxdatak;
+  logic [LANES-1:0]                 phy_rxvalid;
+  logic [LANES-1:0]                 phy_phystatus;
+  logic [LANES-1:0]                 phy_phystatus_rst;
+  logic [LANES-1:0]                 phy_rxelecidle;
+  logic [3*LANES-1:0]               phy_rxstatus;
 
   logic [63:0] cq_tdata, cc_tdata;
   logic [1:0]  cq_tkeep, cc_tkeep;
@@ -26,14 +57,57 @@ module rivet_s10gx_ep (
   logic [87:0] cq_tuser;
   logic [32:0] cc_tuser;
 
-  logic [PIPE_DATA_WIDTH*LANES-1:0] mac_txdata;
-  logic [2*LANES-1:0]               mac_txdatak;
-  logic [LANES-1:0]                 mac_txdata_valid;
-  logic [LANES-1:0]                 mac_txelecidle;
+  // nINIT_DONE is 0 through configuration and 1 in user mode.
+  assign sys_rst_n = perst_n & ninit_done;
+
+  rivet_pcie_phy_s10 #(
+    .LANES           (LANES),
+    .PIPE_DATA_WIDTH (PIPE_DATA_WIDTH)
+  ) u_phy (
+    .refclk              (refclk),
+    .perst_n             (perst_n),
+    .tx_serial           (tx_serial),
+    .rx_serial           (rx_serial),
+    .pclk                (pclk),
+    .phy_ready           (phy_ready),
+    .ninit_done          (ninit_done),
+    .pipe_txdata         (mac_txdata),
+    .pipe_txdatak        (mac_txdatak),
+    .pipe_txdetectrx     (phy_txdetectrx),
+    .pipe_txelecidle     (phy_txelecidle),
+    .pipe_txcompliance   (phy_txcompliance),
+    .pipe_rxpolarity     (phy_rxpolarity),
+    .pipe_powerdown      (phy_powerdown),
+    .pipe_rate           (phy_rate),
+    .pipe_txmargin       (phy_txmargin),
+    .pipe_txswing        (phy_txswing),
+    .pipe_txdeemph       (phy_txdeemph),
+    .pipe_rxdata         (mac_rxdata),
+    .pipe_rxdatak        (mac_rxdatak),
+    .pipe_rxvalid        (phy_rxvalid),
+    .pipe_phystatus      (phy_phystatus),
+    .pipe_phystatus_rst  (phy_phystatus_rst),
+    .pipe_rxelecidle     (phy_rxelecidle),
+    .pipe_rxstatus       (phy_rxstatus)
+  );
+
+  // Release the PIO reset in pclk after the PHY reports ready.
+  (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED" *)
+  (* ASYNC_REG = "TRUE" *) logic [3:0] pio_rst_sync_q;
+  logic pio_rst_n;
+  always_ff @(posedge pclk or negedge sys_rst_n) begin
+    if (!sys_rst_n)
+      pio_rst_sync_q <= 4'b0000;
+    else if (!phy_ready)
+      pio_rst_sync_q <= 4'b0000;
+    else
+      pio_rst_sync_q <= {pio_rst_sync_q[2:0], 1'b1};
+  end
+  assign pio_rst_n = pio_rst_sync_q[3];
 
   rivet_tl_pio_app u_pio (
-    .clk_i            (clk),
-    .rst_ni           (reset_n),
+    .clk_i            (pclk),
+    .rst_ni           (pio_rst_n),
     .m_axis_cq_tdata  (cq_tdata),
     .m_axis_cq_tkeep  (cq_tkeep),
     .m_axis_cq_tlast  (cq_tlast),
@@ -57,10 +131,10 @@ module rivet_s10gx_ep (
     .LTSSM_TIMER_SCALE (1),
     .N_TS1_POLLING     (1024)
   ) u_ctrl (
-    .user_clk    (clk),
-    .user_resetn (reset_n),
-    .pclk        (clk),
-    .preset_n    (reset_n),
+    .user_clk    (pclk),
+    .user_resetn (sys_rst_n),
+    .pclk        (pclk),
+    .preset_n    (phy_ready),
 
     .m_axis_cq_tdata  (cq_tdata),
     .m_axis_cq_tkeep  (cq_tkeep),
@@ -135,28 +209,28 @@ module rivet_s10gx_ep (
 
     .pipe_txdata         (mac_txdata),
     .pipe_txdatak        (mac_txdatak),
-    .pipe_txdata_valid   (mac_txdata_valid),
+    .pipe_txdata_valid   (phy_txdata_valid),
     .pipe_txstart_block  (),
     .pipe_txsync_header  (),
-    .pipe_rxdata         ('0),
-    .pipe_rxdatak        ('0),
+    .pipe_rxdata         (mac_rxdata),
+    .pipe_rxdatak        (mac_rxdatak),
     .pipe_rxdata_valid   ('0),
     .pipe_rxstart_block  ('0),
     .pipe_rxsync_header  ('0),
-    .pipe_txdetectrx     (),
-    .pipe_txelecidle     (mac_txelecidle),
-    .pipe_txcompliance   (),
-    .pipe_rxpolarity     (),
-    .pipe_powerdown      (),
-    .pipe_rate           (),
-    .pipe_rxvalid        ('0),
-    .pipe_phystatus      ('0),
-    .pipe_phystatus_rst  ('0),
-    .pipe_rxelecidle     ({LANES{1'b1}}),
-    .pipe_rxstatus       ('0),
-    .pipe_txmargin       (),
-    .pipe_txswing        (),
-    .pipe_txdeemph       (),
+    .pipe_txdetectrx     (phy_txdetectrx),
+    .pipe_txelecidle     (phy_txelecidle),
+    .pipe_txcompliance   (phy_txcompliance),
+    .pipe_rxpolarity     (phy_rxpolarity),
+    .pipe_powerdown      (phy_powerdown),
+    .pipe_rate           (phy_rate),
+    .pipe_rxvalid        (phy_rxvalid),
+    .pipe_phystatus      (phy_phystatus),
+    .pipe_phystatus_rst  (phy_phystatus_rst),
+    .pipe_rxelecidle     (phy_rxelecidle),
+    .pipe_rxstatus       (phy_rxstatus),
+    .pipe_txmargin       (phy_txmargin),
+    .pipe_txswing        (phy_txswing),
+    .pipe_txdeemph       (phy_txdeemph),
     .pipe_txeq_ctrl      (),
     .pipe_txeq_preset    (),
     .pipe_txeq_coeff     (),
@@ -179,14 +253,14 @@ module rivet_s10gx_ep (
     .link_up         (link_up)
   );
 
-  always_ff @(posedge clk or negedge reset_n) begin
-    if (!reset_n) hb_q <= '0;
-    else          hb_q <= hb_q + 24'd1;
+  always_ff @(posedge pclk or negedge sys_rst_n) begin
+    if (!sys_rst_n) hb_q <= '0;
+    else            hb_q <= hb_q + 24'd1;
   end
 
   assign led[0] = link_up;
   assign led[1] = (cfg_ltssm_state == 6'h10);
   assign led[2] = hb_q[23];
-  assign led[3] = ^{mac_txdata, mac_txdatak, mac_txdata_valid, mac_txelecidle};
+  assign led[3] = ^{mac_txdata, mac_txdatak, phy_txdata_valid, phy_txelecidle};
 
 endmodule
