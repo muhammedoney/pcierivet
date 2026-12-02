@@ -47,6 +47,8 @@ The lab ask is a **VMK180** first. A **VCU118** still covers the UltraScale+ she
 
 Sim / RTL default today still exercises the UltraScale+ (`FPGA_FAMILY=0` → `rivet_pcie_phy_usplus`) path. Versal is `FPGA_FAMILY=2` → `rivet_pcie_phy_versal`.
 
+Intel compile checks elaborate the soft controller only, with virtual pins: `fpga/s10gx` (Stratix 10 GX, 1SG280HU2F50E2VG) and `fpga/agi027` (Agilex 7 I-Series).
+
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).

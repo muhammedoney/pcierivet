@@ -41,6 +41,7 @@ synth/yosys/*.dot
 fpga/vcu118/build/
 fpga/vmk180/build/
 fpga/agi027/build/
+fpga/s10gx/build/
 *.xpr
 *.cache/
 *.hw/
