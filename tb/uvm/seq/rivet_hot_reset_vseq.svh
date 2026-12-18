@@ -1,6 +1,22 @@
 // Copyright 2026 Rivet contributors
 // SPDX-License-Identifier: Apache-2.0
-// L0 → Recovery (Hot Reset TS) → Hot_Reset → Detect → L0.
+// L0 → Recovery (Hot Reset TS) → Hot_Reset → Detect → L0. Command and BAR0
+// set before the Hot Reset must read back at their reset values after it.
+
+// One cfg_mgmt access: a write when wr is set, else a read into rd.
+class rivet_cfg_mgmt_one_seq extends rivet_cfg_mgmt_rw_seq;
+  `uvm_object_utils(rivet_cfg_mgmt_one_seq)
+  bit        wr;
+  bit [9:0]  a;
+  bit [31:0] d;
+  bit [31:0] rd;
+  function new(string name = "rivet_cfg_mgmt_one_seq");
+    super.new(name);
+  endfunction
+  task body();
+    if (wr) do_write(a, d, 4'hF); else do_read(a, rd);
+  endtask
+endclass : rivet_cfg_mgmt_one_seq
 
 class rivet_hot_reset_vseq extends uvm_sequence;
   `uvm_object_utils(rivet_hot_reset_vseq)
@@ -16,6 +32,14 @@ class rivet_hot_reset_vseq extends uvm_sequence;
     super.new(name);
   endfunction
 
+  task cfg_access(bit wr, bit [9:0] a, bit [31:0] d, output bit [31:0] rd);
+    rivet_cfg_mgmt_one_seq s;
+    s = rivet_cfg_mgmt_one_seq::type_id::create("cfg_one");
+    s.wr = wr; s.a = a; s.d = d;
+    s.start(p_sequencer.cfg_sqr);
+    rd = s.rd;
+  endtask
+
   task body();
     int unsigned cyc;
     logic [5:0]  prev;
@@ -23,6 +47,7 @@ class rivet_hot_reset_vseq extends uvm_sequence;
     bit          saw_hot;
     bit          back_l0;
     bit          fired;
+    bit [31:0]   rd;
 
     if (!uvm_config_db#(rivet_link_status_vif)::get(null, "uvm_test_top", "status_vif", status_vif))
       `uvm_fatal(get_type_name(), "rivet_link_status_if not set")
@@ -45,6 +70,17 @@ class rivet_hot_reset_vseq extends uvm_sequence;
       `uvm_fatal(get_type_name(), "Did not reach L0")
 
     repeat (hold_l0_cycles) @(posedge status_vif.pclk);
+
+    // Enumerate as a host would: Memory Space and Bus Master Enable, a BAR0
+    // base. A Hot Reset must return both to their reset values.
+    cfg_access(1'b1, 10'h001, 32'h0000_0006, rd);
+    cfg_access(1'b1, 10'h004, 32'h1000_0000, rd);
+    cfg_access(1'b0, 10'h001, 32'h0, rd);
+    if (rd[2:1] !== 2'b11)
+      `uvm_fatal(get_type_name(), $sformatf("Command 0x%04h before Hot Reset, MSE/BME not set", rd[15:0]))
+    cfg_access(1'b0, 10'h004, 32'h0, rd);
+    if (rd == 32'h0)
+      `uvm_fatal(get_type_name(), "BAR0 still 0 before Hot Reset")
 
     uvm_config_db#(bit)::set(null, "*", "peer_recovery_fired", 1'b0);
     uvm_config_db#(bit)::set(null, "*", "peer_hot_reset_go", 1'b1);
@@ -73,6 +109,15 @@ class rivet_hot_reset_vseq extends uvm_sequence;
       `uvm_fatal(get_type_name(), "Did not enter Hot_Reset (0x27)")
     if (!back_l0)
       `uvm_fatal(get_type_name(), "Did not return to L0 after Hot Reset")
+
+    // Hot Reset is a Conventional Reset: configuration space is back at its
+    // reset values (there are no sticky registers in it).
+    cfg_access(1'b0, 10'h001, 32'h0, rd);
+    if (rd[15:0] !== 16'h0000)
+      `uvm_error(get_type_name(), $sformatf("Command 0x%04h after Hot Reset, expected 0x0000", rd[15:0]))
+    cfg_access(1'b0, 10'h004, 32'h0, rd);
+    if (rd !== 32'h0)
+      `uvm_error(get_type_name(), $sformatf("BAR0 0x%08h after Hot Reset, expected 0", rd))
 
     `uvm_info(get_type_name(), "Hot Reset → Detect → L0 OK", UVM_LOW)
   endtask

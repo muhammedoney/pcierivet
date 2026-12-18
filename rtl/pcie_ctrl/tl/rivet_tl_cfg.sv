@@ -14,6 +14,9 @@ module rivet_tl_cfg #(
   // CfgWr it received, function 0. Upstream-facing modes only; downstream
   // modes keep RIVET_OWN_ID.
   output logic [15:0] own_id_o,
+  // Conventional reset (Hot Reset, or DL_Down on an upstream port): the
+  // captured ID returns to RIVET_OWN_ID.
+  input  logic        soft_rst_i,
 
   input  logic [63:0] rx_tdata_i,
   input  logic [7:0]  rx_tkeep_i,
@@ -215,6 +218,8 @@ module rivet_tl_cfg #(
         end
         default: st_q <= ST_RX;
       endcase
+      if (soft_rst_i)
+        own_id_q <= RIVET_OWN_ID;
     end
   end
 

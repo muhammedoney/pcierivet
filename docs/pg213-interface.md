@@ -81,8 +81,11 @@ configuration write it receives (PCIe Base 2.2.6.2) and keeps function number
 Requester ID of every memory request and MSI, the Completer ID of every
 configuration completion, and the Completer ID of CC completions with
 Completer ID Enable at 0. Downstream-facing modes (RC, DSP) do not capture.
-Only a power-on reset clears it; a hot reset or link-down does not, and nor
-does it clear the rest of configuration space.
+In the upstream-facing modes a Hot Reset or the link going down (LinkUp
+falling, which takes the Data Link Layer to DL_Down) is a conventional reset
+of the function: configuration space walks back to its reset image (it holds
+no sticky registers) and the captured ID returns to 0x0000. The walk takes
+1024 pclk cycles; configuration requests wait for it.
 
 Limits: at 128 bits CQ and CC still use the 64-bit layout in the low half of
 the beat (RC uses the full 128 bits). The 256-bit CQ delivers one write data

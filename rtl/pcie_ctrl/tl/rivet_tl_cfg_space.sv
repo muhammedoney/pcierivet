@@ -9,6 +9,9 @@ module rivet_tl_cfg_space #(
 ) (
   input  logic        clk_i,
   input  logic        rst_ni,
+  // Conventional reset (Hot Reset, or DL_Down on an upstream port): every
+  // register returns to its reset value. There are no sticky registers.
+  input  logic        soft_rst_i,
 
   // Fabric DW access (from Cfg completer). One-cycle req; ack next cycle.
   input  logic        fab_req_i,
@@ -71,6 +74,8 @@ module rivet_tl_cfg_space #(
   logic [31:0] dev_now_c;
   logic [9:0]  init_q;
   logic        init_done_q;
+  logic        srst_pend_q;  // soft reset waiting for the access in flight
+  logic        fab_pend_q;   // fabric request that arrived while busy
   logic [31:0] sh_cmd_q;
   logic [31:0] sh_bar0_q;
   logic [31:0] sh_msi_ctrl_q;
@@ -239,7 +244,7 @@ module rivet_tl_cfg_space #(
   logic mgmt_pulse;
   assign mgmt_pulse = cfg_mgmt_read_i || cfg_mgmt_write_i;
 
-  assign fab_busy_o = (st_q != ST_IDLE) || !init_done_q;
+  assign fab_busy_o = (st_q != ST_IDLE) || !init_done_q || srst_pend_q;
   assign fab_ack_o  = fab_ack_q;
   assign fab_rdata_o = rdata_q;
   assign cfg_mgmt_read_data_o       = rdata_q;
@@ -273,7 +278,7 @@ module rivet_tl_cfg_space #(
     if (!init_done_q)
       ram_raddr = init_q;
     else if (st_q == ST_IDLE) begin
-      if (fab_req_i)
+      if (fab_req_i || fab_pend_q)
         ram_raddr = fab_addr_i;
       else if (mgmt_pend_q || mgmt_pulse)
         ram_raddr = mgmt_pulse ? cfg_mgmt_addr_i : mgmt_addr_q;
@@ -351,6 +356,8 @@ module rivet_tl_cfg_space #(
       mgmt_wdata_q  <= '0;
       init_q        <= '0;
       init_done_q   <= 1'b0;
+      srst_pend_q   <= 1'b0;
+      fab_pend_q    <= 1'b0;
       sh_cmd_q      <= cfg_reset_dw(10'd1);
       sh_bar0_q     <= '0;
       sh_msi_ctrl_q <= cfg_reset_dw(10'd20);
@@ -373,6 +380,12 @@ module rivet_tl_cfg_space #(
       link_width_q <= link_width_i;
       fab_ack_q   <= 1'b0;
       mgmt_done_q <= 1'b0;
+      if (soft_rst_i)
+        srst_pend_q <= 1'b1;
+      // The completer holds fab_* steady until fab_ack, so a request that
+      // arrives during an init or another access is kept and taken later.
+      if (fab_req_i && !(init_done_q && (st_q == ST_IDLE)))
+        fab_pend_q <= 1'b1;
 
       if (mgmt_pulse && !mgmt_pend_q) begin
         mgmt_pend_q  <= 1'b1;
@@ -392,12 +405,25 @@ module rivet_tl_cfg_space #(
       end else begin
         unique case (st_q)
           ST_IDLE: begin
-            if (fab_req_i) begin
+            if (fab_req_i || fab_pend_q) begin
               addr_q  <= fab_addr_i;
               write_q <= fab_write_i;
               be_q    <= fab_be_i;
               wdata_q <= fab_wdata_i;
               st_q    <= ST_FAB;
+              fab_pend_q <= 1'b0;
+            end else if (srst_pend_q) begin
+              // Restart the init walk: the RAM takes its reset image again.
+              srst_pend_q   <= 1'b0;
+              init_q        <= '0;
+              init_done_q   <= 1'b0;
+              sh_cmd_q      <= cfg_reset_dw(10'd1);
+              sh_bar0_q     <= '0;
+              sh_msi_ctrl_q <= cfg_reset_dw(10'd20);
+              sh_msi_addr_q <= '0;
+              sh_msi_data_q <= '0;
+              sh_dev_q      <= '0;
+              sh_link_q     <= '0;
             end else if (mgmt_pend_q || mgmt_pulse) begin
               addr_q  <= mgmt_pulse ? cfg_mgmt_addr_i : mgmt_addr_q;
               write_q <= mgmt_pulse ? cfg_mgmt_write_i : mgmt_write_q;

@@ -285,6 +285,20 @@ module rivet_pcie_ctrl #(
   // {bus, devfn} captured by rivet_tl_cfg; Requester and Completer ID of
   // every TLP the function sends.
   logic [15:0] own_id;
+  // Conventional reset of the function for upstream-facing modes: Hot Reset,
+  // or the link going down (PCIe Base 2.9.1, DL_Down on an upstream port).
+  // LinkUp falls in Hot Reset, Disabled and on link loss, not in Recovery,
+  // and the DL state follows it. Configuration space and the captured ID
+  // return to their reset values.
+  logic        link_up_q;
+  logic        cfg_soft_rst;
+  always_ff @(posedge pclk or negedge pclk_rst_sync_n) begin
+    if (!pclk_rst_sync_n) link_up_q <= 1'b0;
+    else                  link_up_q <= link_up;
+  end
+  assign cfg_soft_rst = (MODE != RIVET_MODE_RC) && (MODE != RIVET_MODE_DSP) &&
+                        ((ltssm_state == RIVET_LTSSM_HOT_RESET) ||
+                         (link_up_q && !link_up));
 
   // Credit OR of Cfg + CQ/CC + RC/RQ paths
   assign cr_rx_acc = cr_rx_acc_cfg | cr_rx_acc_cq | cr_rx_acc_rc;
@@ -335,6 +349,7 @@ module rivet_pcie_ctrl #(
   rivet_tl_cfg_space #(.MODE(MODE)) u_cfg_space (
     .clk_i                        (pclk),
     .rst_ni                       (pclk_rst_sync_n),
+    .soft_rst_i                   (cfg_soft_rst),
     .fab_req_i                    (fab_req),
     .fab_write_i                  (fab_write),
     .fab_addr_i                   (fab_addr),
@@ -399,6 +414,7 @@ module rivet_pcie_ctrl #(
     .rst_ni       (pclk_rst_sync_n),
     .primary_bus_i(primary_bus),
     .own_id_o     (own_id),
+    .soft_rst_i   (cfg_soft_rst),
     .rx_tdata_i   (cfg_rx_d),
     .rx_tkeep_i   (cfg_rx_k),
     .rx_tlast_i   (cfg_rx_l),

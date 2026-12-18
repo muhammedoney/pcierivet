@@ -11,6 +11,7 @@ module rivet_tl_cfg_tb;
   logic clk, rst_n;
   logic [63:0] rx_d, tx_d;
   logic [15:0] own_id;
+  logic        soft_rst;
   logic [7:0]  rx_k, tx_k;
   logic        rx_l, rx_v, rx_r;
   logic        tx_l, tx_v, tx_r;
@@ -33,7 +34,7 @@ module rivet_tl_cfg_tb;
   logic        bar0_mem_en, bus_master_en;
 
   rivet_tl_cfg_space u_space (
-    .clk_i(clk), .rst_ni(rst_n),
+    .clk_i(clk), .rst_ni(rst_n), .soft_rst_i(soft_rst),
     .fab_req_i(fab_req), .fab_write_i(fab_write),
     .fab_addr_i(fab_addr), .fab_be_i(fab_be), .fab_wdata_i(fab_wdata),
     .fab_rdata_o(fab_rdata), .fab_ack_o(fab_ack), .fab_busy_o(fab_busy),
@@ -50,7 +51,7 @@ module rivet_tl_cfg_tb;
   );
 
   rivet_tl_cfg u_dut (
-    .clk_i(clk), .rst_ni(rst_n), .own_id_o(own_id),
+    .clk_i(clk), .rst_ni(rst_n), .own_id_o(own_id), .soft_rst_i(soft_rst),
     .rx_tdata_i(rx_d), .rx_tkeep_i(rx_k), .rx_tlast_i(rx_l),
     .rx_tvalid_i(rx_v), .rx_tready_o(rx_r),
     .tx_tdata_o(tx_d), .tx_tkeep_o(tx_k), .tx_tlast_o(tx_l),
@@ -101,7 +102,7 @@ module rivet_tl_cfg_tb;
   endtask
 
   initial begin
-    rst_n = 1'b0;
+    rst_n = 1'b0; soft_rst = 1'b0;
     rx_v = 1'b0; rx_l = 1'b0; rx_d = '0; rx_k = '0; tx_r = 1'b1;
     mgmt_addr = '0; mgmt_fn = '0; mgmt_wr = 1'b0; mgmt_rd = 1'b0;
     mgmt_wdata = '0; mgmt_be = '0;
@@ -219,6 +220,33 @@ module rivet_tl_cfg_tb;
     end
     if (!bus_master_en) begin
       // BME may be off after reset; smoke only requires MSE path
+    end
+
+    // Hot Reset / DL_Down: the captured ID goes back to 0000.
+    @(posedge clk); soft_rst = 1'b1;
+    @(posedge clk); soft_rst = 1'b0;
+    @(posedge clk);
+    if (own_id !== 16'h0000) begin
+      $display("ERROR: own_id_o %04h after soft reset, expected 0000", own_id);
+      $fatal(1);
+    end
+    // Configuration space is back at reset: MSE clear, BAR0 reads 0.
+    // The re-init walks all 1024 DW; drive_two does not wait for ready.
+    wait (!fab_busy);
+    @(posedge clk);
+    if (bar0_mem_en) begin
+      $display("ERROR: MSE still set after soft reset");
+      $fatal(1);
+    end
+    beat0 = {8'h0F, 8'h11, 8'h00, 8'h01, 8'h00, 8'h01, 8'h00, RIVET_TLP_B0_CFGRD0};
+    beat1 = {32'h0, 8'h10, 8'h00, 8'h00, 8'h00};
+    drive_two(beat0, beat1, 8'h0F);
+    wait (tx_v);
+    @(posedge clk);
+    wait (tx_v && tx_l);
+    if (tx_d[63:32] !== 32'h0) begin
+      $display("ERROR: BAR0 %08h after soft reset, expected 0", tx_d[63:32]);
+      $fatal(1);
     end
 
     $display("PASS: rivet_tl_cfg_tb");

@@ -1,6 +1,7 @@
 // Copyright 2026 Rivet contributors
 // SPDX-License-Identifier: Apache-2.0
-// L0 → Recovery (Disable Link TS) → Disabled → Detect → L0.
+// L0 → Recovery (Disable Link TS) → Disabled → Detect → L0. The link goes
+// DL_Down, so Command and BAR0 set before must read back at reset values.
 
 class rivet_disabled_vseq extends uvm_sequence;
   `uvm_object_utils(rivet_disabled_vseq)
@@ -16,6 +17,14 @@ class rivet_disabled_vseq extends uvm_sequence;
     super.new(name);
   endfunction
 
+  task cfg_access(bit wr, bit [9:0] a, bit [31:0] d, output bit [31:0] rd);
+    rivet_cfg_mgmt_one_seq s;
+    s = rivet_cfg_mgmt_one_seq::type_id::create("cfg_one");
+    s.wr = wr; s.a = a; s.d = d;
+    s.start(p_sequencer.cfg_sqr);
+    rd = s.rd;
+  endtask
+
   task body();
     int unsigned cyc;
     logic [5:0]  prev;
@@ -23,6 +32,7 @@ class rivet_disabled_vseq extends uvm_sequence;
     bit          saw_dis;
     bit          back_l0;
     bit          fired;
+    bit [31:0]   rd;
 
     if (!uvm_config_db#(rivet_link_status_vif)::get(null, "uvm_test_top", "status_vif", status_vif))
       `uvm_fatal(get_type_name(), "rivet_link_status_if not set")
@@ -45,6 +55,12 @@ class rivet_disabled_vseq extends uvm_sequence;
       `uvm_fatal(get_type_name(), "Did not reach L0")
 
     repeat (hold_l0_cycles) @(posedge status_vif.pclk);
+
+    cfg_access(1'b1, 10'h001, 32'h0000_0006, rd);
+    cfg_access(1'b1, 10'h004, 32'h1000_0000, rd);
+    cfg_access(1'b0, 10'h001, 32'h0, rd);
+    if (rd[2:1] !== 2'b11)
+      `uvm_fatal(get_type_name(), $sformatf("Command 0x%04h before Disable, MSE/BME not set", rd[15:0]))
 
     uvm_config_db#(bit)::set(null, "*", "peer_recovery_fired", 1'b0);
     uvm_config_db#(bit)::set(null, "*", "peer_disable_go", 1'b1);
@@ -73,6 +89,14 @@ class rivet_disabled_vseq extends uvm_sequence;
       `uvm_fatal(get_type_name(), "Did not enter Disabled (0x20)")
     if (!back_l0)
       `uvm_fatal(get_type_name(), "Did not return to L0 after Disabled")
+
+    // DL_Down on an upstream port is a Conventional Reset of the function.
+    cfg_access(1'b0, 10'h001, 32'h0, rd);
+    if (rd[15:0] !== 16'h0000)
+      `uvm_error(get_type_name(), $sformatf("Command 0x%04h after Disable, expected 0x0000", rd[15:0]))
+    cfg_access(1'b0, 10'h004, 32'h0, rd);
+    if (rd !== 32'h0)
+      `uvm_error(get_type_name(), $sformatf("BAR0 0x%08h after Disable, expected 0", rd))
 
     `uvm_info(get_type_name(), "Disabled → Detect → L0 OK", UVM_LOW)
   endtask
