@@ -1119,6 +1119,13 @@ module rivet_mac_os_rx #(
   logic [255:0]            st_data_q, st_data_d;
   logic                    st_open_q, st_open_d;
   logic [12:0]             rx_tlp_cnt_q, rx_tlp_cnt_d;
+  // Gen1/Gen2 16-bit PIPE: a packet can start in the cycle another ends
+  // (END, then STP or SDP at a later symbol). A TLP start found that way
+  // waits here one cycle and goes out merged with the next bytes, because
+  // the segment port carries one segment per cycle.
+  logic                    carry_v_q, carry_v_d;
+  logic [5:0]              carry_n_q, carry_n_d;
+  logic [63:0]             carry_q, carry_d;
   logic                    used_hi_q;
 
   logic [TLP_AW-1:0] tlp_raddr1, tlp_raddr2, tlp_raddr3;
@@ -1369,6 +1376,9 @@ module rivet_mac_os_rx #(
     st_data_d        = '0;
     st_open_d        = st_open_q;
     rx_tlp_cnt_d     = rx_tlp_cnt_q;
+    carry_v_d        = carry_v_q;
+    carry_n_d        = carry_n_q;
+    carry_d          = carry_q;
 
     tlp_ram_we       = 1'b0;
     tlp_ram_waddr    = tlp_wr_slot_q;
@@ -1403,6 +1413,8 @@ module rivet_mac_os_rx #(
       automatic logic [31:0] p0_edb_w = '0;
       automatic logic [63:0] p0_k_w   = '0;
       automatic logic [31:0] p0_nz_w  = '0;
+      // Set when a packet ends mid-cycle and another starts after it.
+      automatic logic        chain_go = 1'b0;
       automatic logic [7:0]  p0_data_w [0:63];
       for (int unsigned i = 0; i < 64; i++) p0_data_w[i] = 8'h00;
       for (int unsigned i = 0; i < NSYM; i++) begin
@@ -1574,6 +1586,9 @@ module rivet_mac_os_rx #(
                 nullified = !p0_end_w[tp[4:0]] && p0_edb_w[tp[4:0]];
                 if (!p0_end_w[tp[4:0]] && !p0_edb_w[tp[4:0]])
                   err = 1'b1;
+                if (PKT_RX_OK && !gf_gen3_rx_q && p0_end_w[tp[4:0]] &&
+                    (p0a_saw_stp_q || p0a_saw_sdp_q) && (p0a_start_idx_q > tp[4:0]))
+                  chain_go = 1'b1;
               end
             end
 
@@ -1625,6 +1640,9 @@ module rivet_mac_os_rx #(
               nullified = !p0_end_w[tp[4:0]] && p0_edb_w[tp[4:0]];
               if (!p0_end_w[tp[4:0]] && !p0_edb_w[tp[4:0]] && p0_k_w[tp[4:0]])
                 err = 1'b1;
+              if (PKT_RX_OK && !gf_gen3_rx_q && (p0_end_w[tp[4:0]] || p0_edb_w[tp[4:0]]) &&
+                  (p0a_saw_stp_q || p0a_saw_sdp_q) && (p0a_start_idx_q > tp[4:0]))
+                chain_go = 1'b1;
               cap_n     = {1'b0, tp[4:0]};
             end else begin
               cap_n     = p0a_cnt_q;
@@ -1640,6 +1658,18 @@ module rivet_mac_os_rx #(
             st_n_d       = cap_n;
             for (int unsigned i = 0; i < 32; i++)
               st_data_d[8*i +: 8] = p0_data_w[i];
+            if (carry_v_q) begin
+              // First bytes of this TLP arrived with the previous packet's END.
+              st_start_d = 1'b1;
+              st_n_d     = carry_n_q + cap_n;
+              for (int unsigned i = 0; i < 32; i++) begin
+                if (6'(i) < carry_n_q)
+                  st_data_d[8*i +: 8] = (i < 8) ? carry_q[8*(i % 8) +: 8] : 8'h00;
+                else
+                  st_data_d[8*i +: 8] = p0_data_w[i - int'(carry_n_q)];
+              end
+              carry_v_d = 1'b0;
+            end
             rx_tlp_cnt_d = (done || len_ovf) ? 13'd0 : new_cnt[12:0];
             rx_pkt_d     = (done || len_ovf) ? RX_IDLE : RX_TLP;
           end
@@ -1649,6 +1679,30 @@ module rivet_mac_os_rx #(
 
         default: rx_pkt_d = RX_IDLE;
       endcase
+
+      if (chain_go) begin
+        automatic logic [4:0] si      = p0a_start_idx_q;
+        automatic logic [5:0] after_n = (p0a_cnt_q > p0a_base_q) ? (p0a_cnt_q - p0a_base_q) : 6'd0;
+        if (p0a_saw_stp_q) begin
+          carry_v_d = 1'b1;
+          carry_n_d = after_n;
+          carry_d   = '0;
+          for (int unsigned j = 0; j < 8; j++)
+            if (6'(j) < after_n) carry_d[8*j +: 8] = p0_data_w[int'(si) + j + 1];
+          rx_tlp_cnt_d = 13'(after_n);
+          rx_pkt_d     = RX_TLP;
+        end else begin
+          automatic logic [63:0] b    = '0;
+          automatic logic [2:0]  blim = (after_n < 6'(RIVET_DLLP_WIRE_BYTES)) ?
+                                        after_n[2:0] : 3'(RIVET_DLLP_WIRE_BYTES);
+          for (int unsigned j = 0; j < 6; j++)
+            if (3'(j) < blim) b[8*j +: 8] = p0_data_w[int'(si) + j + 1];
+          rx_body_d    = b;
+          rx_cnt_d     = {1'b0, blim};
+          rx_err_pkt_d = 1'b0;
+          rx_pkt_d     = RX_BODY;
+        end
+      end
     end
 
     // Stage P1: pack captured TLP chunk, write full words to BRAM, and push
@@ -1967,6 +2021,9 @@ module rivet_mac_os_rx #(
       st_data_q        <= '0;
       st_open_q        <= 1'b0;
       rx_tlp_cnt_q     <= '0;
+      carry_v_q        <= 1'b0;
+      carry_n_q        <= '0;
+      carry_q          <= '0;
       used_hi_q        <= 1'b0;
     end else begin
       logic [2:0]  wr_cnt;
@@ -2007,6 +2064,9 @@ module rivet_mac_os_rx #(
       st_data_q        <= st_data_d;
       st_open_q        <= st_open_d;
       rx_tlp_cnt_q     <= rx_tlp_cnt_d;
+      carry_v_q        <= carry_v_d;
+      carry_n_q        <= carry_n_d;
+      carry_q          <= carry_d;
       used_hi_q        <= (used_q > 13'd3600);
       if (frame_push_d && (q_count_q < 5'(TLP_Q))) begin
         q_base[q_wptr_q[3:0]] <= frame_push_base_d;
