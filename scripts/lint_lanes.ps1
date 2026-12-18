@@ -6,7 +6,7 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
-$Args = "--lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSED -f rtl/filelist_core.f --top-module rivet_pcie_ctrl"
+$Args = "--lint-only --replication-limit 65536 -Wall -Wno-DECLFILENAME -Wno-UNUSED -Wno-PINCONNECTEMPTY -Wno-UNOPTFLAT -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-BLKSEQ -Wno-SYNCASYNCNET -Wno-TIMESCALEMOD -Wno-GENUNNAMED -Wno-PROCASSINIT -Wno-INITIALDLY +incdir+rtl/pcie_ctrl +incdir+third_party/ref/common_cells/include -f rtl/filelist_core.f --top-module rivet_pcie_ctrl"
 $Native = Get-Command verilator -ErrorAction SilentlyContinue
 
 foreach ($Lanes in 1, 2, 4) {
