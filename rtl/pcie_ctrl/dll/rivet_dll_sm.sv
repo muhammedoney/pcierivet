@@ -31,7 +31,8 @@ module rivet_dll_sm (
     state_d  = state_q;
     replay_d = replay_q;
 
-    if (!mac_sb_i.accept_dll_tlp) begin
+    // DL_Down follows the physical link, not L0: Recovery keeps DL_Active.
+    if (!mac_sb_i.link_up) begin
       state_d  = RIVET_DL_INACTIVE;
       replay_d = 1'b0;
     end else begin
@@ -69,7 +70,7 @@ module rivet_dll_sm (
   assign state_o     = state_q;
   assign dl_up_o     = (state_q == RIVET_DL_ACTIVE);
   assign replay_en_o = (state_q == RIVET_DL_ACTIVE) && replay_q;
-  assign tlp_tx_en_o = (state_q == RIVET_DL_ACTIVE) && !replay_q;
+  assign tlp_tx_en_o = (state_q == RIVET_DL_ACTIVE) && !replay_q && mac_sb_i.accept_dll_tlp;
   assign fc_en_o     = (state_q == RIVET_DL_INIT) || (state_q == RIVET_DL_ACTIVE);
 
 endmodule : rivet_dll_sm

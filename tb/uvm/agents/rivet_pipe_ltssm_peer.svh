@@ -71,6 +71,125 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   int unsigned     st_ack_dropped, st_lcrc_bad, st_seq_dup, st_rx_accepted;
   int unsigned     st_skp_sent, st_cpld_auto;
 
+  // Flow control the peer advertises, index 0 P, 1 NP, 2 Cpl. Knobs
+  // peer_fc_ph/pd/nph/npd/cplh/cpld set the InitFC values before link-up
+  // (0 keeps the default: P 32/256, NP 16/128, Cpl infinite). UpdateFC
+  // carries the credit limit, InitFC plus every credit returned so far.
+  // The peer returns a TLP's credits peer_updatefc_delay cycles after it
+  // accepts the TLP. With peer_credit_check (default 1) a DUT TLP that the
+  // advertised limit does not cover is a uvm_error.
+  int unsigned     fc_init_h [3] = '{8'h20, 8'h10, 0};
+  int unsigned     fc_init_d [3] = '{12'h100, 12'h080, 0};
+  int unsigned     fc_ret_delay;
+  bit              fc_check = 1'b1;
+  longint unsigned fc_ret_h [3], fc_ret_d [3];    // returned beyond InitFC
+  longint unsigned fc_adv_h [3], fc_adv_d [3];    // limit last sent to the DUT
+  longint unsigned fc_used_h [3], fc_used_d [3];  // used by accepted DUT TLPs
+  longint unsigned fc_cyc;
+  typedef struct {
+    longint unsigned due;
+    int unsigned     cls;
+    int unsigned     h;
+    int unsigned     d;
+  } fc_ret_t;
+  fc_ret_t         fc_ret_q[$];
+  int unsigned     st_fc_err;
+  bit [7:0]        seen_len_hi, seen_len_lo;   // header bytes 2 and 3
+  // FC DLLPs seen from the DUT, per class: FC_INIT1 repeats until all
+  // three InitFC1 (or any InitFC2) arrive, FC_INIT2 until an InitFC2 or
+  // UpdateFC arrives, as a root port does.
+  bit [2:0]        dut_fc1_seen, dut_fc2_seen;
+
+  // The Gen3/Gen4 receive path does not decode DUT DLLPs: there the peer
+  // repeats each InitFC set until it has sent it twice at the final rate.
+  int unsigned fc_g3_r1, fc_g3_r2;   // full InitFC sets sent at 128b/130b
+
+  // Called when an InitFC1 (or InitFC2) set is complete.
+  function automatic bit fc_init1_hold(bit g3w);
+    if (peer_gen3 || peer_gen4) begin
+      if (g3w) fc_g3_r1++;
+      return fc_g3_r1 < 2;
+    end
+    return (dut_fc1_seen != 3'b111) && (dut_fc2_seen == 3'b000);
+  endfunction
+
+  function automatic bit fc_init2_hold(bit g3w);
+    if (peer_gen3 || peer_gen4) begin
+      if (g3w) fc_g3_r2++;
+      return fc_g3_r2 < 2;
+    end
+    return dut_fc2_seen == 3'b000;
+  endfunction
+
+  function void fc_note_dut_dllp(logic [7:0] t);
+    int unsigned c;
+    c = (t[5:4] == 2'b00) ? 0 : (t[5:4] == 2'b01) ? 1 : 2;
+    if (t[5:4] == 2'b11) return;
+    unique case (t[7:6])
+      2'b01: dut_fc1_seen[c] = 1'b1;
+      2'b10, 2'b11: dut_fc2_seen[c] = 1'b1;
+      default: ;
+    endcase
+  endfunction
+
+  function automatic int unsigned fc_cls_of(rivet_pkg::rivet_dllp_fc_kind_e kind);
+    unique case (kind)
+      rivet_pkg::RIVET_DLLP_FC_INIT1_P, rivet_pkg::RIVET_DLLP_FC_INIT2_P,
+      rivet_pkg::RIVET_DLLP_FC_UPDATE_P: return 0;
+      rivet_pkg::RIVET_DLLP_FC_INIT1_NP, rivet_pkg::RIVET_DLLP_FC_INIT2_NP,
+      rivet_pkg::RIVET_DLLP_FC_UPDATE_NP: return 1;
+      default: return 2;
+    endcase
+  endfunction
+
+  function automatic bit fc_is_init(rivet_pkg::rivet_dllp_fc_kind_e kind);
+    return (kind != rivet_pkg::RIVET_DLLP_FC_UPDATE_P) &&
+           (kind != rivet_pkg::RIVET_DLLP_FC_UPDATE_NP) &&
+           (kind != rivet_pkg::RIVET_DLLP_FC_UPDATE_CPL);
+  endfunction
+
+  // The link went down: the next InitFC starts the accounting over.
+  function void fc_link_down();
+    for (int c = 0; c < 3; c++) begin
+      fc_ret_h[c] = 0; fc_ret_d[c] = 0;
+      fc_adv_h[c] = 0; fc_adv_d[c] = 0;
+      fc_used_h[c] = 0; fc_used_d[c] = 0;
+    end
+    fc_ret_q.delete();
+  endfunction
+
+  // An FC DLLP has gone out: the DUT may now use up to this limit.
+  function void fc_note_sent(rivet_pkg::rivet_dllp_fc_kind_e kind);
+    int unsigned c;
+    c = fc_cls_of(kind);
+    fc_adv_h[c] = fc_init_h[c] + (fc_is_init(kind) ? 0 : fc_ret_h[c]);
+    fc_adv_d[c] = fc_init_d[c] + (fc_is_init(kind) ? 0 : fc_ret_d[c]);
+  endfunction
+
+  // The peer accepted a DUT TLP whose header bytes were captured.
+  function void fc_consume();
+    int unsigned c, h, d;
+    unique case (rivet_pkg::rivet_tlp_fc_class(seen_fmt))
+      rivet_pkg::RIVET_FC_CLS_P:  c = 0;
+      rivet_pkg::RIVET_FC_CLS_NP: c = 1;
+      default:                    c = 2;
+    endcase
+    h = 1;
+    d = rivet_pkg::rivet_tlp_has_data(seen_fmt) ?
+        rivet_pkg::rivet_tlp_data_credits({seen_len_hi[1:0], seen_len_lo}) : 0;
+    fc_used_h[c] += h;
+    fc_used_d[c] += d;
+    if (fc_check && dllp_fc_enable && !perf_rc &&
+        (((fc_init_h[c] != 0) && (fc_used_h[c] > fc_adv_h[c])) ||
+         ((fc_init_d[c] != 0) && (fc_used_d[c] > fc_adv_d[c])))) begin
+      st_fc_err++;
+      `uvm_error(get_type_name(), $sformatf(
+        "DUT TLP 0x%02h exceeds credits: class %0d used %0d/%0d hdr, %0d/%0d data",
+        seen_fmt, c, fc_used_h[c], fc_adv_h[c], fc_used_d[c], fc_adv_d[c]))
+    end
+    fc_ret_q.push_back('{fc_cyc + fc_ret_delay, c, h, d});
+  endfunction
+
   function void publish_stats();
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_nak_rx", st_nak_rx);
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_nak_tx", st_nak_tx);
@@ -82,6 +201,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_rx_accepted", st_rx_accepted);
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_skp_sent", st_skp_sent);
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_cpld_auto", st_cpld_auto);
+    uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_fc_err", st_fc_err);
   endfunction
 
   // Called after each small TLP frame is packed: remember it for duplicates
@@ -153,6 +273,20 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     dllp_ap = new("dllp_ap", this);
     void'(uvm_config_db#(bit)::get(this, "", "ltssm_peer_enable", enable));
     void'(uvm_config_db#(bit)::get(this, "", "dllp_fc_enable", dllp_fc_enable));
+    begin
+      string       kn [6] = '{"peer_fc_ph", "peer_fc_nph", "peer_fc_cplh",
+                             "peer_fc_pd", "peer_fc_npd", "peer_fc_cpld"};
+      int unsigned v;
+      for (int i = 0; i < 6; i++) begin
+        v = 0;
+        void'(uvm_config_db#(int unsigned)::get(this, "", kn[i], v));
+        if (v != 0) begin
+          if (i < 3) fc_init_h[i] = v; else fc_init_d[i - 3] = v;
+        end
+      end
+      void'(uvm_config_db#(int unsigned)::get(this, "", "peer_updatefc_delay", fc_ret_delay));
+      void'(uvm_config_db#(bit)::get(this, "", "peer_credit_check", fc_check));
+    end
     void'(uvm_config_db#(bit)::get(this, "", "tlp_memrd_enable", tlp_memrd_enable));
     void'(uvm_config_db#(bit)::get(this, "", "tlp_memrd64_enable", tlp_memrd64_enable));
     void'(uvm_config_db#(bit)::get(this, "", "tlp_cpld_enable", tlp_cpld_enable));
@@ -275,6 +409,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         if (rx_seq == dut_next_seq) begin
           dut_next_seq = dut_next_seq + 12'd1;
           st_rx_accepted++;
+          fc_consume();
         end
         stats_dirty = 1'b1;
         seq     = dut_next_seq - 12'd1;
@@ -287,6 +422,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         if (n == 0) b0 = sym;
         else if (n == 1) b1 = sym;
         else if (n == 2) seen_fmt = sym;
+        else if (n == 4) seen_len_hi = sym;
+        else if (n == 5) seen_len_lo = sym;
         else if (n == 8) seen_tag = sym;
         n++;
       end else begin
@@ -299,6 +436,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           n++;
         end
         if (is_k || (n > 6)) begin
+          fc_note_dut_dllp(dut_dllp_type);
           if (dut_dllp_type == rivet_pkg::RIVET_DLLP_TYPE_NAK) begin
             dut_nak_seen = 1'b1;
             st_nak_rx++;
@@ -360,6 +498,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     end else begin
       // DLLP body: 6 payload/CRC bytes plus trailing END. Do not exit early if
       // a DLLP payload/CRC byte happens to equal END (0xFD).
+      if (n == 0) fc_note_dut_dllp(sym);
       n++;
       if (n >= 7) st = 0;
     end
@@ -389,15 +528,20 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       data = 12'h000;
       return;
     end
-    unique case (kind)
-      rivet_pkg::RIVET_DLLP_FC_INIT1_P,
-      rivet_pkg::RIVET_DLLP_FC_INIT2_P,
-      rivet_pkg::RIVET_DLLP_FC_UPDATE_P: begin hdr = 8'h20; data = 12'h100; end
-      rivet_pkg::RIVET_DLLP_FC_INIT1_NP,
-      rivet_pkg::RIVET_DLLP_FC_INIT2_NP,
-      rivet_pkg::RIVET_DLLP_FC_UPDATE_NP: begin hdr = 8'h10; data = 12'h080; end
-      default: begin hdr = 8'h00; data = 12'h000; end
-    endcase
+    begin
+      int unsigned     c;
+      longint unsigned h, d;
+      c = fc_cls_of(kind);
+      h = fc_init_h[c];
+      d = fc_init_d[c];
+      // 0 stays 0: an infinite class never becomes finite.
+      if (!fc_is_init(kind)) begin
+        if (h != 0) h += fc_ret_h[c];
+        if (d != 0) d += fc_ret_d[c];
+      end
+      hdr  = h[7:0];
+      data = d[11:0];
+    end
   endfunction
 
   function void publish_peer_fc(rivet_pkg::rivet_dllp_fc_kind_e kind,
@@ -756,6 +900,13 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         detect_cnt = detect_cnt + 4'd1;
         if (detect_cnt == 4'd4) begin
           detect_ack    = 1'b1;
+          // Receiver detect: the link went down. Data link state starts over.
+          fc_idx       = 0;
+          tlp_seq      = 0;
+          dut_fc1_seen = '0; dut_fc2_seen = '0;
+          fc_g3_r1 = 0; fc_g3_r2 = 0;
+          dut_next_seq = '0; dut_max_seq = '0; dut_seq_any = 1'b0;
+          fc_link_down();
           vif.phystatus <= '1;
           for (l = 0; l < lanes; l++) vif.rxstatus[3*l +: 3] <= 3'b011;
         end
@@ -909,6 +1060,13 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         g3_left  = 0;
       end
 
+      fc_cyc++;
+      while ((fc_ret_q.size() != 0) && (fc_ret_q[0].due <= fc_cyc)) begin
+        fc_ret_h[fc_ret_q[0].cls] += fc_ret_q[0].h;
+        fc_ret_d[fc_ret_q[0].cls] += fc_ret_q[0].d;
+        void'(fc_ret_q.pop_front());
+      end
+
       // FC DLLP inject in L0: stripe SDP+6+END across peer_lanes (enabled width).
       // A performance RC answers TLPs before it spends the link on UpdateFC,
       // and it does not send UpdateFC after infinite InitFC.
@@ -967,9 +1125,13 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           fc_sym     = 0;
           fc_sending = 1'b1;
           publish_peer_fc(fc_kind, fc_hdr, fc_data);
+          fc_note_sent(fc_kind);
         end
       end else if (phase_q != P_IDLE) begin
-        fc_idx = 0; fc_sym = 0; fc_gap_left = 64; fc_wire = '0; fc_sending = 1'b0;
+        // Training or Recovery: stop sending, but keep the flow-control
+        // state. The data link stays up through Recovery, so a root port
+        // goes on with UpdateFC afterwards and never repeats InitFC.
+        fc_sym = 0; fc_gap_left = 64; fc_wire = '0; fc_sending = 1'b0;
         tlp_sending = 1'b0; tlp_sym = 0;
       end
 
@@ -1204,8 +1366,12 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             fc_sending = 1'b0;
             if (ack_inflight) begin
               ack_inflight = 1'b0;
+            end else if ((fc_idx == 2) && fc_init1_hold(peer_gen4 ? (vif.rate == 3'd3) : g3_wire)) begin
+              fc_idx = 0; fc_gap_left = 8;      // FC_INIT1 again
             end else if (fc_idx < 5) begin
               fc_idx++; fc_gap_left = 8;
+            end else if ((fc_idx == 5) && fc_init2_hold(peer_gen4 ? (vif.rate == 3'd3) : g3_wire)) begin
+              fc_idx = 3; fc_gap_left = 8;      // FC_INIT2 again
             end else if (fc_idx == 5) begin
               fc_idx = 6; fc_gap_left = 16;
             end else begin

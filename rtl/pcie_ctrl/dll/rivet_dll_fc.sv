@@ -189,7 +189,8 @@ module rivet_dll_fc #(
     tx_rot_d       = tx_rot_q;
     gap_d          = gap_q;
 
-    if (!mac_sb_i.accept_dll_tlp) begin
+    // Credits survive Recovery; only a link-down starts FC init again.
+    if (!mac_sb_i.link_up) begin
       state_d       = ST_IDLE;
       cc_d          = '0;
       got_i1_p_d    = 1'b0;

@@ -5,7 +5,7 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
-$Warn = "-Wall -Wno-DECLFILENAME -Wno-UNUSED -Wno-WIDTHTRUNC -Wno-BLKSEQ -Wno-SYNCASYNCNET -Wno-TIMESCALEMOD -Wno-PINCONNECTEMPTY -Wno-UNOPTFLAT"
+$Warn = "-Wall -Irtl/pcie_ctrl -Ithird_party/ref/common_cells/include -Wno-GENUNNAMED -Wno-PROCASSINIT -Wno-INITIALDLY -Wno-WIDTHEXPAND -Wno-PINMISSING -Wno-SYNCASYNCNET -Wno-DECLFILENAME -Wno-UNUSED -Wno-WIDTHTRUNC -Wno-BLKSEQ -Wno-SYNCASYNCNET -Wno-TIMESCALEMOD -Wno-PINCONNECTEMPTY -Wno-UNOPTFLAT"
 $Sources = "-f rtl/filelist_core.f tb/smoke/rivet_dll_mac_tlp_tb.sv --top-module rivet_dll_mac_tlp_tb"
 
 if (Get-Command verilator -ErrorAction SilentlyContinue) {

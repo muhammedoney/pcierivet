@@ -163,7 +163,10 @@ module rivet_dll #(
   logic                  tl_rx_u_tlast, tl_rx_u_tvalid, tl_rx_u_tready;
   logic [11:0]           tl_rx_u_seq;
 
-  assign clear_replay = !mac_to_dll_sb_i.accept_dll_tlp;
+  // The data link goes down only with the physical link (Detect, Hot Reset,
+  // Disabled). Recovery keeps the replay buffer, sequence numbers and
+  // credits: it only pauses traffic (accept_dll_tlp low).
+  assign clear_replay = !mac_to_dll_sb_i.link_up;
   assign dec_ready    = 1'b1;
 
   assign ack_to_buf     = dec_valid && dec.crc_ok && (dec.kind == RIVET_DLLP_KIND_ACK);
@@ -191,6 +194,14 @@ module rivet_dll #(
         nak_storm_q   <= 1'b0;
         timer_exp_q   <= 1'b0;
         replay_pend_q <= 1'b0;
+      end else if (!mac_to_dll_sb_i.accept_dll_tlp) begin
+        // Link retraining: hold the replay timer. A REPLAY_NUM rollover that
+        // asked for this Recovery has done its job.
+        timer_exp_q <= 1'b0;
+        if (nak_storm_q) begin
+          nak_storm_q  <= 1'b0;
+          replay_num_q <= '0;
+        end
       end else begin
         timer_exp_q <= 1'b0;
 
@@ -245,11 +256,13 @@ module rivet_dll #(
   // started while a frame sat in ST_PUSH could never finish: push_ready
   // falls during replay, and replay_ready needs ST_IDLE.
   assign replay_req = replay_pend_q && !rep_empty && !rep_active &&
-                      tx_idle && (dl_state == RIVET_DL_ACTIVE) && !replay_en;
+                      tx_idle && (dl_state == RIVET_DL_ACTIVE) && !replay_en &&
+                      mac_to_dll_sb_i.accept_dll_tlp;
 
   // replay_done is still high the cycle replay_active falls. Starting
   // again on that cycle re-enters replay after the SM has already left it.
-  assign rep_start  = replay_en && !replay_done && !rep_active && !rep_empty;
+  assign rep_start  = replay_en && !replay_done && !rep_active && !rep_empty &&
+                      mac_to_dll_sb_i.accept_dll_tlp;
 
   assign dll_to_mac_sb_o.dl_up                = dl_up;
   assign dll_to_mac_sb_o.replay_timer_expired = timer_fire;
