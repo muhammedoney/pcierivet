@@ -155,7 +155,7 @@ foreach ($n in @("perf_rq_memwr64_gen4_x4", "perf_rq_memrd_gen4_x4")) {
 }
 
 # Tests that are allowed to fail (tracked, reported, but do not fail the run).
-$KnownFail = @("smoke_tlp_rq_rc_gen2_x4")
+$KnownFail = @()
 
 # ---------------------------------------------------------------- filtering --
 $Filtered = @()
@@ -384,9 +384,29 @@ function Invoke-GateSynth([int]$g, [int]$l, [int]$m, [int]$axiw, [int]$pw) {
   return $net
 }
 
+# Hash of every file a UVM compile reads: the RTL set plus the bench.
+function Get-SrcHash {
+  $s = Get-RtlFingerprint
+  $items = @()
+  foreach ($d in @("rtl\interfaces", "rtl\phy", "tb\uvm")) {
+    $p = Join-Path $Root $d
+    if (Test-Path $p) { $items += Get-ChildItem -Path $p -Recurse -File -Include *.sv, *.svh, *.v, *.f }
+  }
+  $sb = New-Object System.Text.StringBuilder
+  [void]$sb.Append($s)
+  foreach ($f in ($items | Sort-Object FullName)) {
+    [void]$sb.Append(("{0}|{1}|{2};" -f $f.FullName.Substring($Root.Length), $f.Length, $f.LastWriteTimeUtc.Ticks))
+  }
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $h = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($sb.ToString()))
+  return ([System.BitConverter]::ToString($h) -replace "-", "").Substring(0, 16)
+}
+
 function Invoke-Compile([int]$g, [int]$l, [int]$m, [string]$work) {
   $d = Get-DefSet $g $l $m
-  $fp = $d.Fingerprint
+  # Reuse a work library only if the defines and every compiled source
+  # (RTL, interfaces, UVM bench) are unchanged.
+  $fp = $d.Fingerprint + " SRC=" + (Get-SrcHash)
   if ($Gate) { $fp += " GATE=1" }   # gate libs never reuse an RTL (or pre-gate) lib
   $fpFile = Join-Path $work "defines.txt"
   if (-not $Force -and (Test-Path (Join-Path $work "_info")) -and (Test-Path $fpFile)) {
