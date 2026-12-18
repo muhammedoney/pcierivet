@@ -430,6 +430,13 @@ if ($Step -eq "all" -or $Step -eq "simulate") {
   $log = Join-Path $WorkDir "simulate.log"
   if ((Test-Path $log) -and -not $Gui) {
     $text = Get-Content $log -Raw
+    # A Xilinx test-app timeout or any failed class fails the run, even when
+    # earlier classes passed.
+    if ($text -match "TIMEOUT ERROR|Class [A-E] FAIL") {
+      Write-Host ""
+      Write-Host "FAIL: PG213 RP + Rivet EP - timeout or failed class, see $log"
+      exit 1
+    }
     if ($text -match "Class E FAIL") {
       Write-Host ""
       Write-Host "FAIL: MemWr/MemRd app score - see $log"
