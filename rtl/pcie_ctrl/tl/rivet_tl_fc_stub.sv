@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // TL RX buffer credit allocation toward DLL FC.
-// CA is fixed at the buffer depth (InitFC advertisement). Free_* pulses
-// request UpdateFC toward the peer when TL retires a received TLP; they must
-// not inflate CA. Consume_* pulses are TX-side FC consumption toward DLL.
+// CA is the credit limit the DLL advertises: InitFC carries the buffer depth,
+// and every credit TL frees when it retires a received TLP raises the limit
+// (CREDITS_ALLOCATED), which the next UpdateFC carries. CA restarts at the
+// buffer depth while flow control is not initialized. Consume_* pulses are
+// TX-side FC consumption toward DLL.
 
 module rivet_tl_fc_stub #(
   // Finite RX buffer depths (header / data credits). CPL may stay infinite.
@@ -67,7 +69,22 @@ module rivet_tl_fc_stub #(
       sb_q.ca.cplh_inf <= CPL_INF;
       sb_q.ca.cpld_inf <= CPL_INF;
     end else begin
-      // UpdateFC toward peer (DLL); CA stays at buffer depth.
+      if (!dll_to_tl_fc_i.fc_init_done) begin
+        sb_q.ca.ph   <= PH_CRED;
+        sb_q.ca.pd   <= PD_CRED;
+        sb_q.ca.nph  <= NPH_CRED;
+        sb_q.ca.npd  <= NPD_CRED;
+        sb_q.ca.cplh <= CPL_INF ? 8'h00 : 8'h08;
+        sb_q.ca.cpld <= CPL_INF ? 12'h000 : 12'h040;
+      end else begin
+        if (free_ph_i)   sb_q.ca.ph  <= sb_q.ca.ph  + free_ph_amt_i;
+        if (free_pd_i)   sb_q.ca.pd  <= sb_q.ca.pd  + free_pd_amt_i;
+        if (free_nph_i)  sb_q.ca.nph <= sb_q.ca.nph + free_nph_amt_i;
+        if (free_npd_i)  sb_q.ca.npd <= sb_q.ca.npd + free_npd_amt_i;
+        if (free_cplh_i && !CPL_INF) sb_q.ca.cplh <= sb_q.ca.cplh + free_cplh_amt_i;
+        if (free_cpld_i && !CPL_INF) sb_q.ca.cpld <= sb_q.ca.cpld + free_cpld_amt_i;
+      end
+      // Freed pulses ask the DLL for an UpdateFC.
       sb_q.ph_freed   <= free_ph_i;
       sb_q.pd_freed   <= free_pd_i;
       sb_q.nph_freed  <= free_nph_i;
@@ -92,11 +109,5 @@ module rivet_tl_fc_stub #(
 
   assign tl_to_dll_fc_o = sb_q;
 
-  // Amounts available for a future sized UpdateFC; DLL currently uses pulses only.
-  logic _unused_amt;
-  assign _unused_amt = |{free_ph_amt_i, free_pd_amt_i, free_nph_amt_i, free_npd_amt_i,
-                         free_cplh_amt_i, free_cpld_amt_i};
-  logic _unused_dll;
-  assign _unused_dll = |dll_to_tl_fc_i;
 
 endmodule : rivet_tl_fc_stub
