@@ -9,4 +9,5 @@ rtl/interfaces/rivet_cfg_mgmt_if.sv
 rtl/interfaces/rivet_companion_if.sv
 rtl/interfaces/rivet_interrupt_if.sv
 tb/uvm/rivet_uvm_pkg.sv
+tb/uvm/agents/rivet_pipe_channel.sv
 tb/uvm/rivet_tb_top.sv

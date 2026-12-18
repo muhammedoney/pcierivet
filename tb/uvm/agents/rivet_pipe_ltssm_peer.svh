@@ -39,6 +39,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   bit [15:0] tlp_cpld_rid   = 16'h0100;
   // Tag byte of the DUT TLP currently being parsed, and one entry per END.
   bit [7:0]  seen_tag;
+  bit [7:0]  seen_fmt;   // header byte 0 of the DUT TLP being parsed
   bit [7:0]  req_tag_q[$];
   bit [31:0] tlp_cpld_data  = 32'hCAFE_BABE;
   // Set before link-up. InitFC credit 0 means infinite.
@@ -68,6 +69,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   bit              stats_dirty;
   int unsigned     st_nak_rx, st_nak_tx, st_resent, st_dut_dup;
   int unsigned     st_ack_dropped, st_lcrc_bad, st_seq_dup, st_rx_accepted;
+  int unsigned     st_skp_sent, st_cpld_auto;
 
   function void publish_stats();
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_nak_rx", st_nak_rx);
@@ -78,6 +80,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_lcrc_bad", st_lcrc_bad);
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_seq_dup", st_seq_dup);
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_rx_accepted", st_rx_accepted);
+    uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_skp_sent", st_skp_sent);
+    uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_cpld_auto", st_cpld_auto);
   endfunction
 
   // Called after each small TLP frame is packed: remember it for duplicates
@@ -276,11 +280,13 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         seq     = dut_next_seq - 12'd1;
         pending = 1'b1;
         tlp_ends++;
-        req_tag_q.push_back(seen_tag);
+        // Only non-posted requests (no data) are owed a completion.
+        if (!seen_fmt[6]) req_tag_q.push_back(seen_tag);
         st      = 0;
       end else if (!is_k) begin
         if (n == 0) b0 = sym;
         else if (n == 1) b1 = sym;
+        else if (n == 2) seen_fmt = sym;
         else if (n == 8) seen_tag = sym;
         n++;
       end else begin
@@ -340,13 +346,15 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     end else if (st == 3) begin
       if (n == 0) b0 = sym;
       else if (n == 1) b1 = sym;
+      else if (n == 2) seen_fmt = sym;
       else if (n == 8) seen_tag = sym;
       n++;
       if (n >= left) begin
         seq     = {b0[3:0], b1};
         pending = 1'b1;
         tlp_ends++;
-        req_tag_q.push_back(seen_tag);
+        // Only non-posted requests (no data) are owed a completion.
+        if (!seen_fmt[6]) req_tag_q.push_back(seen_tag);
         st = 0;
       end
     end else begin
@@ -549,6 +557,9 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     logic [7:0]  cpld_mem[0:4127];
     bit          tlp_large;
     int unsigned cpld_owed;
+    int unsigned skp_interval;  // symbols between SKP ordered sets, 0 = none
+    int unsigned skp_cnt;
+    int unsigned skp_left;      // pclk cycles of SKP ordered set still to send
     int unsigned tlp_ends;
     bit          cpld_auto;
     int unsigned g3_off;
@@ -654,6 +665,12 @@ class rivet_pipe_ltssm_peer extends uvm_component;
 
     tlp_large = 1'b0;
     cpld_owed = 0;
+    skp_interval = 0;
+    void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_skp_interval", skp_interval));
+    skp_cnt  = 0;
+    skp_left = 0;
+    st_skp_sent = 0;
+    st_cpld_auto = 0;
     tlp_ends  = 0;
 
     forever begin
@@ -1039,6 +1056,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           tlp_seq++;
           tlp_sym = 0; tlp_sending = 1'b1; tlp_large = 1'b1;
           cpld_owed--;
+          st_cpld_auto++;
+          stats_dirty = 1'b1;
         end else if (tlp_cpld_enable && !tlp_cpld_done) begin
           bit go_c;
           go_c = 1'b0;
@@ -1065,7 +1084,31 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       vif.rxdata  <= '0;
       vif.rxdatak <= '0;
       if (peer_active) begin
-        if (tlp_sending) begin
+        // Gen1/Gen2 clock compensation: COM + three SKP on every lane, only
+        // between packets in L0 (two symbols per lane per pclk).
+        if (phase_q == P_IDLE) skp_cnt += 2;
+        if ((skp_left == 0) && (skp_interval != 0) && !g3_wire && (phase_q == P_IDLE) &&
+            !tlp_sending && !fc_sending && (skp_cnt >= skp_interval)) begin
+          skp_left = 2;
+          skp_cnt  = 0;
+        end
+        if (skp_left != 0) begin
+          for (l = 0; l < lanes; l++) begin
+            automatic logic [15:0] lfsr = peer_lfsr[l];
+            for (s = 0; s < 2; s++) begin
+              peer_tmp = ((skp_left == 2) && (s == 0)) ? {1'b1, SYM_COM} : {1'b1, 8'h1C};
+              peer_out = peer_scramble(peer_tmp[7:0], peer_tmp[8], 1'b0, lfsr);
+              vif.rxdata[l*PW + 8*s +: 8] <= peer_out;
+              vif.rxdatak[2*l + s]        <= 1'b1;
+            end
+            peer_lfsr[l] = lfsr;
+          end
+          skp_left--;
+          if (skp_left == 0) begin
+            st_skp_sent++;
+            stats_dirty = 1'b1;
+          end
+        end else         if (tlp_sending) begin
           automatic int unsigned ns;
           // Gen3 uses four symbols. Gen4 uses eight. Both are length-prefixed.
           ns = g3_ns;

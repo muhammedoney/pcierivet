@@ -74,8 +74,13 @@ class rivet_axi_rq_memrd32_seq extends uvm_sequence #(rivet_axi_st_item);
       item.tready  = 4'hF;
       finish_item(item);
     end else begin
-      send_beat(b0, 2'b11, 1'b0, u);
-      send_beat(b1, 2'b11, 1'b1, u);
+      for (int unsigned pkt = 0; pkt < n_pkt; pkt++) begin
+        rivet_axi_tlp_util::pack_mem_desc_2beat(
+          addr, payload_dw, rivet_pkg::RIVET_CQ_REQ_MEMRD,
+          tag + pkt[7:0], requester_id, b0, b1, addr_hi);
+        send_beat(b0, 2'b11, 1'b0, u);
+        send_beat(b1, 2'b11, 1'b1, u);
+      end
     end
     `uvm_info(get_type_name(),
       $sformatf("RQ MemRd addr=0x%08h_%08h tag=0x%02h dw=%0d", addr_hi, addr, tag, payload_dw),

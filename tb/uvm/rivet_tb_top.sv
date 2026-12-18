@@ -84,6 +84,25 @@ module rivet_tb_top;
   end
 
   rivet_pipe_if #(.LANES(LANES), .PIPE_DATA_WIDTH(PIPE_W)) pipe_if (.pclk(pclk), .preset_n(preset_n));
+
+  // Board and PHY effects on the lanes toward the DUT (skew, polarity,
+  // elastic-buffer SKP changes). A wire unless a test sets its knobs.
+  logic [PIPE_W*LANES-1:0] ch_rxdata;
+  logic [2*LANES-1:0]      ch_rxdatak;
+  logic [3*LANES-1:0]      ch_rxstatus;
+
+  rivet_pipe_channel #(.LANES(LANES), .PW(PIPE_W)) u_channel (
+    .pclk         (pclk),
+    .preset_n     (preset_n),
+    .rate         (pipe_if.rate),
+    .rxpolarity   (pipe_if.rxpolarity),
+    .in_rxdata    (pipe_if.rxdata),
+    .in_rxdatak   (pipe_if.rxdatak),
+    .in_rxstatus  (pipe_if.rxstatus),
+    .out_rxdata   (ch_rxdata),
+    .out_rxdatak  (ch_rxdatak),
+    .out_rxstatus (ch_rxstatus)
+  );
   rivet_link_status_if status_if (.pclk(pclk), .preset_n(preset_n));
   rivet_axi_st_if #(.DATA_WIDTH(AXI_W), .KEEP_WIDTH(KEEP_W), .USER_WIDTH(88), .READY_WIDTH(4))
     cq_if (.aclk(user_clk), .aresetn(user_resetn));
@@ -192,8 +211,8 @@ module rivet_tb_top;
     .pipe_txdata_valid(pipe_if.txdata_valid),
     .pipe_txstart_block(pipe_if.txstart_block),
     .pipe_txsync_header(pipe_if.txsync_header),
-    .pipe_rxdata(pipe_if.rxdata),
-    .pipe_rxdatak(pipe_if.rxdatak),
+    .pipe_rxdata(ch_rxdata),
+    .pipe_rxdatak(ch_rxdatak),
     .pipe_rxdata_valid(pipe_if.rxdata_valid),
     .pipe_rxstart_block(pipe_if.rxstart_block),
     .pipe_rxsync_header(pipe_if.rxsync_header),
@@ -207,7 +226,7 @@ module rivet_tb_top;
     .pipe_phystatus(pipe_if.phystatus),
     .pipe_phystatus_rst(pipe_if.phystatus_rst),
     .pipe_rxelecidle(pipe_if.rxelecidle),
-    .pipe_rxstatus(pipe_if.rxstatus),
+    .pipe_rxstatus(ch_rxstatus),
     .pipe_txmargin(pipe_if.txmargin),
     .pipe_txswing(pipe_if.txswing),
     .pipe_txdeemph(pipe_if.txdeemph),
