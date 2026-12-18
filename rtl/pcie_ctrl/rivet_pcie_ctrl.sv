@@ -244,6 +244,10 @@ module rivet_pcie_ctrl #(
   logic        tl_rx_tvalid, tl_tx_tvalid;
   logic        tl_rx_tready, tl_tx_tready;
   logic        tl_rx_abort;
+  // TX mux output, before the credit gate.
+  logic [TL_W-1:0] tlm_tx_tdata;
+  logic [TL_K-1:0] tlm_tx_tkeep;
+  logic            tlm_tx_tlast, tlm_tx_tvalid, tlm_tx_tready;
 
   logic [63:0] cfg_rx_d, cq_rx_d, cfg_tx_d, cc_tx_d, msi_tx_d;
   logic [7:0]  cfg_rx_k, cq_rx_k, cfg_tx_k, cc_tx_k, msi_tx_k;
@@ -1014,11 +1018,31 @@ module rivet_pcie_ctrl #(
     .rq_tlast_i   (rq_tx_l),
     .rq_tvalid_i  (rq_tx_v),
     .rq_tready_o  (rq_tx_r),
-    .m_tdata_o    (tl_tx_tdata),
-    .m_tkeep_o    (tl_tx_tkeep),
-    .m_tlast_o    (tl_tx_tlast),
-    .m_tvalid_o   (tl_tx_tvalid),
-    .m_tready_i   (tl_tx_tready)
+    .m_tdata_o    (tlm_tx_tdata),
+    .m_tkeep_o    (tlm_tx_tkeep),
+    .m_tlast_o    (tlm_tx_tlast),
+    .m_tvalid_o   (tlm_tx_tvalid),
+    .m_tready_i   (tlm_tx_tready)
+  );
+
+  // A TLP leaves for the DLL only when the partner's credits cover it.
+  rivet_tl_fc_gate #(
+    .DATA_W (TL_W),
+    .KEEP_W (TL_K)
+  ) u_tl_fc_gate (
+    .clk_i      (pclk),
+    .rst_ni     (pclk_rst_sync_n),
+    .fc_i       (dll_to_tl_fc),
+    .s_tdata_i  (tlm_tx_tdata),
+    .s_tkeep_i  (tlm_tx_tkeep),
+    .s_tlast_i  (tlm_tx_tlast),
+    .s_tvalid_i (tlm_tx_tvalid),
+    .s_tready_o (tlm_tx_tready),
+    .m_tdata_o  (tl_tx_tdata),
+    .m_tkeep_o  (tl_tx_tkeep),
+    .m_tlast_o  (tl_tx_tlast),
+    .m_tvalid_o (tl_tx_tvalid),
+    .m_tready_i (tl_tx_tready)
   );
 
   rivet_tl_credit u_tl_credit (

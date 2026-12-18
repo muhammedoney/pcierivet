@@ -17,6 +17,8 @@ class rivet_phy_vseq extends uvm_sequence;
   int unsigned burst_n          = 8;
   int unsigned burst_dw         = 16;
   int unsigned soak_cycles      = 0;     // keep running rounds this long
+  bit          do_rd            = 1;     // 0: MemWr only
+  int unsigned wr_wait_cycles   = 60_000;
 
   // Results the test reads after the sequence ends.
   int unsigned rounds;
@@ -153,11 +155,12 @@ class rivet_phy_vseq extends uvm_sequence;
           rq_wr.n_pkt      = burst_n;
           rq_wr.tag        = 8'h40;
           rq_wr.start(p_sequencer.rq_sqr);
-          wait_stat("peer_stat_rx_accepted", wr_base + burst_n, 60_000, ok);
+          wait_stat("peer_stat_rx_accepted", wr_base + burst_n, wr_wait_cycles, ok);
           if (!ok)
             `uvm_fatal(get_type_name(), $sformatf("Round %0d: peer accepted %0d of %0d MemWr",
                        rounds, stat("peer_stat_rx_accepted") - wr_base, burst_n))
 
+          if (do_rd) begin
           // Completions only for the reads: the partner answers every DUT
           // TLP while peer_cpld_auto is set.
           cpl_base = stat("peer_stat_cpld_auto");
@@ -175,6 +178,7 @@ class rivet_phy_vseq extends uvm_sequence;
           if (!ok)
             `uvm_fatal(get_type_name(), $sformatf("Round %0d: peer sent %0d of %0d CplD",
                        rounds, stat("peer_stat_cpld_auto") - cpl_base, burst_n))
+          end
           repeat (post_cycles) @(posedge status_vif.pclk);
           rounds++;
         end while (cyc < soak_cycles);

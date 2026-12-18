@@ -180,6 +180,7 @@ package rivet_uvm_pkg;
   `include "tests/smoke_lane_skew_gen2_x4.svh"
   `include "tests/smoke_polarity_gen2_x4.svh"
   `include "tests/smoke_skp_eb_gen2_x4.svh"
+  `include "tests/smoke_credit_starve_gen2_x4.svh"
   `include "tests/rivet_perf_gen2_x4.svh"
   `include "tests/rivet_perf_gen3_x4.svh"
   `include "tests/rivet_perf_gen4_x4.svh"

@@ -84,7 +84,8 @@ foreach ($n in @(
     "smoke_link_reversed_x4", "smoke_hot_reset_gen2_x4", "smoke_disabled_gen2_x4",
     "smoke_dl_lcrc_err_gen2_x4", "smoke_dl_seq_dup_gen2_x4", "smoke_dl_nak_rx_gen2_x4",
     "smoke_dl_ack_lost_gen2_x4", "smoke_dl_replay_roll_gen2_x4",
-    "smoke_lane_skew_gen2_x4", "smoke_polarity_gen2_x4", "smoke_skp_eb_gen2_x4"
+    "smoke_lane_skew_gen2_x4", "smoke_polarity_gen2_x4", "smoke_skp_eb_gen2_x4",
+    "smoke_credit_starve_gen2_x4"
   )) { Add-Test $n 2 4 0 "g2ep" "smoke" }
 
 # --- Gen2 narrower lanes ----------------------------------------------------

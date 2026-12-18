@@ -336,6 +336,15 @@ module rivet_tb_top;
       release dut.u_tl_cfg.tx_tready_i;
       wait (status_if.cfg_inj_go === 1'b0);
       status_if.cfg_inj_done = 1'b0;
+      // No link partner, so flow control never initializes: open the credit
+      // gate (completion credits infinite) long enough for this completion.
+      force dut.dll_to_tl_fc.fc_init_done = 1'b1;
+      force dut.dll_to_tl_fc.cl.cplh_inf  = 1'b1;
+      force dut.dll_to_tl_fc.cl.cpld_inf  = 1'b1;
+      repeat (16) @(posedge pclk);
+      release dut.dll_to_tl_fc.fc_init_done;
+      release dut.dll_to_tl_fc.cl.cplh_inf;
+      release dut.dll_to_tl_fc.cl.cpld_inf;
     end
   end
 
@@ -511,4 +520,16 @@ module rivet_tb_top;
     uvm_config_db#(int unsigned)::set(null, "*", "axi_data_width", AXI_W);
     run_test();
   end
+  // RQ back-pressure seen by the user side: cycles with tvalid high and
+  // tready low, published as rq_stall_cyc.
+  int unsigned rq_stall_cyc;
+  always @(posedge user_clk) begin
+    if (!user_resetn) begin
+      rq_stall_cyc = 0;
+    end else if (rq_if.tvalid && (rq_if.tready == 4'h0)) begin
+      rq_stall_cyc++;
+      uvm_config_db#(int unsigned)::set(null, "*", "rq_stall_cyc", rq_stall_cyc);
+    end
+  end
+
 endmodule : rivet_tb_top
