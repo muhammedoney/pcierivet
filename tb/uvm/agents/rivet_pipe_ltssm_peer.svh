@@ -44,6 +44,62 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   // Set before link-up. InitFC credit 0 means infinite.
   bit            perf_rc;
 
+  // Data link behavior and fault injection. The peer ACKs every DUT TLP
+  // (peer_ack_enable, default 1), as a real link partner does. One-shot
+  // knobs, read through uvm_config_db and cleared by the peer when it acts:
+  //   peer_lcrc_bad_go  next small TLP carries an inverted LCRC; the good
+  //                     copy is resent after the DUT NAKs it
+  //   peer_seq_dup_go   resend the last small TLP unchanged (a duplicate)
+  //   peer_nak_go       answer the next DUT TLP with a NAK instead of an ACK
+  //   peer_ack_drop_n   withhold the next N ACKs (int unsigned)
+  //   peer_ack_drop_until_dup  withhold ACKs until the DUT replays a TLP
+  // Statistics are published as int unsigned peer_stat_* entries.
+  bit              ack_enable = 1'b1;
+  logic [8*32-1:0] last_frame;
+  int unsigned     last_frame_n;
+  logic [8*32-1:0] good_frame;
+  int unsigned     good_frame_n;
+  bit              resend_armed;
+  logic [7:0]      dut_dllp_type;
+  bit              dut_nak_seen;
+  logic [11:0]     dut_next_seq;   // next sequence number the peer accepts
+  logic [11:0]     dut_max_seq;    // highest sequence number seen
+  bit              dut_seq_any;
+  bit              stats_dirty;
+  int unsigned     st_nak_rx, st_nak_tx, st_resent, st_dut_dup;
+  int unsigned     st_ack_dropped, st_lcrc_bad, st_seq_dup, st_rx_accepted;
+
+  function void publish_stats();
+    uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_nak_rx", st_nak_rx);
+    uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_nak_tx", st_nak_tx);
+    uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_resent", st_resent);
+    uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_dut_dup", st_dut_dup);
+    uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_ack_dropped", st_ack_dropped);
+    uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_lcrc_bad", st_lcrc_bad);
+    uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_seq_dup", st_seq_dup);
+    uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_rx_accepted", st_rx_accepted);
+  endfunction
+
+  // Called after each small TLP frame is packed: remember it for duplicates
+  // and, if requested, corrupt its LCRC and keep the good copy for resend.
+  function void post_pack_frame(inout logic [8*32-1:0] f, input int unsigned n);
+    bit bad;
+    bad = 1'b0;
+    last_frame   = f;
+    last_frame_n = n;
+    void'(uvm_config_db#(bit)::get(null, "*", "peer_lcrc_bad_go", bad));
+    if (bad && (n >= 6)) begin
+      good_frame   = f;
+      good_frame_n = n;
+      resend_armed = 1'b1;
+      dut_nak_seen = 1'b0;
+      f[8*(n-4) +: 32] = ~f[8*(n-4) +: 32];
+      uvm_config_db#(bit)::set(null, "*", "peer_lcrc_bad_go", 1'b0);
+      st_lcrc_bad++;
+      stats_dirty = 1'b1;
+    end
+  endfunction
+
   localparam logic [7:0] SYM_COM    = 8'hBC;
   localparam logic [7:0] SYM_PAD    = 8'hF7;
   localparam logic [7:0] SYM_TS1_ID = 8'h4A;
@@ -200,7 +256,24 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       n  = 0;
     end else if (st == 1) begin
       if (is_k && (sym == rivet_pkg::RIVET_SYM_END)) begin
-        seq     = {b0[3:0], b1};
+        logic [11:0] rx_seq;
+        rx_seq = {b0[3:0], b1};
+        // A sequence number already seen is a replay. Only the next
+        // expected number is accepted; the ACK names the last accepted one.
+        if (dut_seq_any && (rx_seq <= dut_max_seq)) begin
+          st_dut_dup++;
+          // A replay was seen: stop withholding ACKs.
+          uvm_config_db#(bit)::set(null, "*", "peer_ack_drop_until_dup", 1'b0);
+        end
+        if (!dut_seq_any || (rx_seq > dut_max_seq))
+          dut_max_seq = rx_seq;
+        dut_seq_any = 1'b1;
+        if (rx_seq == dut_next_seq) begin
+          dut_next_seq = dut_next_seq + 12'd1;
+          st_rx_accepted++;
+        end
+        stats_dirty = 1'b1;
+        seq     = dut_next_seq - 12'd1;
         pending = 1'b1;
         tlp_ends++;
         req_tag_q.push_back(seen_tag);
@@ -215,8 +288,19 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       end
     end else if (st == 2) begin
       if ((is_k && (sym == rivet_pkg::RIVET_SYM_END)) || !is_k) begin
-        if (!is_k) n++;
-        if (is_k || (n > 6)) st = 0;
+        if (!is_k) begin
+          if (n == 0) dut_dllp_type = sym;
+          n++;
+        end
+        if (is_k || (n > 6)) begin
+          if (dut_dllp_type == rivet_pkg::RIVET_DLLP_TYPE_NAK) begin
+            dut_nak_seen = 1'b1;
+            st_nak_rx++;
+            stats_dirty = 1'b1;
+          end
+          dut_dllp_type = 8'h00;
+          st = 0;
+        end
       end else begin
         st = 0;
       end
@@ -510,6 +594,14 @@ class rivet_pipe_ltssm_peer extends uvm_component;
 
     perf_rc = 1'b0;
     void'(uvm_config_db#(bit)::get(null, "*", "peer_perf_rc", perf_rc));
+    void'(uvm_config_db#(bit)::get(this, "", "peer_ack_enable", ack_enable));
+    last_frame = '0; last_frame_n = 0; good_frame = '0; good_frame_n = 0;
+    resend_armed = 1'b0; dut_dllp_type = 8'h00; dut_nak_seen = 1'b0;
+    dut_next_seq = '0; dut_max_seq = '0; dut_seq_any = 1'b0;
+    st_nak_rx = 0; st_nak_tx = 0; st_resent = 0; st_dut_dup = 0;
+    st_ack_dropped = 0; st_lcrc_bad = 0; st_seq_dup = 0; st_rx_accepted = 0;
+    publish_stats();
+    stats_dirty = 1'b0;
     peer_lfsr = new[lanes];
     dut_lfsr  = new[lanes];
     g3_lfsr    = new[lanes];
@@ -775,7 +867,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             end
           end
         end
-      end else if (perf_rc && peer_active && (vif.txelecidle != '1)) begin
+      end else if ((perf_rc || ack_enable) && peer_active && (vif.txelecidle != '1)) begin
         for (s = 0; s < 2; s++) begin
           for (l = 0; l < peer_lanes; l++) begin
             automatic logic [7:0] raw, sym;
@@ -803,14 +895,50 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       // FC DLLP inject in L0: stripe SDP+6+END across peer_lanes (enabled width).
       // A performance RC answers TLPs before it spends the link on UpdateFC,
       // and it does not send UpdateFC after infinite InitFC.
-      if (perf_rc && ack_pending && peer_active && (phase_q == P_IDLE) &&
+      if ((perf_rc || ack_enable) && ack_pending && peer_active && (phase_q == P_IDLE) &&
           !fc_sending && !tlp_sending) begin
-        fc_wire      = rivet_dllp_util::pack_ack_wire(ack_seq);
-        fc_sym       = 0;
-        fc_sending   = 1'b1;
-        ack_inflight = 1'b1;
-        ack_pending  = 1'b0;
-        ack_n++;
+        int unsigned drop_n;
+        bit          nak_go;
+        drop_n = 0;
+        nak_go = 1'b0;
+        void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_ack_drop_n", drop_n));
+        begin
+          bit until_dup;
+          until_dup = 1'b0;
+          void'(uvm_config_db#(bit)::get(null, "*", "peer_ack_drop_until_dup", until_dup));
+          if (until_dup && (drop_n == 0)) drop_n = 1;
+        end
+        void'(uvm_config_db#(bit)::get(null, "*", "peer_nak_go", nak_go));
+        if (nak_go) begin
+          // Reject the TLP just received: roll the accept point back to it
+          // and NAK the one before, so the DUT replays from that TLP.
+          dut_next_seq = ack_seq;
+          if (st_rx_accepted != 0) st_rx_accepted--;
+          fc_wire = rivet_dllp_util::pack_nak_wire(ack_seq - 12'd1);
+          uvm_config_db#(bit)::set(null, "*", "peer_nak_go", 1'b0);
+          st_nak_tx++;
+          stats_dirty  = 1'b1;
+          fc_sym       = 0;
+          fc_sending   = 1'b1;
+          ack_inflight = 1'b1;
+          ack_pending  = 1'b0;
+        end else if (drop_n != 0) begin
+          int unsigned left;
+          left = 0;
+          void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_ack_drop_n", left));
+          if (left != 0)
+            uvm_config_db#(int unsigned)::set(null, "*", "peer_ack_drop_n", left - 1);
+          st_ack_dropped++;
+          stats_dirty = 1'b1;
+          ack_pending = 1'b0;
+        end else begin
+          fc_wire      = rivet_dllp_util::pack_ack_wire(ack_seq);
+          fc_sym       = 0;
+          fc_sending   = 1'b1;
+          ack_inflight = 1'b1;
+          ack_pending  = 1'b0;
+          ack_n++;
+        end
       end else if (dllp_fc_enable && peer_active && (phase_q == P_IDLE) &&
                    !fc_sending && !(perf_rc && (fc_idx >= 6))) begin
         if (fc_gap_left != 0) begin
@@ -846,7 +974,32 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         end
         void'(uvm_config_db#(bit)::get(null, "*", "peer_memrd_rearm", rearm_m));
         void'(uvm_config_db#(bit)::get(null, "*", "peer_cpld_rearm", rearm_c));
-        if (rearm_m) begin
+        begin
+          bit dup_go;
+          dup_go = 1'b0;
+          void'(uvm_config_db#(bit)::get(null, "*", "peer_seq_dup_go", dup_go));
+          if (resend_armed && dut_nak_seen) begin
+            // The DUT NAKed the frame sent with a bad LCRC: resend the good
+            // copy with the same sequence number.
+            tlp_frame  = good_frame;
+            tlp_nbytes = good_frame_n;
+            tlp_sym = 0; tlp_sending = 1'b1; tlp_large = 1'b0;
+            resend_armed = 1'b0;
+            dut_nak_seen = 1'b0;
+            st_resent++;
+            stats_dirty = 1'b1;
+          end else if (dup_go && (last_frame_n != 0)) begin
+            tlp_frame  = last_frame;
+            tlp_nbytes = last_frame_n;
+            tlp_sym = 0; tlp_sending = 1'b1; tlp_large = 1'b0;
+            uvm_config_db#(bit)::set(null, "*", "peer_seq_dup_go", 1'b0);
+            st_seq_dup++;
+            stats_dirty = 1'b1;
+          end
+        end
+        if (tlp_sending) begin
+          // Slot taken by a resend or duplicate above.
+        end else if (rearm_m) begin
           tlp_memrd_done = 1'b0;
           uvm_config_db#(bit)::set(null, "*", "peer_memrd_rearm", 1'b0);
           uvm_config_db#(bit)::set(null, "*", "peer_memrd_go", 1'b0);
@@ -868,6 +1021,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
                   tlp_memrd_addr, tlp_memrd_tag, tlp_memrd_rid, 4'hF, tlp_b0, tlp_b1);
             rivet_axi_tlp_util::pack_dll_tlp_frame(
                 tlp_seq[11:0], tlp_b0, tlp_b1, 16, tlp_frame, tlp_nbytes);
+            post_pack_frame(tlp_frame, tlp_nbytes);
             tlp_seq++;
             tlp_sym = 0; tlp_sending = 1'b1; tlp_memrd_done = 1'b1; tlp_large = 1'b0;
             uvm_config_db#(bit)::set(null, "*", "peer_tlp_memrd_done", 1'b1);
@@ -895,11 +1049,17 @@ class rivet_pipe_ltssm_peer extends uvm_component;
                 tlp_cpld_rid, tlp_cpld_tag, tlp_cpld_data, tlp_b0, tlp_b1);
             rivet_axi_tlp_util::pack_dll_tlp_frame(
                 tlp_seq[11:0], tlp_b0, tlp_b1, 16, tlp_frame, tlp_nbytes);
+            post_pack_frame(tlp_frame, tlp_nbytes);
             tlp_seq++;
             tlp_sym = 0; tlp_sending = 1'b1; tlp_cpld_done = 1'b1; tlp_large = 1'b0;
             uvm_config_db#(bit)::set(null, "*", "peer_tlp_cpld_done", 1'b1);
           end
         end
+      end
+
+      if (stats_dirty) begin
+        publish_stats();
+        stats_dirty = 1'b0;
       end
 
       vif.rxdata  <= '0;

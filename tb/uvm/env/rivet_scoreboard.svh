@@ -34,6 +34,8 @@ class rivet_scoreboard extends uvm_scoreboard;
   int unsigned blk_hdr_n;
   int unsigned dllp_dut_fc, dllp_peer_fc, dllp_dut_init1, dllp_dut_init2;
   int unsigned dllp_dut_update, dllp_crc_bad;
+  int unsigned dllp_dut_ack, dllp_dut_nak;
+  int unsigned pkt_n[string];   // completed AXI packets per channel (cq, cc, rq, rc)
 
   // Per-channel packet assembly (accepted beats only).
   bit             pkt_active[string];
@@ -188,6 +190,7 @@ class rivet_scoreboard extends uvm_scoreboard;
       return;
 
     axi_pkt_count++;
+    if (pkt_n.exists(ch)) pkt_n[ch]++; else pkt_n[ch] = 1;
     pkt_active[ch] = 1'b0;
 
     if (ch == "cq") begin
@@ -325,6 +328,8 @@ class rivet_scoreboard extends uvm_scoreboard;
       `uvm_error(get_type_name(), $sformatf("DLLP CRC fail: %s", t.convert2string()))
       return;
     end
+    if (t.from_dut && t.is_ack) dllp_dut_ack++;
+    if (t.from_dut && t.is_nak) dllp_dut_nak++;
     if (!t.is_fc) return;
     if (t.from_dut) begin
       dllp_dut_fc++;
