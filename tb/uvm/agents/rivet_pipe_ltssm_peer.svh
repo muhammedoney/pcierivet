@@ -833,8 +833,17 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       if (peer_active && (phase_q == P_IDLE) && !fc_sending && !tlp_sending &&
           (fc_idx >= 6) && (fc_gap_left > 4)) begin
         bit rearm_m, rearm_c;
+        bit memrd_go_now;
         rearm_m = 1'b0;
         rearm_c = 1'b0;
+        memrd_go_now = 1'b0;
+        void'(uvm_config_db#(bit)::get(null, "*", "peer_memrd_go", memrd_go_now));
+        // Dropping go lets a later rising go inject another MemRd. This is
+        // bookkeeping only: it must not take the slot from a CplD below.
+        if (tlp_memrd_enable && !memrd_go_now && tlp_memrd_done) begin
+          tlp_memrd_done = 1'b0;
+          uvm_config_db#(bit)::set(null, "*", "peer_tlp_memrd_done", 1'b0);
+        end
         void'(uvm_config_db#(bit)::get(null, "*", "peer_memrd_rearm", rearm_m));
         void'(uvm_config_db#(bit)::get(null, "*", "peer_cpld_rearm", rearm_c));
         if (rearm_m) begin
@@ -847,15 +856,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           uvm_config_db#(bit)::set(null, "*", "peer_cpld_rearm", 1'b0);
           uvm_config_db#(bit)::set(null, "*", "peer_cpld_go", 1'b0);
           uvm_config_db#(bit)::set(null, "*", "peer_tlp_cpld_done", 1'b0);
-        end else if (tlp_memrd_enable) begin
-          bit go_m;
-          go_m = 1'b0;
-          void'(uvm_config_db#(bit)::get(null, "*", "peer_memrd_go", go_m));
-          // Dropping go lets a later rising go inject another MemRd.
-          if (!go_m) begin
-            tlp_memrd_done = 1'b0;
-            uvm_config_db#(bit)::set(null, "*", "peer_tlp_memrd_done", 1'b0);
-          end else if (!tlp_memrd_done) begin
+        end else if (tlp_memrd_enable && memrd_go_now && !tlp_memrd_done) begin
+          begin
             void'(uvm_config_db#(bit [7:0])::get(null, "*", "peer_memrd_tag", tlp_memrd_tag));
             if (tlp_memrd64_enable)
               rivet_axi_tlp_util::pack_memrd64_tl_beats(
