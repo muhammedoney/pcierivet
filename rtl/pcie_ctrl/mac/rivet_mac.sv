@@ -100,6 +100,11 @@ module rivet_mac #(
   logic [LANES-1:0]                 sym_rx_valid_raw;
   logic [LANES-1:0]                 sym_rx_os_raw;
   logic [LANES-1:0]                 sym_rx_start_raw;
+  logic [PIPE_DATA_WIDTH*LANES-1:0] dsk_rx_data;
+  logic [2*LANES-1:0]               dsk_rx_datak;
+  logic [LANES-1:0]                 dsk_rx_valid;
+  logic [LANES-1:0]                 dsk_rx_os;
+  logic [LANES-1:0]                 dsk_rx_start;
   logic [LANES-1:0]                 map_rx_os;
   logic [LANES-1:0]                 map_rx_start;
   logic [LANES-1:0]                 map_rx_os_q;
@@ -351,6 +356,27 @@ module rivet_mac #(
 
   // Logical ↔ physical remap after reverse is adopted (TX after scramble, RX
   // before descramble). Identity when lane_reversed=0.
+  // Gen1/Gen2 lane-to-lane deskew on the received symbols.
+  rivet_mac_rx_deskew #(
+    .LANES           (LANES),
+    .PIPE_DATA_WIDTH (PIPE_DATA_WIDTH)
+  ) u_rx_deskew (
+    .pclk_i   (pclk_i),
+    .rst_ni   (rst_ni),
+    .rate_i   (rate_d2),
+    .data_i   (sym_rx_data_raw),
+    .datak_i  (sym_rx_datak_raw),
+    .valid_i  (sym_rx_valid_raw),
+    .os_i     (sym_rx_os_raw),
+    .start_i  (sym_rx_start_raw),
+    .data_o   (dsk_rx_data),
+    .datak_o  (dsk_rx_datak),
+    .valid_o  (dsk_rx_valid),
+    .os_o     (dsk_rx_os),
+    .start_o  (dsk_rx_start),
+    .locked_o ()
+  );
+
   rivet_mac_lane_map #(
     .LANES           (LANES),
     .PIPE_DATA_WIDTH (PIPE_DATA_WIDTH)
@@ -363,11 +389,11 @@ module rivet_mac #(
     .tx_data_o  (map_tx_data),
     .tx_datak_o (map_tx_datak),
     .tx_valid_o (map_tx_valid),
-    .rx_data_i  (sym_rx_data_raw),
-    .rx_datak_i (sym_rx_datak_raw),
-    .rx_valid_i (sym_rx_valid_raw),
-    .rx_os_i    (sym_rx_os_raw),
-    .rx_start_i (sym_rx_start_raw),
+    .rx_data_i  (dsk_rx_data),
+    .rx_datak_i (dsk_rx_datak),
+    .rx_valid_i (dsk_rx_valid),
+    .rx_os_i    (dsk_rx_os),
+    .rx_start_i (dsk_rx_start),
     .rx_data_o  (map_rx_data),
     .rx_datak_o (map_rx_datak),
     .rx_valid_o (map_rx_valid),
