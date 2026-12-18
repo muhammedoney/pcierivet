@@ -61,9 +61,10 @@ module rivet_tl_rc #(
   assign m_axis_rc_tvalid = (st_q == ST_DESC0) || (st_q == ST_DESC1) ||
                             (st_q == ST_DATA && has_data_q) ||
                             ((st_q == ST_MORE) && rx_tvalid_i);
+  // The first data DW travels alone in its beat; only the low DW is valid.
   assign m_axis_rc_tkeep  = (st_q == ST_MORE)
                             ? {|rx_tkeep_i[7:4], |rx_tkeep_i[3:0]}
-                            : 2'b11;
+                            : ((st_q == ST_DATA) ? 2'b01 : 2'b11);
   assign m_axis_rc_tlast  = (st_q == ST_DESC1 && !has_data_q) ||
                             (st_q == ST_DATA && has_data_q && !has_more_q) ||
                             (st_q == ST_MORE && rx_tlast_i);
