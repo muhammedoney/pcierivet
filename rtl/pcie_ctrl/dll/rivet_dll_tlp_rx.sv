@@ -401,6 +401,10 @@ module rivet_dll_tlp_rx #(
       end
 
       if (play_st_q == PLAY_PREP) begin
+        // The previous TLP's last beat can still be waiting here. Once
+        // accepted it must drop, or the TL sees it again as a new TLP.
+        if (tl_v_q && tl_ready_i)
+          tl_v_q <= 1'b0;
         fresh_q    <= 1'b1;
         word_idx_q <= '0;
         rd_addr_q  <= IDX_W'(1);
