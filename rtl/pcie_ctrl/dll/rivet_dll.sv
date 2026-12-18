@@ -129,6 +129,7 @@ module rivet_dll #(
   logic [3:0]  replay_num_q;
   logic        timer_en_q;
   logic        nak_storm_q;
+  logic        rep_active_d_q;  // rep_active one cycle late: replay end
   logic        timer_exp_q;
   logic        replay_pend_q;
   logic        tx_idle;
@@ -176,10 +177,12 @@ module rivet_dll #(
       replay_num_q <= '0;
       nak_storm_q  <= 1'b0;
       timer_exp_q    <= 1'b0;
+      rep_active_d_q <= 1'b0;
       replay_pend_q  <= 1'b0;
       rx_enable_q    <= 1'b0;
     end else begin
       rx_enable_q <= mac_to_dll_sb_i.accept_dll_tlp && (dl_state == RIVET_DL_ACTIVE);
+      rep_active_d_q <= rep_active;
 
       if (clear_replay) begin
         timer_q       <= '0;
@@ -201,6 +204,12 @@ module rivet_dll #(
         end else if (rep_empty && timer_en_q) begin
           timer_en_q <= 1'b0;
           timer_q    <= '0;
+        end else if (rep_active_d_q && !rep_active && !rep_empty) begin
+          // A replay just finished and its TLPs are still unacknowledged:
+          // run the timer again, so a lost ACK after a replay leads to
+          // another replay and, past REPLAY_NUM_LIMIT, to Recovery.
+          timer_en_q <= 1'b1;
+          timer_q    <= REPLAY_TIMER_CYC[15:0];
         end else if (rep_active) begin
           timer_en_q <= 1'b0;
           timer_q    <= '0;
