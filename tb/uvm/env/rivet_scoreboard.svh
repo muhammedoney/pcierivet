@@ -36,6 +36,13 @@ class rivet_scoreboard extends uvm_scoreboard;
   int unsigned dllp_dut_update, dllp_crc_bad;
   int unsigned dllp_dut_ack, dllp_dut_nak;
   int unsigned pkt_n[string];   // completed AXI packets per channel (cq, cc, rq, rc)
+  // RC payload check (rc_pattern_check): byte i of a completion's data is
+  // tag ^ i, as the UVM link partner sends it.
+  bit          rc_pattern_check;
+  int unsigned rc_data_bytes, rc_data_err;
+  logic [7:0]  rc_bytes[$];
+  bit [7:0]    cq_tags[$];      // CQ request tags in arrival order
+  bit [7:0]    rc_tags[$];      // RC completion tags in arrival order
 
   // Per-channel packet assembly (accepted beats only).
   bit             pkt_active[string];
@@ -69,6 +76,7 @@ class rivet_scoreboard extends uvm_scoreboard;
     void'(uvm_config_db#(bit)::get(this, "", "companion_mode", companion_mode));
     void'(uvm_config_db#(bit)::get(this, "", "tlp_require_cc", tlp_require_cc));
     void'(uvm_config_db#(bit)::get(this, "", "tlp_require_rc", tlp_require_rc));
+    void'(uvm_config_db#(bit)::get(this, "", "rc_pattern_check", rc_pattern_check));
     void'(uvm_config_db#(bit)::get(this, "", "gen3_block_mode", gen3_block_mode));
     void'(uvm_config_db#(bit)::get(this, "", "gen4_block_mode", gen4_block_mode));
     void'(uvm_config_db#(bit)::get(this, "", "gen3_ts_mode", gen3_ts_mode));
@@ -164,6 +172,12 @@ class rivet_scoreboard extends uvm_scoreboard;
         pkt_req_type[ch] = rtype;
       end
     end
+    if (ch == "rc") begin
+      if (pkt_beats[ch] == 0) rc_bytes.delete();
+      for (int d = 0; d < $bits(t.tkeep); d++)
+        if (t.tkeep[d] && (d < ($bits(t.tdata) / 32)))
+          for (int b = 0; b < 4; b++) rc_bytes.push_back(t.tdata[32*d + 8*b +: 8]);
+    end
     pkt_beats[ch]++;
 
     if (pkt_beats[ch] == 2) begin
@@ -192,6 +206,24 @@ class rivet_scoreboard extends uvm_scoreboard;
     axi_pkt_count++;
     if (pkt_n.exists(ch)) pkt_n[ch]++; else pkt_n[ch] = 1;
     pkt_active[ch] = 1'b0;
+
+    if ((ch == "rc") && rc_pattern_check) begin
+      // The RC descriptor takes 4 DW (16 bytes) at every width.
+      for (int i = 16; i < rc_bytes.size(); i++) begin
+        rc_data_bytes++;
+        if (rc_bytes[i] !== (pkt_tag[ch] ^ 8'(i - 16))) begin
+          if (rc_data_err < 8)
+            `uvm_error(get_type_name(), $sformatf("RC tag 0x%02h byte %0d = 0x%02h, expected 0x%02h",
+                       pkt_tag[ch], i - 16, rc_bytes[i], pkt_tag[ch] ^ 8'(i - 16)))
+          rc_data_err++;
+        end
+      end
+    end
+    if (ch == "cq") begin
+      cq_tags.push_back(pkt_tag[ch]);
+      uvm_config_db#(int unsigned)::set(null, "*", "sb_cq_pkts", cq_tags.size());
+    end
+    if (ch == "rc") rc_tags.push_back(pkt_tag[ch]);
 
     if (ch == "cq") begin
       if (pkt_req_type[ch] == rivet_pkg::RIVET_CQ_REQ_MEMRD) begin

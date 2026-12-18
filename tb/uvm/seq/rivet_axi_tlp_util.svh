@@ -201,8 +201,10 @@ class rivet_axi_tlp_util;
     mem[11] = req_id[15:8];
     mem[12] = tag;
     mem[13] = 8'h00;
+    // Byte i of the payload is tag ^ i: a lost, repeated or swapped beat
+    // shows up at the requester.
     for (i = 0; i < payload_b; i++)
-      mem[14 + i] = 8'hA5;
+      mem[14 + i] = tag ^ i[7:0];
     n   = 14 + payload_b;
     crc = 32'hFFFF_FFFF;
     for (i = 0; i < n; i++) begin

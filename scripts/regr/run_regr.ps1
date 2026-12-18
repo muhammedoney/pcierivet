@@ -65,9 +65,10 @@ if (-not $Vsim) {
 # Group names: g2ep g2x1 g2x2 g2rc g2usp g2dsp g3ep g3rc g3usp g3dsp
 #              g4ep g4rc g4usp g4dsp perf
 $Manifest = @()
-function Add-Test([string]$Name, [int]$G, [int]$L, [int]$M, [string]$Grp, [string]$Tier) {
+function Add-Test([string]$Name, [int]$G, [int]$L, [int]$M, [string]$Grp, [string]$Tier, [int]$Seed = 0) {
+  # Seed 0 keeps the simulator default. Other seeds run as <name>_s<seed>.
   $script:Manifest += [pscustomobject]@{
-    Name = $Name; Gen = $G; Lanes = $L; Mode = $M; Group = $Grp; Tier = $Tier
+    Name = $Name; Gen = $G; Lanes = $L; Mode = $M; Group = $Grp; Tier = $Tier; Seed = $Seed
   }
 }
 
@@ -85,8 +86,10 @@ foreach ($n in @(
     "smoke_dl_lcrc_err_gen2_x4", "smoke_dl_seq_dup_gen2_x4", "smoke_dl_nak_rx_gen2_x4",
     "smoke_dl_ack_lost_gen2_x4", "smoke_dl_replay_roll_gen2_x4",
     "smoke_lane_skew_gen2_x4", "smoke_polarity_gen2_x4", "smoke_skp_eb_gen2_x4",
-    "smoke_credit_starve_gen2_x4"
+    "smoke_credit_starve_gen2_x4",
+    "smoke_backpressure_gen2_x4"
   )) { Add-Test $n 2 4 0 "g2ep" "smoke" }
+foreach ($s in 1..5) { Add-Test "soak_mixed_gen2_x4" 2 4 0 "g2ep" "smoke" $s }
 
 # --- Gen2 narrower lanes ----------------------------------------------------
 foreach ($n in @(
@@ -482,6 +485,7 @@ function Invoke-Compile([int]$g, [int]$l, [int]$m, [string]$work) {
 function Invoke-Test($t) {
   $sfx = ""
   if ($Gate) { $sfx = "_gate" }
+  if ($t.Seed -gt 0) { $sfx += "_s$($t.Seed)" }
   $log = Join-Path $Out ("{0}{1}.log" -f $t.Name, $sfx)
   $errLog = "$log.err"
   if (Test-Path $log) { Remove-Item $log -Force }
@@ -499,6 +503,7 @@ function Invoke-Test($t) {
   if ($Gate) { $vsimArgs += @("-GROC_WIDTH=1000") }
   $vsimArgs += @("-L", "mtiUvm")
   if ($Gate) { $vsimArgs += @("-L", "unisims_ver") }   # gate primitives (LUT/FD/CARRY...)
+  if ($t.Seed -gt 0) { $vsimArgs += @("-sv_seed", "$($t.Seed)") }
   $vsimArgs += @(
     "-suppress", "7061",
     "+UVM_TESTNAME=$($t.Name)",

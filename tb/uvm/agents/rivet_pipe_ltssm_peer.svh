@@ -13,6 +13,11 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   bit            enable = 0;
   bit            dllp_fc_enable = 0;
   bit            tlp_memrd_enable = 0;
+  // Every DUT TLP accepted in order, header and payload without the sequence
+  // number and LCRC (Gen1/Gen2 receive path). Tests check payloads here.
+  typedef logic [7:0] tlp_bytes_t[$];
+  tlp_bytes_t    rx_tlps[$];
+  logic [7:0]    cur_tlp[$];
   bit            tlp_memrd64_enable = 0; // MemRd64 instead of MemRd32 when set
   bit            tlp_cpld_enable = 0;
   bit            speed_change_enable = 0; // set TS rate-ID bit 7 in Recovery
@@ -389,13 +394,16 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     if (is_k && (sym == rivet_pkg::RIVET_SYM_STP)) begin
       st = 1;
       n  = 0;
+      cur_tlp.delete();
     end else if (is_k && (sym == rivet_pkg::RIVET_SYM_SDP)) begin
       st = 2;
       n  = 0;
     end else if (st == 1) begin
       if (is_k && (sym == rivet_pkg::RIVET_SYM_END)) begin
         logic [11:0] rx_seq;
+        bit          acc;
         rx_seq = {b0[3:0], b1};
+        acc = 1'b0;
         // A sequence number already seen is a replay. Only the next
         // expected number is accepted; the ACK names the last accepted one.
         if (dut_seq_any && (rx_seq <= dut_max_seq)) begin
@@ -408,17 +416,29 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         dut_seq_any = 1'b1;
         if (rx_seq == dut_next_seq) begin
           dut_next_seq = dut_next_seq + 12'd1;
+          acc = 1'b1;
           st_rx_accepted++;
           fc_consume();
+          if (cur_tlp.size() > 4) begin
+            tlp_bytes_t t;
+            t = cur_tlp[0:$-4];
+            rx_tlps.push_back(t);
+          end
         end
         stats_dirty = 1'b1;
         seq     = dut_next_seq - 12'd1;
         pending = 1'b1;
-        tlp_ends++;
-        // Only non-posted requests (no data) are owed a completion.
-        if (!seen_fmt[6]) req_tag_q.push_back(seen_tag);
+        // Only reads are owed a completion: MemRd32 (0x00) or MemRd64 (0x20).
+        // A Cpl from the DUT has no data either, but it answers the partner,
+        // and an MSI or other MemWr is posted. A replayed copy of a read the
+        // partner already took is not owed a second one.
+        if (acc && ((seen_fmt == 8'h00) || (seen_fmt == 8'h20))) begin
+          req_tag_q.push_back(seen_tag);
+          tlp_ends++;
+        end
         st      = 0;
       end else if (!is_k) begin
+        if (n >= 2) cur_tlp.push_back(sym);
         if (n == 0) b0 = sym;
         else if (n == 1) b1 = sym;
         else if (n == 2) seen_fmt = sym;
@@ -490,9 +510,13 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       if (n >= left) begin
         seq     = {b0[3:0], b1};
         pending = 1'b1;
-        tlp_ends++;
-        // Only non-posted requests (no data) are owed a completion.
-        if (!seen_fmt[6]) req_tag_q.push_back(seen_tag);
+        // Only reads are owed a completion: MemRd32 (0x00) or MemRd64 (0x20).
+        // A Cpl from the DUT has no data either, but it answers the partner,
+        // and an MSI or other MemWr is posted.
+        if ((seen_fmt == 8'h00) || (seen_fmt == 8'h20)) begin
+          req_tag_q.push_back(seen_tag);
+          tlp_ends++;
+        end
         st = 0;
       end
     end else begin
@@ -655,6 +679,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     logic        peer_active;
     logic [15:0] peer_lfsr[];
     logic        dut_tx_ts1, dut_tx_ts2, dut_tx_k, dut_tx_com, dut_tx_data_only;
+    logic        dut_tx_ts1_all, dut_tx_ts2_all;   // identifier on every live lane, both symbols
     logic        send_ts2, send_link_pad, send_lane_pad, send_os;
     logic [8:0]  peer_tmp;
     logic [7:0]  peer_out;
@@ -847,6 +872,18 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             if (vif.txdata[l*PW + 8*s +: 8] == SYM_TS1_ID) dut_tx_ts1 = 1'b1;
             if (vif.txdata[l*PW + 8*s +: 8] == SYM_TS2_ID) dut_tx_ts2 = 1'b1;
           end
+        end
+      end
+      // A TS carries its identifier in ten unscrambled symbols on every lane,
+      // so some cycle shows it in both symbols of all live lanes. Scrambled
+      // TLP data matches that by chance about once in 2^64 cycles at x4.
+      dut_tx_ts1_all = 1'b1;
+      dut_tx_ts2_all = 1'b1;
+      for (l = 0; l < peer_lanes; l++) begin
+        if (vif.txelecidle[l]) continue;
+        for (s = 0; s < 2; s++) begin
+          if (vif.txdatak[2*l + s] || (vif.txdata[l*PW + 8*s +: 8] != SYM_TS1_ID)) dut_tx_ts1_all = 1'b0;
+          if (vif.txdatak[2*l + s] || (vif.txdata[l*PW + 8*s +: 8] != SYM_TS2_ID)) dut_tx_ts2_all = 1'b0;
         end
       end
       dut_tx_data_only = !dut_tx_k && !dut_tx_ts1 && !dut_tx_ts2;
@@ -1445,13 +1482,15 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           P_IDLE: begin
             // DUT entered Recovery (TS1/TS2 again) — rejoin numbered training.
             // COM and the TS identifier are several symbols apart, so hold COM
-            // for one ordered set. A bare identifier is still not enough.
+            // for one ordered set. A bare identifier is still not enough: after a
+            // SKP set, scrambled TLP bytes can equal it, so the identifier must
+            // fill a whole cycle on every live lane.
             if (dut_tx_com)
               com_hold = 8;
             else if (com_hold != 0)
               com_hold = com_hold - 1;
-            if ((com_hold != 0) && (dut_tx_ts1 || dut_tx_ts2)) begin
-              phase_q    = dut_tx_ts2 ? P_TS2_CFG : P_TS1_LANE;
+            if ((com_hold != 0) && (dut_tx_ts1_all || dut_tx_ts2_all)) begin
+              phase_q    = dut_tx_ts2_all ? P_TS2_CFG : P_TS1_LANE;
               phase_sets = '0;
               peer_ptr   = '0;
               idle_seen  = '0;

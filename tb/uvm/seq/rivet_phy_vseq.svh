@@ -19,6 +19,17 @@ class rivet_phy_vseq extends uvm_sequence;
   int unsigned soak_cycles      = 0;     // keep running rounds this long
   bit          do_rd            = 1;     // 0: MemWr only
   int unsigned wr_wait_cycles   = 60_000;
+  bit          rdy_rand         = 0;     // random CQ and RC tready
+  int unsigned cq_n             = 0;     // partner MemRd into BAR0, answered on CC
+  bit          cq_every_round   = 0;     // partner reads in every round, not only the first
+  bit          rand_sizes       = 0;     // per round: 1-8 TLPs, MemWr 1-256 DW, MemRd 1-128 DW
+  int unsigned msi_period       = 0;     // user-clock cycles between MSIs; 0 = none
+  int unsigned cq_done;                  // CQ reads answered
+  // Running totals the test checks against.
+  int unsigned wr_total, rd_total, rd_bytes_total, msi_sent_n, msi_fail_n;
+  bit [7:0]    exp_rc_tags[$];
+  virtual rivet_interrupt_if intr_vif;
+  bit          traffic_done, msi_go, msi_busy;
 
   // Results the test reads after the sequence ends.
   int unsigned rounds;
@@ -73,14 +84,75 @@ class rivet_phy_vseq extends uvm_sequence;
     end
   endtask
 
+  // cq_n partner MemRd into BAR0, one at a time: each must reach CQ once
+  // before the bench answers it on CC. Tags 0x80 and up.
+  task cq_reads();
+    for (int unsigned i = 0; i < cq_n; i++) begin
+      rivet_axi_cc_cpld_seq cc;
+      bit done;
+      int unsigned cq_before;
+      uvm_config_db#(bit)::set(null, "*", "peer_memrd_go", 1'b0);
+      uvm_config_db#(bit [7:0])::set(null, "*", "peer_memrd_tag", 8'h80 + 8'(cq_done % 64));
+      done = 1'b1;
+      for (int unsigned c = 0; c < 4_000 && done; c++) begin
+        @(posedge status_vif.pclk);
+        done = 1'b0;   // never set before the first read
+        void'(uvm_config_db#(bit)::get(null, "*", "peer_tlp_memrd_done", done));
+      end
+      if (done)
+        `uvm_fatal(get_type_name(), $sformatf("Partner MemRd %0d did not rearm", i))
+      cq_before = stat("sb_cq_pkts");
+      uvm_config_db#(bit)::set(null, "*", "peer_memrd_go", 1'b1);
+      wait_stat("sb_cq_pkts", cq_before + 1, 80_000, done);
+      if (!done)
+        `uvm_fatal(get_type_name(), $sformatf("Partner MemRd %0d did not reach CQ", i))
+      cc = rivet_axi_cc_cpld_seq::type_id::create($sformatf("cc_%0d", i));
+      cc.tag          = 8'h80 + 8'(cq_done % 64);
+      cc.requester_id = 16'h0001;
+      cc.completer_id = 16'h0100;
+      cc.data         = 32'hC0DE_0000 + cq_done;
+      cc.lower_addr   = 7'h10;
+      cc.start(p_sequencer.cc_sqr);
+      cq_done++;
+    end
+    uvm_config_db#(bit)::set(null, "*", "peer_memrd_go", 1'b0);
+  endtask
+
+  // An MSI (vector 0) every msi_period user clocks until traffic ends. Each
+  // waits for msi_sent or msi_fail before the next.
+  task msi_loop();
+    wait (msi_go || traffic_done);
+    while (!traffic_done) begin
+      bit sent;
+      for (int unsigned c = 0; c < msi_period; c++) begin
+        @(posedge intr_vif.aclk);
+        if (traffic_done) return;
+      end
+      msi_busy = 1'b1;
+      intr_vif.msi_int = 32'h1;
+      repeat (8) @(posedge intr_vif.aclk);
+      intr_vif.msi_int = '0;
+      sent = 1'b0;
+      for (int unsigned c = 0; c < 20_000; c++) begin
+        @(posedge intr_vif.aclk);
+        if (intr_vif.msi_sent) begin sent = 1'b1; break; end
+        if (intr_vif.msi_fail) break;
+      end
+      if (sent) msi_sent_n++; else msi_fail_n++;
+      msi_busy = 1'b0;
+    end
+  endtask
+
   task body();
     bit ok;
     bit stop_watch;
     int unsigned busy;
     longint unsigned cyc;   // pclk cycles since traffic started
-    rivet_axi_st_idle_seq     cq_rdy, rc_rdy, cc_idle;
+    rivet_axi_st_idle_seq     cq_idle, rc_idle, cc_idle;
+    rivet_axi_st_ready_rand_seq cq_rnd, rc_rnd;
     rivet_companion_grant_seq comp_grant;
     rivet_cfg_mgmt_rw_seq     cfg_rw;
+    rivet_cfg_mgmt_msi_prog_seq cfg_msi;
 
     if (!uvm_config_db#(rivet_link_status_vif)::get(null, "uvm_test_top", "status_vif", status_vif))
       `uvm_fatal(get_type_name(), "rivet_link_status_if not set")
@@ -105,14 +177,19 @@ class rivet_phy_vseq extends uvm_sequence;
     rate_at_l0  = status_vif.pipe_rate;
     repeat (fc_settle_cycles) @(posedge status_vif.pclk);
 
-    cq_rdy     = rivet_axi_st_idle_seq::type_id::create("cq_rdy");
-    rc_rdy     = rivet_axi_st_idle_seq::type_id::create("rc_rdy");
+    cq_idle    = rivet_axi_st_idle_seq::type_id::create("cq_idle");
+    rc_idle    = rivet_axi_st_idle_seq::type_id::create("rc_idle");
+    cq_rnd     = rivet_axi_st_ready_rand_seq::type_id::create("cq_rnd");
+    rc_rnd     = rivet_axi_st_ready_rand_seq::type_id::create("rc_rnd");
     cc_idle    = rivet_axi_st_idle_seq::type_id::create("cc_idle");
     comp_grant = rivet_companion_grant_seq::type_id::create("comp_grant");
     cfg_rw     = rivet_cfg_mgmt_rw_seq::type_id::create("cfg_rw");
     busy = 400_000 + soak_cycles;
-    cq_rdy.cycles     = busy;
-    rc_rdy.cycles     = busy;
+    cq_idle.cycles    = busy;
+    rc_idle.cycles    = busy;
+    cq_rnd.cycles     = busy;
+    rc_rnd.cycles     = busy;
+    cq_done           = 0;
     cc_idle.cycles    = busy;
     comp_grant.cycles = busy;
 
@@ -120,13 +197,24 @@ class rivet_phy_vseq extends uvm_sequence;
     recovery_entries = 0;
     back_in_l0       = 1'b0;
     stop_watch       = 1'b0;
+    traffic_done     = 1'b0;
+    msi_go           = 1'b0;
+    msi_busy         = 1'b0;
+    if (msi_period != 0)
+      if (!uvm_config_db#(virtual rivet_interrupt_if)::get(null, "uvm_test_top", "intr_vif", intr_vif))
+        `uvm_fatal(get_type_name(), "intr_vif not set")
     cyc              = 0;
 
     fork
-      cq_rdy.start(p_sequencer.cq_sqr);
-      rc_rdy.start(p_sequencer.rc_sqr);
-      cc_idle.start(p_sequencer.cc_sqr);
+      if (rdy_rand) cq_rnd.start(p_sequencer.cq_sqr); else cq_idle.start(p_sequencer.cq_sqr);
+      if (rdy_rand) rc_rnd.start(p_sequencer.rc_sqr); else rc_idle.start(p_sequencer.rc_sqr);
+      // CC carries completions for partner reads when cq_n is set.
+      if (cq_n == 0) cc_idle.start(p_sequencer.cc_sqr); else wait (stop_watch);
       comp_grant.start(p_sequencer.comp_sqr);
+      begin
+        if (msi_period != 0) msi_loop();
+        wait (stop_watch);
+      end
       begin
         logic [5:0] prev;
         prev = status_vif.cfg_ltssm_state;
@@ -143,45 +231,69 @@ class rivet_phy_vseq extends uvm_sequence;
       end
       begin
         cfg_rw.start(p_sequencer.cfg_sqr);
+        if (msi_period != 0) begin
+          cfg_msi = rivet_cfg_mgmt_msi_prog_seq::type_id::create("cfg_msi");
+          cfg_msi.start(p_sequencer.cfg_sqr);
+          msi_go = 1'b1;
+        end
         do begin
           rivet_axi_rq_memwr_seq   rq_wr;
           rivet_axi_rq_memrd32_seq rq_rd;
           int unsigned wr_base, cpl_base;
+          int unsigned bn, wdw, rdw;
 
+          bn  = rand_sizes ? $urandom_range(8, 1)   : burst_n;
+          wdw = rand_sizes ? $urandom_range(256, 1) : burst_dw;
+          rdw = rand_sizes ? $urandom_range(128, 1) : burst_dw;
+          // With cq_every_round the partner's reads run alongside the DUT's
+          // own traffic, so both directions share the link.
+          fork
+          if (cq_every_round) cq_reads();
+          begin
           wr_base = stat("peer_stat_rx_accepted");
           rq_wr = rivet_axi_rq_memwr_seq::type_id::create("rq_wr");
           rq_wr.addr       = 32'h0000_2000;
-          rq_wr.payload_dw = burst_dw;
-          rq_wr.n_pkt      = burst_n;
+          rq_wr.payload_dw = wdw;
+          rq_wr.n_pkt      = bn;
           rq_wr.tag        = 8'h40;
           rq_wr.start(p_sequencer.rq_sqr);
-          wait_stat("peer_stat_rx_accepted", wr_base + burst_n, wr_wait_cycles, ok);
+          wait_stat("peer_stat_rx_accepted", wr_base + bn, wr_wait_cycles, ok);
           if (!ok)
             `uvm_fatal(get_type_name(), $sformatf("Round %0d: peer accepted %0d of %0d MemWr",
-                       rounds, stat("peer_stat_rx_accepted") - wr_base, burst_n))
+                       rounds, stat("peer_stat_rx_accepted") - wr_base, bn))
+          wr_total += bn;
 
           if (do_rd) begin
           // Completions only for the reads: the partner answers every DUT
           // TLP while peer_cpld_auto is set.
           cpl_base = stat("peer_stat_cpld_auto");
-          uvm_config_db#(int unsigned)::set(null, "*", "peer_cpld_dw", burst_dw);
+          uvm_config_db#(int unsigned)::set(null, "*", "peer_cpld_dw", rdw);
           uvm_config_db#(bit)::set(null, "*", "peer_cpld_auto", 1'b1);
           rq_rd = rivet_axi_rq_memrd32_seq::type_id::create("rq_rd");
           rq_rd.addr         = 32'h0000_1000;
-          rq_rd.payload_dw   = burst_dw;
-          rq_rd.n_pkt        = burst_n;
+          rq_rd.payload_dw   = rdw;
+          rq_rd.n_pkt        = bn;
+          for (int unsigned j = 0; j < bn; j++) exp_rc_tags.push_back(8'h60 + 8'(j));
           rq_rd.tag          = 8'h60;
           rq_rd.requester_id = 16'h0100;
           rq_rd.start(p_sequencer.rq_sqr);
-          wait_stat("peer_stat_cpld_auto", cpl_base + burst_n, 60_000, ok);
+          wait_stat("peer_stat_cpld_auto", cpl_base + bn, 60_000, ok);
           uvm_config_db#(bit)::set(null, "*", "peer_cpld_auto", 1'b0);
           if (!ok)
             `uvm_fatal(get_type_name(), $sformatf("Round %0d: peer sent %0d of %0d CplD",
-                       rounds, stat("peer_stat_cpld_auto") - cpl_base, burst_n))
+                       rounds, stat("peer_stat_cpld_auto") - cpl_base, bn))
+          rd_total       += bn;
+          rd_bytes_total += bn * rdw * 4;
           end
+          end
+          join
+          if ((rounds == 0) && !cq_every_round) cq_reads();
           repeat (post_cycles) @(posedge status_vif.pclk);
           rounds++;
         end while (cyc < soak_cycles);
+        traffic_done = 1'b1;
+        wait (!msi_busy);
+        repeat (post_cycles) @(posedge status_vif.pclk);
         wait_l0_gen2(watchdog_cycles, back_in_l0);
         stop_watch = 1'b1;
       end
