@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Pack BAR0 Mem TLPs into one 256-bit CQ beat.
-// Field order matches rivet_tl_cq: DESC0, DESC1, then {32'h0, data}.
+// PG213 descriptor as in rivet_tl_cq; one data DW follows in DW4.
 
 module rivet_tl_cq256 (
   input  logic        clk_i,
@@ -81,7 +81,7 @@ module rivet_tl_cq256 (
       fbe_q, lbe_q, is_wr_q ? 32'h0000_000F : 32'h0, 1'b1, 1'b0);
   assign m_axis_cq_tdata  = {64'h0,
                              (is_wr_q && have_data_q) ? {32'h0, data_q} : 64'h0,
-                             {8'h00, tag_q, req_id_q, 17'h0, req_type_q, 1'b0, len_q},
+                             {24'h0, tag_q, req_id_q, 1'b0, req_type_q, 1'b0, len_q},
                              {addr_hi_q, addr_lo_q[31:2], 2'b00}};
 
   assign rx_hdr0_o   = hdr0_q;
@@ -122,7 +122,7 @@ module rivet_tl_cq256 (
             automatic logic [7:0] b0 = rx_tdata_i[7:0];
             hdr0_q   <= b0;
             len_q    <= rivet_tlp_len_dw(rx_tdata_i[23:16], rx_tdata_i[31:24]);
-            req_id_q <= {rx_tdata_i[47:40], rx_tdata_i[39:32]};
+            req_id_q <= {rx_tdata_i[39:32], rx_tdata_i[47:40]};  // {bus, devfn}
             tag_q    <= rx_tdata_i[55:48];
             fbe_q    <= rx_tdata_i[59:56];
             lbe_q    <= rx_tdata_i[63:60];

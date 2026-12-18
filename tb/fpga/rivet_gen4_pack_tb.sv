@@ -1,7 +1,7 @@
 // Copyright 2026 Rivet contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Gen4 256-bit DLL (tl_pack + tlp_tx16 + tlp_rx16) and TL (rq_g4 + rc_g4)
+// Gen4 256-bit DLL (tl_pack + tlp_tx16 + tlp_rx16) and TL (rq_g4 + rc_wide)
 // byte-packing regression test.
 
 `timescale 1ns/1ps
@@ -126,7 +126,7 @@ module rivet_gen4_pack_tb;
   logic         rc_rx_l, rc_rx_v, rc_rx_r, rc_l, rc_v;
   logic [74:0]  rc_u;
 
-  rivet_tl_rc_g4 u_rc (
+  rivet_tl_rc_wide #(.DATA_W(256)) u_rc (
     .clk_i(clk), .rst_ni(rst_n),
     .rx_tdata_i(rc_rx_d), .rx_tkeep_i(rc_rx_k), .rx_tlast_i(rc_rx_l),
     .rx_tvalid_i(rc_rx_v), .rx_abort_i(1'b0), .rx_tready_o(rc_rx_r),
@@ -257,11 +257,12 @@ module rivet_gen4_pack_tb;
       rc_beats <= 0;
       rc_done  <= 1'b0;
     end else if (rc_v) begin
-      if (rc_beats >= 2) begin
+      begin
+        // PG213 RC: a 3-DW descriptor, then the payload from DW3 of beat 0.
         int unsigned idx;
         idx = rc_pn;
         for (int unsigned d = 0; d < 8; d++) begin
-          if (rc_k[d]) begin
+          if (rc_k[d] && !((rc_beats == 0) && (d < 3))) begin
             for (int unsigned b = 0; b < 4; b++) begin
               rc_pay[idx] <= rc_d[32*d + 8*b +: 8];
               idx++;

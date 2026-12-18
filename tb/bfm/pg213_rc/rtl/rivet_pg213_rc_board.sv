@@ -239,8 +239,9 @@ module board;
             status = RC.u_ctrl.m_axis_rc_tdata[45:43];
             got_sof = 1'b1;
           end
+          // 64-bit PG213 RC: the last beat of a 1-DW CplD is data : DW2.
           if (got_sof && (RC.u_ctrl.m_axis_rc_tlast === 1'b1)) begin
-            data = RC.u_ctrl.m_axis_rc_tdata[31:0];
+            data = RC.u_ctrl.m_axis_rc_tdata[63:32];
             got_last = 1'b1;
           end
         end

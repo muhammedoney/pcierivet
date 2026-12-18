@@ -108,7 +108,7 @@ class rivet_phy_vseq extends uvm_sequence;
         `uvm_fatal(get_type_name(), $sformatf("Partner MemRd %0d did not reach CQ", i))
       cc = rivet_axi_cc_cpld_seq::type_id::create($sformatf("cc_%0d", i));
       cc.tag          = 8'h80 + 8'(cq_done % 64);
-      cc.requester_id = 16'h0001;
+      cc.requester_id = 16'h0100;
       cc.completer_id = 16'h0100;
       cc.data         = 32'hC0DE_0000 + cq_done;
       cc.lower_addr   = 7'h10;

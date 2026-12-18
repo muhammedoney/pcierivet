@@ -109,9 +109,9 @@ module rivet_tl_rq_rc_tb;
     );
 
     wait (rc_tvalid && rc_tlast);
-    // Last beat is data
-    if (rc_tdata[31:0] !== 32'hCAFE_BABE) begin
-      $error("RC data %08h", rc_tdata[31:0]);
+    // PG213: the last beat is data : descriptor DW2 (tag in [7:0]).
+    if ((rc_tdata[63:32] !== 32'hCAFE_BABE) || (rc_tdata[7:0] !== 8'h55)) begin
+      $error("RC last beat %016h", rc_tdata);
       $fatal(1);
     end
 

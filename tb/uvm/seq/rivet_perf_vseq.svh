@@ -240,7 +240,7 @@ class rivet_perf_cq_cc_vseq extends rivet_perf_vseq;
       cc_before = perf.cc_tlast;
       cc = rivet_axi_cc_cpld_seq::type_id::create($sformatf("cc_%0d", i));
       cc.tag = i[7:0] + 8'h30;
-      cc.requester_id = 16'h0001;
+      cc.requester_id = 16'h0100;
       cc.completer_id = 16'h0100;
       cc.data = 32'hA5A5_0000 + i;
       cc.lower_addr = 7'h10;

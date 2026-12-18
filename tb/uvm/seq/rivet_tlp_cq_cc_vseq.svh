@@ -12,7 +12,7 @@ class rivet_tlp_cq_cc_vseq extends uvm_sequence;
   int unsigned post_cc_cycles  = 400;
 
   bit [7:0]  tag = 8'h23;
-  bit [15:0] requester_id = 16'h0001;
+  bit [15:0] requester_id = 16'h0100;
   bit [31:0] data = 32'hA5A5_5A5A;
 
   rivet_link_status_vif status_vif;

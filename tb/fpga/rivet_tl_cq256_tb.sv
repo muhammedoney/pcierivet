@@ -56,8 +56,9 @@ module rivet_tl_cq256_tb;
     if (cq_tdata[63:0] !== {32'h0, 32'h0000_0010}) $fatal(1, "DESC0");
     if (cq_tdata[78:75] !== RIVET_CQ_REQ_MEMWR) $fatal(1, "type");
     if (cq_tdata[73:64] !== 10'd1) $fatal(1, "len");
-    if (cq_tdata[111:96] !== 16'h0100) $fatal(1, "req");
-    if (cq_tdata[119:112] !== 8'hAB) $fatal(1, "tag");
+    // PG213: Requester ID {bus, devfn} in DW2[31:16], tag in DW3[7:0].
+    if (cq_tdata[95:80] !== 16'h0001) $fatal(1, "req");
+    if (cq_tdata[103:96] !== 8'hAB) $fatal(1, "tag");
     if (cq_tdata[191:128] !== {32'h0, 32'hA1B2C3D4}) $fatal(1, "data");
     if (cq_tkeep !== 8'h3F || cq_tlast !== 1'b1) $fatal(1, "keep/last");
     cq_tready = 1;

@@ -163,7 +163,7 @@ class rivet_dl_fault_vseq extends uvm_sequence;
             repeat (2000) @(posedge status_vif.pclk);
             cc_cpl = rivet_axi_cc_cpld_seq::type_id::create("cc_cpl");
             cc_cpl.tag          = 8'h23;
-            cc_cpl.requester_id = 16'h0001;
+            cc_cpl.requester_id = 16'h0100;
             cc_cpl.completer_id = 16'h0100;
             cc_cpl.data         = 32'hA5A5_5A5A;
             cc_cpl.lower_addr   = 7'h10;

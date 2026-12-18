@@ -37,7 +37,9 @@ class rivet_scoreboard extends uvm_scoreboard;
   int unsigned dllp_dut_ack, dllp_dut_nak;
   int unsigned pkt_n[string];   // completed AXI packets per channel (cq, cc, rq, rc)
   // RC payload check (rc_pattern_check): byte i of a completion's data is
-  // tag ^ i, as the UVM link partner sends it.
+  // tag ^ i, as the UVM link partner sends it. RC completions are matched by
+  // tag alone: the PG213 RC descriptor carries the requester ID from the
+  // wire, which is the core's own ID, not the one in the RQ descriptor.
   bit          rc_pattern_check;
   int unsigned rc_data_bytes, rc_data_err;
   logic [7:0]  rc_bytes[$];
@@ -171,6 +173,16 @@ class rivet_scoreboard extends uvm_scoreboard;
         pkt_req_id[ch]   = rid;
         pkt_req_type[ch] = rtype;
       end
+      if ((ch == "cq") && pkt_wide[ch]) begin
+        pkt_req_type[ch] = t.tdata[78:75];
+        pkt_req_id[ch]   = t.tdata[95:80];
+        pkt_tag[ch]      = t.tdata[103:96];
+      end
+      // PG213 RC: requester ID in DW1, tag in DW2 (in this beat above 64 bits).
+      if (ch == "rc") begin
+        pkt_req_id[ch] = t.tdata[63:48];
+        if (pkt_wide[ch]) pkt_tag[ch] = t.tdata[71:64];
+      end
     end
     if (ch == "rc") begin
       if (pkt_beats[ch] == 0) rc_bytes.delete();
@@ -189,15 +201,14 @@ class rivet_scoreboard extends uvm_scoreboard;
         pkt_req_id[ch]   = rid;
         pkt_req_type[ch] = rtype;
       end
-      if (ch == "cq") begin
+      // PG213 CQ DW2/DW3: req type [14:11], requester ID [31:16], tag [39:32].
+      if ((ch == "cq") && !pkt_wide[ch]) begin
         pkt_req_type[ch] = t.tdata[14:11];
-        pkt_req_id[ch]   = t.tdata[47:32];
-        pkt_tag[ch]      = t.tdata[55:48];
+        pkt_req_id[ch]   = t.tdata[31:16];
+        pkt_tag[ch]      = t.tdata[39:32];
       end
-      if (ch == "rc") begin
-        pkt_tag[ch]    = t.tdata[7:0];
-        pkt_req_id[ch] = t.tdata[31:16];
-      end
+      if ((ch == "rc") && !pkt_wide[ch])
+        pkt_tag[ch] = t.tdata[7:0];
     end
 
     if (!t.tlast)
@@ -208,13 +219,13 @@ class rivet_scoreboard extends uvm_scoreboard;
     pkt_active[ch] = 1'b0;
 
     if ((ch == "rc") && rc_pattern_check) begin
-      // The RC descriptor takes 4 DW (16 bytes) at every width.
-      for (int i = 16; i < rc_bytes.size(); i++) begin
+      // The PG213 RC descriptor is 3 DW (12 bytes); data starts in DW3.
+      for (int i = 12; i < rc_bytes.size(); i++) begin
         rc_data_bytes++;
-        if (rc_bytes[i] !== (pkt_tag[ch] ^ 8'(i - 16))) begin
+        if (rc_bytes[i] !== (pkt_tag[ch] ^ 8'(i - 12))) begin
           if (rc_data_err < 8)
             `uvm_error(get_type_name(), $sformatf("RC tag 0x%02h byte %0d = 0x%02h, expected 0x%02h",
-                       pkt_tag[ch], i - 16, rc_bytes[i], pkt_tag[ch] ^ 8'(i - 16)))
+                       pkt_tag[ch], i - 12, rc_bytes[i], pkt_tag[ch] ^ 8'(i - 12)))
           rc_data_err++;
         end
       end
@@ -232,13 +243,9 @@ class rivet_scoreboard extends uvm_scoreboard;
         tlp_cq_np_outstanding++;
       end
     end else if (ch == "cc") begin
-      // Match on tag/req_id from CC DW1/DW2 when available; beat0 has DW0|DW1.
-      rid = t.tdata[63:48]; // rough: if last is data beat, use stored — see below
-      // For 2-beat CplD, last beat is {data,DW2}; tag in DW2[7:0], req in prior.
-      // Use key from first completion beat stored at start.
-      if (pkt_beats[ch] >= 2) begin
-        tag = t.tdata[7:0];
-        // requester_id was on beat0 DW1[31:16] — recover from beat0 store.
+      // PG213 CC: requester ID in DW1, tag in DW2 (beat 2 at 64 bits).
+      if (pkt_wide[ch] || (pkt_beats[ch] >= 2)) begin
+        tag = pkt_wide[ch] ? pkt_beat0[ch][71:64] : pkt_beat1[ch][7:0];
         rid = pkt_beat0[ch][63:48];
         key = {rid, tag};
         if (outstanding_cq.exists(key) && outstanding_cq[key]) begin
@@ -260,7 +267,7 @@ class rivet_scoreboard extends uvm_scoreboard;
                   pkt_beats[ch] >= 2 ? pkt_req_id[ch] : 16'h0), UVM_LOW)
       if (pkt_wide.exists(ch) && pkt_wide[ch]) begin
         if (pkt_req_type[ch] == rivet_pkg::RIVET_CQ_REQ_MEMRD) begin
-          key = {pkt_req_id[ch], pkt_tag[ch]};
+          key = {16'h0, pkt_tag[ch]};
           outstanding_rq[key] = 1'b1;
           tlp_rq_np_outstanding++;
           `uvm_info(get_type_name(),
@@ -272,7 +279,7 @@ class rivet_scoreboard extends uvm_scoreboard;
         rivet_axi_tlp_util::unpack_mem_desc_2beat(
           pkt_beat0[ch][63:0], pkt_beat1[ch][63:0], addr_u, dcount, rtype, tag, rid);
         if (rtype == rivet_pkg::RIVET_CQ_REQ_MEMRD) begin
-          key = {rid, tag};
+          key = {16'h0, tag};
           outstanding_rq[key] = 1'b1;
           tlp_rq_np_outstanding++;
           `uvm_info(get_type_name(),
@@ -289,10 +296,10 @@ class rivet_scoreboard extends uvm_scoreboard;
         rq_split_pending = 1'b1;
       end
     end else if (ch == "rc") begin
-      if (pkt_beats[ch] >= 2) begin
+      if (pkt_wide[ch] || (pkt_beats[ch] >= 2)) begin
         tag = pkt_tag[ch];
         rid = pkt_req_id[ch];
-        key = {rid, tag};
+        key = {16'h0, tag};
         if (outstanding_rq.exists(key) && outstanding_rq[key]) begin
           outstanding_rq.delete(key);
           tlp_rq_np_outstanding--;

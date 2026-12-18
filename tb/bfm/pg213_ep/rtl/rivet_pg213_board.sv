@@ -335,7 +335,7 @@ module board;
       cb_cq_tdata = '0;
       cb_cq_tdata[9:0]   = 10'd4;
       cb_cq_tdata[14:11] = 4'b0001;
-      cb_cq_tdata[55:48] = 8'hB0;
+      cb_cq_tdata[39:32] = 8'hB0;   // PG213 CQ DW3[7:0] tag
       force EP.u_rivet_ep.cq_tdata = cb_cq_tdata;
       @(posedge EP.u_rivet_ep.user_clk);
       cb_cq_tdata = {cb_d1, cb_d0};

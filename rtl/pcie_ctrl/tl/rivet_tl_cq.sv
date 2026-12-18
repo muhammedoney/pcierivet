@@ -61,7 +61,12 @@ module rivet_tl_cq (
   logic         is_wr_q;
   logic         is_64_q;
   logic [3:0]   req_type_q;
-  logic [31:0]  data_q;
+  // Write payload: PG213 puts it dense after the 4-DW descriptor. A Mem32
+  // header is three DW, so its payload is one DW off and goes through carry_q.
+  logic [63:0]  carry_q;
+  logic [1:0]   cnt_q;      // data DW held in carry_q
+  logic [10:0]  rem_q;      // data DW still to send on CQ
+  logic         need_rx;    // this CQ data beat takes a wire beat
   logic         have_data_q;
   logic [5:0]   np_cnt_q;
 
@@ -78,15 +83,16 @@ module rivet_tl_cq (
   logic np_ok;
   assign np_ok = is_wr_q || (np_cnt_q != 6'd0);
 
+  assign need_rx = (st_q == ST_DATA) && (cnt_q != 2'd2) &&
+                   !((cnt_q == 2'd1) && (rem_q == 11'd1));
   assign rx_tready_o = (st_q == ST_IDLE) || (st_q == ST_HDR1) || (st_q == ST_HDR2) ||
-                       (st_q == ST_DROP) ||
-                       ((st_q == ST_DATA) && !have_data_q);
+                       (st_q == ST_DROP) || (need_rx && m_axis_cq_tready);
 
   assign m_axis_cq_tvalid = ((st_q == ST_DESC0) || (st_q == ST_DESC1) ||
-                             (st_q == ST_DATA && have_data_q)) && np_ok;
-  assign m_axis_cq_tkeep  = 2'b11;
+                             (st_q == ST_DATA && (!need_rx || rx_tvalid_i))) && np_ok;
+  assign m_axis_cq_tkeep  = ((st_q == ST_DATA) && (rem_q < 11'd2)) ? 2'b01 : 2'b11;
   assign m_axis_cq_tlast  = (st_q == ST_DESC1 && !is_wr_q) ||
-                            (st_q == ST_DATA && have_data_q);
+                            (st_q == ST_DATA && (rem_q <= 11'd2));
   assign m_axis_cq_tuser  = rivet_cq_tuser_pack(
       fbe_q, lbe_q,
       is_wr_q ? 32'h0000_000F : 32'h0,
@@ -100,14 +106,21 @@ module rivet_tl_cq (
         m_axis_cq_tdata = {addr_hi_q, addr_lo_q[31:2], 2'b00};
       end
       ST_DESC1: begin
+        // PG213 DW2: [10:0] Dword Count, [14:11] Req Type, [31:16] Requester ID.
+        // DW3: [7:0] Tag; Target Function, BAR ID and BAR Aperture are 0.
         m_axis_cq_tdata[10:0]  = {1'b0, len_q};
         m_axis_cq_tdata[14:11] = req_type_q;
-        m_axis_cq_tdata[31:15] = '0;
-        m_axis_cq_tdata[47:32] = req_id_q;
-        m_axis_cq_tdata[55:48] = tag_q;
-        m_axis_cq_tdata[63:56] = 8'h00;
+        m_axis_cq_tdata[31:16] = req_id_q;
+        m_axis_cq_tdata[39:32] = tag_q;
       end
-      ST_DATA: m_axis_cq_tdata = {32'h0, data_q};
+      ST_DATA: begin
+        if (cnt_q == 2'd2)
+          m_axis_cq_tdata = carry_q;
+        else if (cnt_q == 2'd1)
+          m_axis_cq_tdata = {(rem_q < 11'd2) ? 32'h0 : rx_tdata_i[31:0], carry_q[31:0]};
+        else
+          m_axis_cq_tdata = rx_tdata_i;
+      end
       default: m_axis_cq_tdata = '0;
     endcase
   end
@@ -134,7 +147,9 @@ module rivet_tl_cq (
       is_wr_q     <= 1'b0;
       is_64_q     <= 1'b0;
       req_type_q  <= RIVET_CQ_REQ_MEMRD;
-      data_q      <= '0;
+      carry_q     <= '0;
+      cnt_q       <= 2'd0;
+      rem_q       <= 11'd0;
       have_data_q <= 1'b0;
       np_cnt_q    <= 6'd8;
     end else begin
@@ -150,7 +165,7 @@ module rivet_tl_cq (
             automatic logic [7:0] b0 = rx_tdata_i[7:0];
             hdr0_q   <= b0;
             len_q    <= rivet_tlp_len_dw(rx_tdata_i[23:16], rx_tdata_i[31:24]);
-            req_id_q <= {rx_tdata_i[47:40], rx_tdata_i[39:32]};
+            req_id_q <= {rx_tdata_i[39:32], rx_tdata_i[47:40]};  // {bus, devfn}
             tag_q    <= rx_tdata_i[55:48];
             fbe_q    <= rx_tdata_i[59:56];
             lbe_q    <= rx_tdata_i[63:60];
@@ -196,7 +211,9 @@ module rivet_tl_cq (
               addr_hi_q <= 32'h0;
               addr_lo_q <= le32(rx_tdata_i[31:0]);
               if (is_wr_q) begin
-                data_q      <= rx_tdata_i[63:32];
+                carry_q     <= {32'h0, rx_tdata_i[63:32]};
+                cnt_q       <= 2'd1;
+                rem_q       <= (len_q == 10'd0) ? 11'd1024 : {1'b0, len_q};
                 have_data_q <= 1'b1;
               end else
                 have_data_q <= 1'b0;
@@ -212,9 +229,11 @@ module rivet_tl_cq (
           end
         end
         ST_HDR2: begin
-          // Mem64 write data beat (1 DW smoke)
+          // Mem64 write: the first data beat is already dword-aligned.
           if (rx_tvalid_i && rx_tready_o) begin
-            data_q      <= rx_tdata_i[31:0];
+            carry_q     <= rx_tdata_i;
+            cnt_q       <= (len_q == 10'd1) ? 2'd1 : 2'd2;
+            rem_q       <= (len_q == 10'd0) ? 11'd1024 : {1'b0, len_q};
             have_data_q <= 1'b1;
             if ((addr_hi_q == 32'h0) && bar0_hit32(addr_lo_q))
               st_q <= ST_DESC0;
@@ -238,8 +257,15 @@ module rivet_tl_cq (
         end
         ST_DATA: begin
           if (m_axis_cq_tvalid && m_axis_cq_tready) begin
-            have_data_q <= 1'b0;
-            st_q <= ST_IDLE;
+            if (cnt_q == 2'd2)
+              cnt_q <= 2'd0;
+            else if ((cnt_q == 2'd1) && need_rx)
+              carry_q[31:0] <= rx_tdata_i[63:32];
+            if (rem_q <= 11'd2) begin
+              have_data_q <= 1'b0;
+              st_q <= ST_IDLE;
+            end else
+              rem_q <= rem_q - 11'd2;
           end
         end
         ST_DROP: begin

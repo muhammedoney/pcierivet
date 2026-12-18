@@ -24,7 +24,7 @@ Each channel has a 64-bit (Gen2), 128-bit (Gen3), and 256-bit (Gen4) implementat
 | CQ, completer request | link to user | `rivet_tl_cq` | `rivet_tl_cq` | `rivet_tl_cq256` |
 | CC, completer completion | user to link | `rivet_tl_cc` | `rivet_tl_cc` | `rivet_tl_cc256` |
 | RQ, requester request | user to link | `rivet_tl_rq` | `rivet_tl_rq_wide` | `rivet_tl_rq_g4` |
-| RC, requester completion | link to user | `rivet_tl_rc` | `rivet_tl_rc_wide` | `rivet_tl_rc_g4` |
+| RC, requester completion | link to user | `rivet_tl_rc` | `rivet_tl_rc_wide` | `rivet_tl_rc_wide` |
 
 `rivet_tl_pio_app` is a small BAR0 memory that answers CQ requests on CC. The FPGA reference designs and several tests use it as the user application.
 

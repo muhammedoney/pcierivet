@@ -68,56 +68,152 @@ module rivet_tl_cq_cc_tb;
   initial clk = 1'b0;
   always #4 clk = ~clk;
 
-  task automatic drive_two(input logic [63:0] a, input logic [63:0] b);
-    @(posedge clk);
-    rx_d = a; rx_k = 8'hFF; rx_l = 1'b0; rx_v = 1'b1;
-    while (!(rx_v && rx_r)) @(posedge clk);
-    @(posedge clk);
-    rx_d = b; rx_l = 1'b1;
-    while (!(rx_v && rx_r)) @(posedge clk);
-    @(posedge clk);
-    rx_v = 1'b0; rx_l = 1'b0;
+  // Wire TLP bytes, 8 per beat, byte 0 first.
+  logic [7:0] wb[$];
+
+  task automatic drive_wire();
+    for (int unsigned o = 0; o < wb.size(); o += 8) begin
+      @(negedge clk);
+      rx_d = '0;
+      rx_k = '0;
+      for (int unsigned b = 0; b < 8; b++)
+        if (o + b < wb.size()) begin
+          rx_d[8*b +: 8] = wb[o + b];
+          rx_k[b] = 1'b1;
+        end
+      rx_l = (o + 8 >= wb.size());
+      rx_v = 1'b1;
+      #1;
+      while (!rx_r) @(negedge clk);
+    end
+    @(negedge clk);
+    rx_v = 1'b0;
+    rx_l = 1'b0;
+  endtask
+
+  // Mem32 request from requester 0x0100 (bus 1): bytes 4-5 are the ID.
+  // is64: a 4-DW header with address bits [63:32] = 0.
+  task automatic mem32(input bit wr, input int unsigned dw, input logic [31:0] addr,
+                       input logic [7:0] tag, input bit is64 = 1'b0,
+                       input logic [31:0] base = 32'h1111_1111);
+    wb.delete();
+    wb.push_back(is64 ? (wr ? RIVET_TLP_B0_MEMWR64 : RIVET_TLP_B0_MEMRD64)
+                      : (wr ? RIVET_TLP_B0_MEMWR32 : RIVET_TLP_B0_MEMRD32));
+    wb.push_back(8'h00);
+    wb.push_back(8'h00);
+    wb.push_back(8'(dw));
+    wb.push_back(8'h01);
+    wb.push_back(8'h00);
+    wb.push_back(tag);
+    wb.push_back((dw > 1) ? 8'hFF : 8'h0F);
+    if (is64) repeat (4) wb.push_back(8'h00);
+    wb.push_back(addr[31:24]);
+    wb.push_back(addr[23:16]);
+    wb.push_back(addr[15:8]);
+    wb.push_back(addr[7:0]);
+    if (wr)
+      for (int unsigned d = 0; d < dw; d++) begin
+        automatic logic [31:0] v = base * (d + 1);
+        for (int b = 0; b < 4; b++) wb.push_back(v[8*b +: 8]);
+      end
+    drive_wire();
+  endtask
+
+  // PG213 CQ descriptor DW2/DW3 of the read: requester ID at [31:16], tag at [39:32].
+  int unsigned cq_beat;
+  logic [63:0] cq_desc1;
+  always @(posedge clk) begin
+    if (rst_n && cq_tvalid && cq_tready) begin
+      if (cq_beat == 1) cq_desc1 <= cq_tdata;
+      cq_beat <= cq_tlast ? 0 : cq_beat + 1;
+    end
+  end
+
+  logic [7:0] cpl[$];
+  bit         cpl_done;
+  always @(posedge clk) begin
+    if (rst_n && cc_dll_v && cc_dll_r) begin
+      for (int b = 0; b < 8; b++)
+        if (cc_dll_k[b]) cpl.push_back(cc_to_dll_d[8*b +: 8]);
+      if (cc_dll_l) cpl_done <= 1'b1;
+    end
+  end
+
+  int unsigned errs;
+  task automatic expect8(input string what, input logic [7:0] got, input logic [7:0] exp);
+    if (got !== exp) begin
+      $display("ERROR: %s = %02h, expected %02h", what, got, exp);
+      errs++;
+    end
   endtask
 
   initial begin
     rst_n = 1'b0;
     rx_v = 1'b0; rx_l = 1'b0; rx_d = '0; rx_k = '0;
+    cq_beat = 0; cpl_done = 1'b0; errs = 0;
     repeat (4) @(posedge clk);
     rst_n = 1'b1;
-    repeat (2) @(posedge clk);
+    // The PIO app clears its RAM after reset.
+    repeat (300) @(posedge clk);
 
-    // MemWr32 1DW @ 0x10 data A1B2C3D4
-    drive_two(
-      {8'h0F, 8'h22, 8'h00, 8'h01, 8'h00, 8'h01, 8'h00, RIVET_TLP_B0_MEMWR32},
-      {32'hA1B2_C3D4, 8'h10, 8'h00, 8'h00, 8'h00}
-    );
+    mem32(1'b1, 4, 32'h0000_0020, 8'h22);
     repeat (8) @(posedge clk);
+    cpl.delete();
+    mem32(1'b0, 4, 32'h0000_0020, 8'h23);
+    for (int c = 0; c < 2000 && !cpl_done; c++) @(posedge clk);
 
-    // MemRd32 1DW @ 0x10
-    drive_two(
-      {8'h0F, 8'h23, 8'h00, 8'h01, 8'h00, 8'h01, 8'h00, RIVET_TLP_B0_MEMRD32},
-      {32'h0, 8'h10, 8'h00, 8'h00, 8'h00}
-    );
+    if (cq_desc1[31:16] !== 16'h0100) begin
+      $display("ERROR: CQ requester ID [31:16] = %04h, expected 0100", cq_desc1[31:16]);
+      errs++;
+    end
+    expect8("CQ tag [39:32]", cq_desc1[39:32], 8'h23);
+    if (cpl.size() != 12 + 16) begin
+      $display("ERROR: completion is %0d bytes, expected 28", cpl.size());
+      errs++;
+    end
+    if (cpl.size() >= 12) begin
+      expect8("Cpl byte 0 (type)", cpl[0], RIVET_TLP_B0_CPLD);
+      expect8("Cpl byte 3 (length)", cpl[3], 8'd4);
+      expect8("Cpl byte 7 (byte count)", cpl[7], 8'd16);
+      expect8("Cpl byte 8 (requester bus)", cpl[8], 8'h01);
+      expect8("Cpl byte 9 (requester devfn)", cpl[9], 8'h00);
+      expect8("Cpl byte 10 (tag)", cpl[10], 8'h23);
+      expect8("Cpl byte 11 (lower address)", cpl[11], 8'h20);
+    end
+    for (int unsigned d = 0; d < 4 && 12 + 4 * d + 3 < cpl.size(); d++) begin
+      automatic logic [31:0] v = 32'h1111_1111 * (d + 1);
+      for (int b = 0; b < 4; b++)
+        expect8($sformatf("Cpl data DW%0d byte %0d", d, b), cpl[12 + 4*d + b], v[8*b +: 8]);
+    end
 
-    wait (cc_dll_v);
-    if (cc_to_dll_d[7:0] !== RIVET_TLP_B0_CPLD) begin
-      $error("CplD hdr %02h", cc_to_dll_d[7:0]);
+    // Mem64 write of 3 DW, read back with Mem32.
+    mem32(1'b1, 3, 32'h0000_0040, 8'h24, 1'b1, 32'h0A0B_0C0D);
+    repeat (8) @(posedge clk);
+    cpl.delete();
+    cpl_done = 1'b0;
+    mem32(1'b0, 3, 32'h0000_0040, 8'h25);
+    for (int c = 0; c < 2000 && !cpl_done; c++) @(posedge clk);
+    if (cpl.size() != 12 + 12) begin
+      $display("ERROR: Mem64 readback completion is %0d bytes, expected 24", cpl.size());
+      errs++;
+    end
+    for (int unsigned d = 0; d < 3 && 12 + 4 * d + 3 < cpl.size(); d++) begin
+      automatic logic [31:0] v = 32'h0A0B_0C0D * (d + 1);
+      for (int b = 0; b < 4; b++)
+        expect8($sformatf("Mem64 data DW%0d byte %0d", d, b), cpl[12 + 4*d + b], v[8*b +: 8]);
+    end
+
+    if (errs != 0) begin
+      $display("FAIL: rivet_tl_cq_cc_tb, %0d errors", errs);
       $fatal(1);
     end
-    @(posedge clk);
-    wait (cc_dll_v && cc_dll_l);
-    if (cc_to_dll_d[63:32] !== 32'hA1B2_C3D4) begin
-      $error("PIO readback %08h", cc_to_dll_d[63:32]);
-      $fatal(1);
-    end
-
     $display("PASS: rivet_tl_cq_cc_tb");
     $finish;
   end
 
   initial begin
-    #50000;
-    $error("timeout cq_cc tb");
+    #200000;
+    $display("FAIL: timeout cq_cc tb");
     $fatal(1);
   end
 endmodule : rivet_tl_cq_cc_tb

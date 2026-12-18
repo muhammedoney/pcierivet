@@ -70,8 +70,8 @@ class rivet_axi_tlp_util;
       output logic [63:0] beat0,
       output logic [63:0] beat1);
     logic [31:0] dw0, dw1, dw2;
-    // DW0: lower_addr[6:0], rsvd, at, rsvd, byte_count in [24:12] region.
-    dw0 = {7'h0, byte_count, 2'b00, 2'b00, 1'b0, lower_addr};
+    // DW0: lower_addr [6:0], AT [9:8], byte_count [28:16] (PG213).
+    dw0 = {3'b000, byte_count, 6'b0, 2'b00, 1'b0, lower_addr};
     // DW1: dword_count, cpl_status, poisoned, rsvd, requester_id.
     dw1 = {requester_id, 1'b0, 1'b0, cpl_status, 11'd1};
     // DW2: tag, completer_id, completer_id_en, tc, attr, force_ecrc.
@@ -89,7 +89,7 @@ class rivet_axi_tlp_util;
       output logic [63:0] beat0,
       output logic [63:0] beat1);
     beat0 = {4'h0, first_be, tag, requester_id[15:8], requester_id[7:0],
-             8'h00, 8'h01, 8'h00, rivet_pkg::RIVET_TLP_B0_MEMRD32};
+             8'h01, 8'h00, 8'h00, rivet_pkg::RIVET_TLP_B0_MEMRD32};
     beat1 = {32'h0, addr[7:0], addr[15:8], addr[23:16], addr[31:24]};
   endfunction
 
@@ -105,7 +105,7 @@ class rivet_axi_tlp_util;
     alo = addr[31:0];
     ahi = addr[63:32];
     beat0 = {4'h0, first_be, tag, requester_id[15:8], requester_id[7:0],
-             8'h00, 8'h01, 8'h00, rivet_pkg::RIVET_TLP_B0_MEMRD64};
+             8'h01, 8'h00, 8'h00, rivet_pkg::RIVET_TLP_B0_MEMRD64};
     // beat1 = {DW3=addr_lo, DW2=addr_hi} with same byte order as Mem32 addr field
     beat1 = {alo[7:0], alo[15:8], alo[23:16], alo[31:24],
              ahi[7:0], ahi[15:8], ahi[23:16], ahi[31:24]};

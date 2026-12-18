@@ -56,20 +56,21 @@ module rivet_fpga_pio256 #(
 
   assign m_axis_cq_tready = pio_ready && (st_q == ST_CQ);
   assign s_axis_cc_tuser  = rivet_cc_tuser_pack(1'b0);
-  assign s_axis_cc_tkeep  = 8'h3F;
+  assign s_axis_cc_tkeep  = 8'h0F;
   assign s_axis_cc_tlast  = 1'b1;
   assign s_axis_cc_tvalid = (st_q == ST_CC);
 
   always_comb begin
     s_axis_cc_tdata = '0;
-    s_axis_cc_tdata[6:0]     = addr_q[6:0];
-    s_axis_cc_tdata[27:16]   = 12'd4;
-    s_axis_cc_tdata[41:32]   = 10'd1;
-    s_axis_cc_tdata[45:43]   = 3'b000;
-    s_axis_cc_tdata[71:64]   = tag_q;
-    s_axis_cc_tdata[95:80]   = req_id_q;
-    s_axis_cc_tdata[127:112] = 16'h0100;
-    s_axis_cc_tdata[191:128] = {32'h0, pio_rd_q};
+    // PG213 CC: descriptor DW0-2, then the data DW in DW3. Completer ID
+    // Enable is 0, so the core uses its own ID.
+    s_axis_cc_tdata[6:0]    = addr_q[6:0];
+    s_axis_cc_tdata[28:16]  = 13'd4;
+    s_axis_cc_tdata[42:32]  = 11'd1;
+    s_axis_cc_tdata[45:43]  = 3'b000;
+    s_axis_cc_tdata[63:48]  = req_id_q;
+    s_axis_cc_tdata[71:64]  = tag_q;
+    s_axis_cc_tdata[127:96] = pio_rd_q;
   end
 
   always_ff @(posedge clk_i) begin
@@ -107,8 +108,8 @@ module rivet_fpga_pio256 #(
             wdata_q <= m_axis_cq_tdata[159:128];
           end else if (cq_one && cq_rd) begin
             addr_q   <= {m_axis_cq_tdata[31:2], 2'b00};
-            req_id_q <= m_axis_cq_tdata[111:96];
-            tag_q    <= m_axis_cq_tdata[119:112];
+            req_id_q <= m_axis_cq_tdata[95:80];
+            tag_q    <= m_axis_cq_tdata[103:96];
             st_q     <= ST_RD;
           end
         end

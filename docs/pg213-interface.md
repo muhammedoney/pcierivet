@@ -58,10 +58,30 @@ The packed fields stay in `tuser`; they are not separate top-level ports.
 
 - **CQ `tuser`**: `rivet_cq_tuser_pack` — `[3:0]` first_be, `[7:4]` last_be, `[39:8]` byte_en, `[40]` sop, `[41]` discontinue, … parity `[87:56]`.
 - **CC `tuser`**: `rivet_cc_tuser_pack` — `[0]` discontinue, `[32:1]` parity.
-- **CQ descriptor** (`rivet_cq_desc_t`, 4 DW / 2 beats): addr + AT, dword_count, req_type (`RIVET_CQ_REQ_MEMRD`/`MEMWR`), requester_id, tag, bar_id.
-- **CC descriptor** (`rivet_cc_desc_t`, 3 DW + optional data): lower_addr, byte_count, dword_count, cpl_status, requester_id, tag, completer_id.
+### Descriptor layouts
 
-CQ/CC datapath is live for BAR0 Mem32; RQ/RC remain stubbed.
+All four channels use the PG213 dword-aligned layouts. Requester and
+completer IDs are 16-bit `{bus, devfn}` values.
+
+| Channel | Descriptor | Payload | Fields Rivet fills or reads |
+|---------|------------|---------|-----------------------------|
+| CQ | 4 DW | from DW4 | DW0-1 address (AT in `[1:0]`); DW2 `[10:0]` Dword Count, `[14:11]` Req Type, `[31:16]` Requester ID; DW3 `[7:0]` Tag. Target Function, BAR ID and BAR Aperture are 0. |
+| CC | 3 DW | from DW3 | DW0 `[6:0]` Lower Address, `[28:16]` Byte Count; DW1 `[10:0]` Dword Count, `[13:11]` Status, `[14]` Poisoned, `[31:16]` Requester ID; DW2 `[7:0]` Tag, `[23:8]` Completer ID, `[24]` Completer ID Enable, `[27:25]` TC, `[30:28]` Attr. A Dword Count of 0 sends a Cpl without data. |
+| RQ | 4 DW | from DW4 | See `rivet_tl_rq`. |
+| RC | 3 DW | from DW3 | DW0 `[11:0]` Lower Address, `[15:12]` Error Code (poisoned, or non-SC status), `[28:16]` Byte Count, `[30]` Request Completed; DW1 `[10:0]` Dword Count, `[13:11]` Status, `[14]` Poisoned, `[31:16]` Requester ID; DW2 `[7:0]` Tag, `[23:8]` Completer ID, `[27:25]` TC, `[30:28]` Attr. |
+
+On a 64-bit port the first data DW of CC and RC shares beat 1 with DW2. The
+wire header of a completion is also three DW, so the payload is not shifted
+between the wire and the user port. `rivet_cc_hdr` and `rivet_rc_desc` in
+`rivet_pkg` build the header and the descriptor.
+
+With Completer ID Enable at 0 the core uses `RIVET_OWN_ID`. The controller
+does not yet capture its bus and device number from Type 0 configuration
+writes.
+
+Limits: at 128 bits CQ and CC still use the 64-bit layout in the low half of
+the beat (RC uses the full 128 bits). The 256-bit CQ delivers one write data
+DW.
 
 ### Companion packet-flow ports
 
@@ -275,7 +295,7 @@ the controller remains independently testable at user clock + PIPE.
 
 ### Before Phase 2 functional endpoint
 
-- [x] Config-space Type 0 + cap chain + fabric Cfg / `cfg_mgmt` (RQ/RC still stub).
+- [x] Config-space Type 0 + cap chain + fabric Cfg / `cfg_mgmt`.
 - [ ] FLR and power-state handshakes.
 - [ ] Message receive/transmit.
 - [x] MSI, then MSI-X (external table); INTx deferred.

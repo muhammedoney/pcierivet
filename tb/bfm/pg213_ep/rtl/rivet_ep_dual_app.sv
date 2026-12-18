@@ -153,10 +153,15 @@ module rivet_ep_dual_app #(
         ST_RD0: if (s_axis_rq_tvalid && s_axis_rq_tready[0]) bm_q <= ST_RD1;
         ST_RD1: if (s_axis_rq_tvalid && s_axis_rq_tready[0]) bm_q <= ST_RC0;
         ST_RC0: if (m_axis_rc_tvalid && m_axis_rc_tready) bm_q <= ST_RC1;
+        // PG213 RC beat 1 = first data DW : descriptor DW2. No data DW means
+        // the read failed.
         ST_RC1: begin
           if (m_axis_rc_tvalid && m_axis_rc_tready) begin
+            if (m_axis_rc_tkeep[1])
+              rd_data_q <= m_axis_rc_tdata[63:32];
+            else
+              err_q <= 1'b1;
             if (m_axis_rc_tlast) begin
-              err_q  <= 1'b1;
               done_q <= 1'b1;
               bm_q   <= ST_DONE;
             end else
@@ -164,10 +169,9 @@ module rivet_ep_dual_app #(
           end
         end
         ST_RCD: begin
-          if (m_axis_rc_tvalid && m_axis_rc_tready) begin
-            rd_data_q <= m_axis_rc_tdata[31:0];
-            done_q    <= 1'b1;
-            bm_q      <= ST_DONE;
+          if (m_axis_rc_tvalid && m_axis_rc_tready && m_axis_rc_tlast) begin
+            done_q <= 1'b1;
+            bm_q   <= ST_DONE;
           end
         end
         ST_DONE: bm_q <= ST_IDLE;

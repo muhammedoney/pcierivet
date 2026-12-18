@@ -443,45 +443,10 @@ package rivet_pkg;
   localparam logic [3:0] RIVET_CQ_REQ_IORD  = 4'b0010;
   localparam logic [3:0] RIVET_CQ_REQ_MSG   = 4'b1010;
 
-  // Dword-aligned CQ descriptor (4 DW) on 64-bit AXI-ST: two beats.
-  typedef struct packed {
-    logic [1:0]  at;           // DW0[1:0]
-    logic [29:0] addr_lo;      // DW0[31:2] = addr[31:2]
-    logic [31:0] addr_hi;      // DW1 (0 for Mem32)
-    logic [10:0] dword_count;  // DW2[10:0]
-    logic [3:0]  req_type;     // DW2[14:11]
-    logic [2:0]  reserved0;    // DW2[17:15]
-    logic        poisoned;     // DW2[18]
-    logic [2:0]  tc;           // DW2[21:19]
-    logic [2:0]  attr;         // DW2[24:22]
-    logic        reserved1;    // DW2[25]
-    logic [7:0]  reserved2;    // DW2[31:26] (includes ARI etc. unused)
-    logic [7:0]  tag;          // DW3[7:0]
-    logic [15:0] requester_id; // DW3[23:8]
-    logic [2:0]  bar_id;       // DW3[26:24]
-    logic [2:0]  bar_aperture; // DW3[29:27]
-    logic [2:0]  target_fn;    // DW3[32:30] — only low bits in 64b beat1
-  } rivet_cq_desc_t;
-
-  // Dword-aligned CC descriptor (3 DW) + optional payload on 64-bit AXI-ST.
-  typedef struct packed {
-    logic [6:0]  lower_addr;     // DW0[6:0]
-    logic        reserved0;      // DW0[7]
-    logic [1:0]  at;             // DW0[9:8]
-    logic [1:0]  reserved1;      // DW0[11:10]
-    logic [12:0] byte_count;     // DW0[24:12] — PG213 uses [28:16]; we pack [27:16]
-    logic [10:0] dword_count;    // DW1[10:0]
-    logic [2:0]  cpl_status;     // DW1[13:11]
-    logic        poisoned;       // DW1[14]
-    logic        reserved2;      // DW1[15]
-    logic [15:0] requester_id;   // DW1[31:16]
-    logic [7:0]  tag;            // DW2[7:0]
-    logic [15:0] completer_id;   // DW2[23:8]
-    logic        completer_id_en;// DW2[24]
-    logic [2:0]  tc;             // DW2[27:25]
-    logic [2:0]  attr;           // DW2[30:28]
-    logic        force_ecrc;     // DW2[31]
-  } rivet_cc_desc_t;
+  // CQ descriptor (PG213, 4 DW): DW0-1 address with AT in [1:0]; DW2 [10:0]
+  // Dword Count, [14:11] Req Type, [31:16] Requester ID; DW3 [7:0] Tag,
+  // [15:8] Target Function, [18:16] BAR ID, [24:19] BAR Aperture.
+  // CC and RC descriptors: see rivet_cc_hdr and rivet_rc_desc.
 
   function automatic logic [87:0] rivet_cq_tuser_pack(
       input logic [3:0]  first_be,
@@ -532,6 +497,87 @@ package rivet_pkg;
   localparam logic [3:0] RIVET_RQ_REQ_CFGWR1 = 4'b1011;
   localparam logic [7:0] RIVET_TLP_B0_CPL     = 8'h0A;
   localparam logic [7:0] RIVET_TLP_B0_CPLD    = 8'h4A;
+
+  // ---- PG213 completion descriptors (dword-aligned) ----
+  // A Cpl/CplD wire header is three DW; byte 0 of the TLP is in bits [7:0].
+  // Byte 1 = {R, TC[2:0], R, Attr[2], R, TH}; byte 2 = {TD, EP, Attr[1:0],
+  // AT[1:0], Length[9:8]}; bytes 4-5 Completer ID; byte 6 = {Status[2:0],
+  // BCM, Byte Count[11:8]}; byte 7 Byte Count[7:0]; bytes 8-9 Requester ID;
+  // byte 10 Tag; byte 11 = {R, Lower Address[6:0]}. IDs are {bus, devfn}.
+  //
+  // The descriptors are three DW too and the payload follows in DW3, so on
+  // the user side the payload sits where it sits on the wire.
+
+  // Default Completer ID while bus/device capture is not implemented.
+  localparam logic [15:0] RIVET_OWN_ID = 16'h0001;
+
+  // Requester Completion descriptor (PG213 Table "RC descriptor"):
+  // DW0: [11:0] Lower Address, [15:12] Error Code, [28:16] Byte Count,
+  //      [29] Locked Read Completion, [30] Request Completed.
+  // DW1: [10:0] Dword Count, [13:11] Status, [14] Poisoned, [31:16] Requester ID.
+  // DW2: [7:0] Tag, [23:8] Completer ID, [27:25] TC, [30:28] Attr.
+  function automatic logic [95:0] rivet_rc_desc(input logic [95:0] h);
+    logic [7:0]  b [12];
+    logic        with_data, ep, done;
+    logic [9:0]  len10;
+    logic [10:0] dwc;
+    logic [11:0] bc12;
+    logic [12:0] bc13;
+    logic [2:0]  status;
+    logic [3:0]  err;
+    logic [31:0] dw0, dw1, dw2;
+    for (int unsigned i = 0; i < 12; i++) b[i] = h[8*i +: 8];
+    with_data = b[0][6];
+    ep        = b[2][6];
+    len10     = {b[2][1:0], b[3]};
+    dwc       = !with_data ? 11'd0 : ((len10 == 10'd0) ? 11'd1024 : {1'b0, len10});
+    status    = b[6][7:5];
+    bc12      = {b[6][3:0], b[7]};
+    bc13      = (bc12 == 12'd0) ? 13'd4096 : {1'b0, bc12};
+    err       = ep ? 4'b0001 : ((status != 3'b000) ? 4'b0010 : 4'b0000);
+    // The last completion of a read carries every byte still owed.
+    done      = !with_data || ((14'(bc13) + 14'(b[11][1:0])) <= {1'b0, dwc, 2'b00});
+    dw0 = {1'b0, done, 1'b0, bc13, err, 5'b0, b[11][6:0]};
+    dw1 = {b[8], b[9], 1'b0, ep, status, dwc};
+    dw2 = {1'b0, b[1][2], b[2][5:4], b[1][6:4], 1'b0, b[4], b[5], b[10]};
+    return {dw2, dw1, dw0};
+  endfunction
+
+  // Completer Completion descriptor (PG213 Table "CC descriptor") to the
+  // wire header. A Dword Count of 0 is a completion without data.
+  // DW0: [6:0] Lower Address, [9:8] AT, [28:16] Byte Count, [29] Locked Read.
+  // DW1: [10:0] Dword Count, [13:11] Status, [14] Poisoned, [31:16] Requester ID.
+  // DW2: [7:0] Tag, [23:8] Completer ID, [24] Completer ID Enable, [27:25] TC,
+  //      [30:28] Attr, [31] Force ECRC.
+  function automatic logic [95:0] rivet_cc_hdr(input logic [95:0] d,
+                                               input logic [15:0] own_id);
+    logic [10:0] dwc;
+    logic [12:0] bc13;
+    logic [2:0]  tc, attr;
+    logic [15:0] rid, cid;
+    logic [7:0]  b [12];
+    logic [95:0] h;
+    dwc  = d[42:32];
+    bc13 = d[28:16];
+    rid  = d[63:48];
+    cid  = d[88] ? d[87:72] : own_id;
+    tc   = d[91:89];
+    attr = d[94:92];
+    b[0]  = (dwc != 11'd0) ? RIVET_TLP_B0_CPLD : RIVET_TLP_B0_CPL;
+    b[1]  = {1'b0, tc, 1'b0, attr[2], 2'b00};
+    b[2]  = {1'b0, d[46], attr[1:0], 2'b00, dwc[9:8]};
+    b[3]  = dwc[7:0];
+    b[4]  = cid[15:8];
+    b[5]  = cid[7:0];
+    b[6]  = {d[45:43], 1'b0, bc13[11:8]};
+    b[7]  = bc13[7:0];
+    b[8]  = rid[15:8];
+    b[9]  = rid[7:0];
+    b[10] = d[71:64];
+    b[11] = {1'b0, d[6:0]};
+    for (int unsigned i = 0; i < 12; i++) h[8*i +: 8] = b[i];
+    return h;
+  endfunction
 
   typedef enum logic [1:0] {
     RIVET_FC_CLS_P   = 2'd0,

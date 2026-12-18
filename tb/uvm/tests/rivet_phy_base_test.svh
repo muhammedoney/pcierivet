@@ -109,10 +109,26 @@ class rivet_phy_base_test extends rivet_base_test;
         end
         wr_checked++;
       end else if ((t[0] == 8'h0A) || (t[0] == 8'h4A)) begin
+        // The bench answers partner read k with one CplD: 1 DW of
+        // 0xC0DE_0000 + k, lower address 0x10, to the partner's ID 0x0100.
+        logic [31:0] got;
         if (t[10] !== (8'h80 + 8'(cpl_checked % 64))) begin
           payload_err++;
           `uvm_error(get_type_name(), $sformatf("Completion %0d has tag 0x%02h, expected 0x%02h",
                      cpl_checked, t[10], 8'h80 + 8'(cpl_checked % 64)))
+        end
+        if ((t[0] != 8'h4A) || (t.size() != 16) || (dw != 1)) begin
+          payload_err++;
+          `uvm_error(get_type_name(), $sformatf("Completion %0d: type 0x%02h, %0d bytes, %0d DW; expected a 1-DW CplD",
+                     cpl_checked, t[0], t.size(), dw))
+        end else begin
+          got = {t[15], t[14], t[13], t[12]};
+          if (({t[8], t[9]} !== 16'h0100) || (t[11] !== 8'h10) || ({t[6][3:0], t[7]} !== 12'd4) ||
+              (got !== 32'hC0DE_0000 + cpl_checked)) begin
+            payload_err++;
+            `uvm_error(get_type_name(), $sformatf("Completion %0d: requester 0x%04h, lower address 0x%02h, byte count %0d, data 0x%08h; expected 0x0100, 0x10, 4, 0x%08h",
+                       cpl_checked, {t[8], t[9]}, t[11], {t[6][3:0], t[7]}, got, 32'hC0DE_0000 + cpl_checked))
+          end
         end
         cpl_checked++;
       end

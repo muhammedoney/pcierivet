@@ -96,7 +96,7 @@ class rivet_companion_vseq extends uvm_sequence;
     rq_rd.requester_id = requester_id;
 
     cc_cpl.tag          = 8'h23;
-    cc_cpl.requester_id = 16'h0001;
+    cc_cpl.requester_id = 16'h0100;
     cc_cpl.completer_id = 16'h0100;
     cc_cpl.data         = 32'hA5A5_5A5A;
     cc_cpl.lower_addr   = 7'h10;

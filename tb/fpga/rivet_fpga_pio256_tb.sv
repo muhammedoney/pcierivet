@@ -37,8 +37,8 @@ module rivet_fpga_pio256_tb;
     cq_tdata[31:2] = addr[31:2];
     cq_tdata[73:64] = len;
     cq_tdata[78:75] = wr ? RIVET_CQ_REQ_MEMWR : RIVET_CQ_REQ_MEMRD;
-    cq_tdata[111:96] = 16'h0100;
-    cq_tdata[119:112] = 8'h11;
+    cq_tdata[95:80] = 16'h0100;
+    cq_tdata[103:96] = 8'h11;
     cq_tdata[159:128] = data;
     cq_tkeep = wr ? 8'h3F : 8'h0F;
     cq_tlast = 1'b1;
@@ -63,9 +63,12 @@ module rivet_fpga_pio256_tb;
     end
     cq(1'b0, 32'h0000_0010, 32'h0, 10'd1);
     while (!cc_tvalid) @(negedge clk);
-    if (cc_tdata[159:128] !== 32'hA1B2C3D4) $fatal(1, "read data");
-    if (cc_tkeep !== 8'h3F || cc_tlast !== 1'b1) $fatal(1, "cpld shape");
+    // PG213 CC: data in DW3 after the 3-DW descriptor.
+    if (cc_tdata[127:96] !== 32'hA1B2C3D4) $fatal(1, "read data");
+    if (cc_tkeep !== 8'h0F || cc_tlast !== 1'b1) $fatal(1, "cpld shape");
     if (cc_tdata[45:43] !== 3'b000) $fatal(1, "status");
+    if (cc_tdata[63:48] !== 16'h0100 || cc_tdata[71:64] !== 8'h11) $fatal(1, "requester id or tag");
+    if (cc_tdata[28:16] !== 13'd4 || cc_tdata[42:32] !== 11'd1) $fatal(1, "byte or dword count");
     cc_tready = 4'hF;
     @(posedge clk);
     @(negedge clk);

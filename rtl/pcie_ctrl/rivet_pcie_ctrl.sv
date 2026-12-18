@@ -771,7 +771,7 @@ module rivet_pcie_ctrl #(
 
   generate
     if (AXI_DATA_WIDTH >= 256) begin : g_rc256
-      rivet_tl_rc_g4 #(.DATA_W(AXI_DATA_WIDTH)) u_tl_rc (
+      rivet_tl_rc_wide #(.DATA_W(AXI_DATA_WIDTH)) u_tl_rc (
         .clk_i            (pclk),
         .rst_ni           (pclk_rst_sync_n),
         .rx_tdata_i       (rc_rx_d),
