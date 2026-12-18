@@ -11,6 +11,7 @@
 - Golden image: VCU118, `MODE=EP`, `GEN=2`, `LANES=4`, `SPEED_CHANGE_EN=1`, BAR0 64 KiB.
 - Vendor ID `16'h10EE`, device ID `16'hA5E0`, subsystem vendor `16'h10EE`, subsystem ID `16'hA5E0`. Class code stays `24'h120000`.
 - Tools: Vivado 2024.2, Questa 2024.1 with UVM 1.1d (local paths in `scripts\local_paths.ps1`), Verilator 5.x and Python 3.8+ (run under WSL on Windows).
+- External verification IP that is GPL-licensed (openPCIE_BFM, Task 9) is fetched into `build/` at a pinned commit and never committed to this repository.
 - No vendor primitives or IP inside `rtl/pcie_ctrl/`. Debug logic does not change controller behavior.
 - Generated IP, netlists, simulation libraries, and logs stay under `build/` (gitignored).
 - Conventional commits, no tool attribution lines. Commit after each task.
@@ -24,7 +25,7 @@ Conditions the design implies that a quick implementation is likely to miss:
 1. A TLP replayed after a NAK must reach the user exactly once, not twice. (Task 3 tests check the RC/CQ beat count, not just "a completion arrived".)
 2. PERST# asserted in the middle of a multi-beat TLP must not leave the RQ/CC user handshake stuck after reset. (Task 6 checks `tready` recovers and a new write completes.)
 3. Debug counters must saturate, not wrap, and reading them must never return a half-updated value across the clock crossing. (Task 8 unit test drives a counter to `32'hFFFF_FFFF` and reads during updates.)
-4. The host script must refuse to run if the device is not `10ee:a5e0`, so it cannot write into another card's BAR. (Task 14 test.)
+4. The host script must refuse to run if the device is not `10ee:a5e0`, so it cannot write into another card's BAR. (Task 15 test.)
 5. Configuration writes to read-only fields (vendor, device, class, capability pointers) must leave them unchanged. (Task 7.)
 
 ---
@@ -223,10 +224,32 @@ Counters are 32-bit and saturate. Counters and history live in `pclk`; a read re
 4. Run the unit test (expected `PASS`), `wsl bash scripts/lint.sh` (expected `PASS`), and the Task 3 tests with a check added that the DUT's `dbg_dl_event_o` pulsed for each injected fault (expected `UVM_ERROR : 0`).
 5. Add the `DBG_EN` decode to `rivet_tl_pio_app`; extend `tb/smoke/rivet_tl_cq_cc_tb.sv` (or `rivet_ep_dual_app_tb.sv`) with one MemRd to `0x8000` returning `32'h5249_5654` and one MemRd below `0x8000` returning RAM data.
 6. Wire it in `rivet_vcu118_ep` with `DBG_EN=1`. `create_project.tcl` passes `BUILD_ID` from `git rev-parse --short=8 HEAD` and `BUILD_DATE` from the build date.
-7. Run `scripts\regr\run_regr.ps1` (expected all pass). The board-level read of `0x8000` is checked in Task 11.
+7. Run `scripts\regr\run_regr.ps1` (expected all pass). The board-level read of `0x8000` is checked in Task 12.
 8. Commit: `feat(fpga): add a BAR0 debug register page to the VCU118 image`.
 
-## Task 9: Hardening checkpoint at Gen3 and Gen4
+## Task 9: Independent cross-check with openPCIE_BFM
+
+The Questa bench and its link partner were written alongside the controller, so they can share its misreadings, as the FC DLLP layout in Task 5 showed. [openPCIE_BFM](https://github.com/chili-chips/openPCIE_BFM) is an outside PIPE-level PCIe model (pcieVHost and VProc) with a root-complex model calibrated against the AMD PCIE_2_1 hard macro and a checker of 114 PCIe 2.1 rules. It covers Gen1 and Gen2 at x1 and x4, which includes the golden image's Gen2 x4.
+
+**License:** pcieVHost, VProc, mem_model, the LTSSM code, and some of the BFM's RTL are GPL-3.0-or-later; the rest is BSD-3-Clause. Rivet is Apache-2.0, so no BFM file is committed here. A script clones it at a pinned commit into `build/openpcie_bfm/` (gitignored) and builds it there. Rivet's own wrapper and tests are Apache-2.0 and only reference the BFM by path.
+
+**Files:**
+- Create: `scripts/bfm_openpcie/fetch.sh` (clone at a pinned commit hash, apply the BFM's own speed and coroutine patches, run its `4.build/build-vip.sh`)
+- Create: `tb/openpcie/rivet_openpcie_tb.sv` (Rivet `MODE=EP`, `GEN=2`, `LANES=4` with `rivet_tl_pio_app` behind BAR0, connected to the BFM root complex on PIPE)
+- Create: `tb/openpcie/usercode/` (the root-complex test program, C++ on VProc)
+- Create: `scripts/sim_openpcie_bfm.sh` (Verilator build and run under WSL; prints `PASS` when the BFM prints `RC MODEL RESULT: PASS` and its checker reports no failed rule)
+- Modify: `docs/verification.md`, `.gitignore` (if `build/` does not already cover it)
+
+**Steps:**
+
+1. Spike: run `fetch.sh`, then the BFM's own `make sanity` in `5.sim-regression` under WSL with Verilator. Expected: its self-test passes at `LANES=4 GEN=2`. Record the pinned commit, the PIPE width and signal set the BFM drives per lane, and whether it connects on the MAC side (`pipe_mac_adapter.sv`) or the PHY side (`pipe_phy_core.sv`). Ledger a ruling if Rivet's 16-bit Gen2 PIPE needs an adapter.
+2. Write `rivet_openpcie_tb.sv` and the test program: train to L0 at Gen2 x4; enumerate (read DW0 = `32'hA5E0_10EE`, size and assign BAR0, set Memory Space and Bus Master); MemWr then MemRd of 1, 16, and 64 DW to BAR0, checked byte for byte; enable MSI, have the endpoint raise one, and check it arrives once; finish with the checker's summary.
+3. Run `scripts/sim_openpcie_bfm.sh`. Every failure is checked against the PCIe 2.1 base specification before it is called a Rivet bug: the BFM is small and new, and parts of it were written with generative AI tools. A Rivet bug gets a failing test (here or in the Questa bench) and a fix in its own commit. A BFM defect, or a checker rule Rivet does not claim to meet, gets a `Ruling:` line in the ledger, not a workaround in the RTL.
+4. Pay particular attention to the checker's Ack latency and replay timer rules: the Task 5 soak found the controller replaying after its partner fell silent, and this is an independent measure of both sides.
+5. Run `scripts/sim_openpcie_bfm.sh` (expected `PASS`) and `scripts\regr\run_regr.ps1` (expected all pass). Add the BFM run to `docs/verification.md` with the pinned commit and the checker result per rule group.
+6. Commit: `test(bfm): cross-check the Gen2 x4 endpoint against openPCIE_BFM`.
+
+## Task 10: Hardening checkpoint at Gen3 and Gen4
 
 The golden image is Gen2, but the fault tests are the cheapest place to find bugs in the wide datapaths too.
 
@@ -238,14 +261,14 @@ The golden image is Gen2, but the fault tests are the cheapest place to find bug
 
 1. Add the clones. Lane skew, polarity, and elastic-buffer SKP stay Gen2-only for now; record that in `docs/verification.md`.
 2. Run `scripts\regr\run_regr.ps1` (every generation, every mode). Expected: all pass. Any failure is a design bug: fix it in its own commit with the failing test.
-3. Update `docs/verification.md` with every test added in Tasks 2 to 9: what it injects, what it checks, and its result.
+3. Update `docs/verification.md` with every test added in Tasks 2 to 10: what it injects, what it checks, and its result.
 4. Commit: `test(uvm): run the fault scenarios at Gen3 and Gen4`.
 
 This is the end of the RTL phase. No netlist work starts before this task is done.
 
 ## Phase B: netlists and the board image
 
-## Task 10: Gate-level run of the hardened design, and the companion failure
+## Task 11: Gate-level run of the hardened design, and the companion failure
 
 `smoke_companion_gen2_x4` passes on RTL and ends at gate level with `UVM_FATAL ... rivet_companion_vseq.svh(198) ... Peer did not inject CplD TLP`.
 
@@ -253,14 +276,14 @@ This is the end of the RTL phase. No netlist work starts before this task is don
 
 **Steps:**
 
-1. Run `scripts\regr\run_regr.ps1 -Gate` with every test added in Tasks 2 to 9 in the manifest. Record every test that passes on RTL and fails at gate level; each one is handled like the companion failure below.
+1. Run `scripts\regr\run_regr.ps1 -Gate` with every test added in Tasks 2 to 10 in the Questa manifest. Record every test that passes on RTL and fails at gate level; each one is handled like the companion failure below.
 2. Reproduce the companion failure: `scripts\regr\run_regr.ps1 -Gate -Gen 2 -Lanes 4 -Mode 0 -Test companion`. Expected: the fatal above.
 3. Find the root cause before changing anything: compare the RTL and gate waveforms for the signal the sequence waits on before line 198. Write down whether the difference is in the bench (a probe or a timing assumption) or in the design (an X, a reset, or a synthesis mismatch).
 4. If the design is at fault: add a UVM or smoke test that fails on RTL for the same reason, if one can be written, then fix the RTL. If the bench is at fault: fix the bench so it observes the same behavior through ports instead of internal names.
 5. Run `scripts\regr\run_regr.ps1 -Gate` and `scripts\regr\run_regr.ps1`. Expected: `fail=0` in both summaries, with the same test count.
 6. Commit with the root cause in the message body.
 
-## Task 11: Board netlist against the Root Port model
+## Task 12: Board netlist against the Root Port model
 
 **Files:**
 - Modify (if needed): `scripts/regr/run_gate.ps1`, `fpga/vcu118/export_funcsim.tcl`
@@ -271,11 +294,11 @@ This is the end of the RTL phase. No netlist work starts before this task is don
 1. Build: `fpga\vcu118\create_project.cmd bfm_funcsim`, then `fpga\vcu118\export_funcsim.cmd`. Expected: `fpga/vcu118/build/bfm_funcsim/sim/rivet_vcu118_ep_bfm_funcsim.v` exists.
 2. Run `scripts\regr\run_gate.ps1`. Expected: the PG213 Root Port test reports link up, enumeration, and Class A and Class C PASS, with zero errors. Enumeration right after link-up covers the design's "configuration reads as soon as the link comes up".
    Add a BAR0 read of `0x8000` to the Root Port test application; expected `32'h5249_5654`.
-3. If it fails, debug it like Task 10: root cause first, test second, fix third.
+3. If it fails, debug it like Task 11: root cause first, test second, fix third.
 4. Add to `docs/verification.md` a table of every difference between `rivet_vcu118_ep_bfm` and the lab top (today: `LTSSM_TIMER_SCALE`, `N_TS1_POLLING`, `SPEED_CHANGE_EN=0`, and the PG213 model being Gen1-capped), and why each one does not hide a lab failure or what it could hide.
 5. Commit: `test(bfm): pass the implemented VCU118 top against the PG213 root port`.
 
-## Task 12: ILA and saved triggers
+## Task 13: ILA and saved triggers
 
 **Files:**
 - Modify: `fpga/vcu118/create_project.tcl` (create `ila_link` IP), `fpga/vcu118/rtl/rivet_vcu118_ep.sv` (parameter `ILA_EN`, default 1; `rivet_vcu118_ep_bfm` sets 0)
@@ -291,7 +314,7 @@ This is the end of the RTL phase. No netlist work starts before this task is don
 2. Each trigger script sets probe compares with `set_property TRIGGER_COMPARE_VALUE` on `hw_ila_1`, to be sourced in the Vivado hardware manager after programming. Each script first checks that every probe name it uses exists in the generated `.ltx` file and stops with a clear message if one is missing; run that check in batch mode against the new `.ltx`. Expected: no missing probes.
 3. Commit: `feat(fpga): add a link ILA and saved triggers to the VCU118 image`.
 
-## Task 13: Timing margin and implementation health
+## Task 14: Timing margin and implementation health
 
 **Files:**
 - Create: `fpga/vcu118/sweep_impl.tcl`, `fpga/vcu118/constraints/vcu118_waivers.xdc`
@@ -307,7 +330,7 @@ This is the end of the RTL phase. No netlist work starts before this task is don
 
 ## Phase C: host tools and runbook
 
-## Task 14: Host script
+## Task 15: Host script
 
 **Files:**
 - Create: `tools/rivet_host.py`, `tools/test_rivet_host.py`
@@ -328,7 +351,7 @@ This is the end of the RTL phase. No netlist work starts before this task is don
 4. Run the tests. Expected: `OK`. (Same command, under WSL.)
 5. Commit: `feat(tools): add a host script for BAR0 and the debug page`.
 
-## Task 15: Bring-up runbook and readiness review
+## Task 16: Bring-up runbook and readiness review
 
 **Files:**
 - Create: `docs/bring-up.md`
