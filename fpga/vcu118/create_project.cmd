@@ -3,6 +3,7 @@ setlocal EnableExtensions EnableDelayedExpansion
 rem Create the local VCU118 Vivado project by running create_project.tcl.
 rem   fpga\vcu118\create_project.cmd
 rem   fpga\vcu118\create_project.cmd 4 ep
+rem   fpga\vcu118\create_project.cmd bfm_funcsim
 rem Finds vivado.bat via VIVADO_PATH, XILINX_VIVADO, PATH, then
 rem C:\Xilinx\Vivado\<version> and Program Files\Xilinx\Vivado\<version>.
 
@@ -20,7 +21,11 @@ if /I "%~1"=="4" if /I "%~2"=="ep" if "%~3"=="" (
   set "RIVET_TCLARGS=4 ep"
   goto :args_ok
 )
-echo Usage: %SELF% [4 ep]
+if /I "%~1"=="bfm_funcsim" if "%~2"=="" (
+  set "RIVET_TCLARGS=bfm_funcsim"
+  goto :args_ok
+)
+echo Usage: %SELF% [4 ep | bfm_funcsim]
 call :pause_if_explorer
 exit /b 1
 :args_ok

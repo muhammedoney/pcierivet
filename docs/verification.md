@@ -24,6 +24,20 @@ Primary verified width: **×4** through Gen4 for EP, RC, USP, and DSP. Default e
 
 ---
 
+## Regression
+
+`scripts/regr/` runs the UVM suite in batches. Outputs go to `build/questa_regr/`.
+
+| Command | What it runs |
+|---|---|
+| `scripts\regr\run_regr.ps1 -List` | Print the test manifest (name, generation, lanes, mode, group) |
+| `scripts\regr\run_regr.ps1` | Every smoke test on the RTL controller |
+| `scripts\regr\run_regr.ps1 -Gen 2 -Mode 0 -Test memwr` | A filtered subset (generation, mode, lanes, name substring, `-Group`) |
+| `scripts\regr\run_regr.ps1 -Gate` | The same tests with `rivet_pcie_ctrl` replaced by its out-of-context **post-synthesis** netlist (`synth_gate.tcl`, Vivado). This catches synthesis mismatches and X-propagation; it is not a post-route or timing simulation |
+| `scripts\regr\run_gate.ps1` | The implemented VCU118 top (post-route functional netlist from `fpga\vcu118\export_funcsim.cmd`, no SDF) against the AMD PG213 Root Port model |
+
+Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per test and a final `SUMMARY pass=… fail=…` line.
+
 ## MVP Gen2 EP ×4 gate (`mvp-gen2-ep-x4`)
 
 | Gate | Command / token | Status |

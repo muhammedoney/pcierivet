@@ -15,15 +15,25 @@
 set script_dir [file normalize [file dirname [info script]]]
 set repo_root  [file normalize [file join $script_dir .. ..]]
 set gen4 0
+set bfm_funcsim 0
 if {[info exists argv] && [llength $argv] == 2 &&
     [lindex $argv 0] eq "4" && [lindex $argv 1] eq "ep"} {
   set gen4 1
 } elseif {[info exists argv] && [llength $argv] == 1 && [lindex $argv 0] eq "synth"} {
   # Raw `vivado -tclargs synth` still builds and synthesizes the Gen2 project.
+} elseif {[info exists argv] && [llength $argv] == 1 &&
+    [lindex $argv 0] eq "bfm_funcsim"} {
+  set bfm_funcsim 1
 } elseif {[info exists argv] && [llength $argv] != 0} {
-  error "usage: no arguments, or: 4 ep"
+  error "usage: no arguments, or: 4 ep, or: bfm_funcsim"
 }
-set build_dir [file join $script_dir build [expr {$gen4 ? "gen4_ep" : ""}]]
+if {$gen4} {
+  set build_dir [file join $script_dir build gen4_ep]
+} elseif {$bfm_funcsim} {
+  set build_dir [file join $script_dir build bfm_funcsim]
+} else {
+  set build_dir [file join $script_dir build]
+}
 set part       xcvu9p-flga2104-2L-e
 set board      xilinx.com:vcu118:part0:2.4
 
@@ -127,6 +137,9 @@ if {[catch {set_property board_part $board [current_project]} err]} {
 set regs_svh [file normalize [file join $script_dir include common_cells registers.svh]]
 rivet_add_filelist $repo_root [file join $repo_root rtl filelist_core.f] $build_dir $regs_svh
 add_files -norecurse [file normalize [file join $script_dir rtl rivet_vcu118_ep.sv]]
+if {$bfm_funcsim} {
+  add_files -norecurse [file normalize [file join $script_dir rtl rivet_vcu118_ep_bfm.sv]]
+}
 add_files -norecurse [file normalize [file join $repo_root rtl phy rivet_pipe_pg239_pad.sv]]
 add_files -norecurse [file normalize [file join $repo_root rtl phy rivet_pcie_phy_wrap.sv]]
 add_files -norecurse [file normalize [file join $repo_root fpga common rivet_fpga_pio256.sv]]
@@ -153,6 +166,10 @@ set_property include_dirs [list \
 
 set xdc [file join $script_dir constraints vcu118_pcie.xdc]
 add_files -fileset constrs_1 -norecurse $xdc
+if {$bfm_funcsim} {
+  add_files -fileset constrs_1 -norecurse \
+    [file join $script_dir constraints vcu118_bfm_funcsim.xdc]
+}
 
 create_ip -name pcie_phy -vendor xilinx.com -library ip -module_name pcie_phy_0
 set ip [get_ips pcie_phy_0]
@@ -190,7 +207,11 @@ if {$txw ne "63:0" && $txw ne "255:0"} {
 }
 set ratew [rivet_file_range $stub phy_rate]
 
-set_property top rivet_vcu118_ep [current_fileset]
+if {$bfm_funcsim} {
+  set_property top rivet_vcu118_ep_bfm [current_fileset]
+} else {
+  set_property top rivet_vcu118_ep [current_fileset]
+}
 if {$gen4} {
   if {$ratew eq "2:0"} {
     set_property generic {GEN=4 PHY_RATE_W=3} [current_fileset]

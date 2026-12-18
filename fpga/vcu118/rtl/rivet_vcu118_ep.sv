@@ -8,8 +8,11 @@
 // pcie_phy_0 is created by fpga/vcu118/create_project.tcl (not checked in).
 
 module rivet_vcu118_ep #(
-  parameter int unsigned GEN        = 2,
-  parameter int unsigned PHY_RATE_W = 2
+  parameter int unsigned GEN               = 2,
+  parameter int unsigned PHY_RATE_W        = 2,
+  parameter bit          SPEED_CHANGE_EN   = 1'b1,
+  parameter int unsigned LTSSM_TIMER_SCALE = 1,
+  parameter int unsigned N_TS1_POLLING     = 1024
 ) (
   input  logic        sys_clk_p,
   input  logic        sys_clk_n,
@@ -226,12 +229,12 @@ module rivet_vcu118_ep #(
   rivet_pcie_ctrl #(
     .MODE              (0),
     .GEN               (GEN),
-    .SPEED_CHANGE_EN   (1'b1),
+    .SPEED_CHANGE_EN   (SPEED_CHANGE_EN),
     .LANES             (LANES),
     .PIPE_DATA_WIDTH   (PIPE_DATA_WIDTH),
     .AXI_DATA_WIDTH    (AXI_DATA_WIDTH),
-    .LTSSM_TIMER_SCALE (1),
-    .N_TS1_POLLING     (1024)
+    .LTSSM_TIMER_SCALE (LTSSM_TIMER_SCALE),
+    .N_TS1_POLLING     (N_TS1_POLLING)
   ) u_ctrl (
     .user_clk    (user_clk),
     .user_resetn (sys_rst_n),

@@ -103,3 +103,6 @@ Thumbs.db
 local.mk
 scripts/local_paths.*
 !scripts/local_paths.example.*
+
+# Board-level netlist simulation work library
+tb/bfm/pg213_ep/work_gate/

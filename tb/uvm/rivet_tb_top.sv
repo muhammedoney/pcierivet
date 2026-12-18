@@ -22,12 +22,27 @@ module rivet_tb_top;
 `ifndef RIVET_TB_PIPE_W
   `define RIVET_TB_PIPE_W 16
 `endif
+`ifdef RIVET_GATE_NETLIST
+  // Gate netlist (run_regr.ps1 -Gate): Vivado collapses the generate scope
+  // into one escaped instance name, so "g_rqNN.u_tl_rq" is a single
+  // hierarchical segment. The use sites below follow the macro with a space
+  // so the escaped identifier terminates before ".tx_*". RTL runs never see
+  // this branch (the define is gate-compile-only).
+  `ifdef RIVET_RQ_G4
+    `define RIVET_RQ_INST dut.\g_rq256.u_tl_rq
+  `elsif RIVET_RQ_WIDE
+    `define RIVET_RQ_INST dut.\g_rq128.u_tl_rq
+  `else
+    `define RIVET_RQ_INST dut.\g_rq64.u_tl_rq
+  `endif
+`else
 `ifdef RIVET_RQ_G4
   `define RIVET_RQ_INST dut.g_rq256.u_tl_rq
 `elsif RIVET_RQ_WIDE
   `define RIVET_RQ_INST dut.g_rq128.u_tl_rq
 `else
   `define RIVET_RQ_INST dut.g_rq64.u_tl_rq
+`endif
 `endif
 
   localparam int unsigned LANES  = `RIVET_TB_LANES;
@@ -256,17 +271,17 @@ module rivet_tb_top;
   always @(posedge pclk) begin
     if (!status_if.rq_watch_arm)
       status_if.rq_watch_hit <= 1'b0;
-    else if (`RIVET_RQ_INST.tx_tvalid_o &&
-             (`RIVET_RQ_INST.tx_hdr0_o == status_if.rq_watch_b0))
+    else if (`RIVET_RQ_INST .tx_tvalid_o &&
+             (`RIVET_RQ_INST .tx_hdr0_o == status_if.rq_watch_b0))
       status_if.rq_watch_hit <= 1'b1;
   end
 
   initial begin
     forever begin
       wait (status_if.rq_watch_arm === 1'b1);
-      force `RIVET_RQ_INST.tx_tready_i = 1'b1;
+      force `RIVET_RQ_INST .tx_tready_i = 1'b1;
       wait (status_if.rq_watch_arm === 1'b0);
-      release `RIVET_RQ_INST.tx_tready_i;
+      release `RIVET_RQ_INST .tx_tready_i;
     end
   end
 
