@@ -595,8 +595,8 @@ module board;
                EP.u_rivet_ep.u_ctrl.tl_rx_tlast ? "last" : "beat",
                EP.u_rivet_ep.u_ctrl.tl_rx_tdata,
                EP.u_rivet_ep.u_ctrl.tl_rx_tkeep,
-               EP.u_rivet_ep.u_ctrl.u_dll.u_tlp_rx.last_good_seq_o,
-               EP.u_rivet_ep.u_ctrl.u_dll.u_tlp_rx.lcrc_err_o);
+               EP.u_rivet_ep.u_ctrl.u_dll.g_rx8.u_tlp_rx.last_good_seq_o,
+               EP.u_rivet_ep.u_ctrl.u_dll.g_rx8.u_tlp_rx.lcrc_err_o);
     end
   end
   always @(posedge EP.u_rivet_ep.u_ctrl.tl_tx_tvalid) begin
@@ -617,8 +617,8 @@ module board;
     end
   end
   always @(posedge EP.u_rivet_ep.pipe_clk_o) begin
-    if (EP.u_rivet_ep.u_ctrl.u_tl_cq.rx_accept_o &&
-        (EP.u_rivet_ep.u_ctrl.u_tl_cq.hdr0_q == rivet_pkg::RIVET_TLP_B0_MEMWR32)) begin
+    if (EP.u_rivet_ep.u_ctrl.g_cq64.u_tl_cq.rx_accept_o &&
+        (EP.u_rivet_ep.u_ctrl.g_cq64.u_tl_cq.hdr0_q == rivet_pkg::RIVET_TLP_B0_MEMWR32)) begin
       if (!saw_memwr)
         $display("[%t] : MemWr32 accept", $realtime);
       saw_memwr <= 1'b1;

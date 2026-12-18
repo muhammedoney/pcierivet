@@ -43,6 +43,8 @@ module rivet_tl_cfg_tb;
     .cfg_mgmt_debug_access_i(1'b0),
     .bar0_base_o(bar0_base), .bar0_mask_o(bar0_mask), .bar0_mem_en_o(bar0_mem_en),
     .bus_master_en_o(bus_master_en),
+    .primary_bus_o(), .msi_enable_o(), .msi_addr_o(), .msi_data_o(),
+    .aer_set_cor_i(1'b0), .aer_set_nonfatal_i(1'b0),
     .link_up_i(1'b1), .link_speed_i(4'h1), .link_width_i(6'h4)
   );
 
