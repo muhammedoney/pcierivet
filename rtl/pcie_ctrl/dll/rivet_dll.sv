@@ -64,6 +64,10 @@ module rivet_dll #(
 
   localparam int unsigned TL_KEEP_W = TL_DATA_W / 8;
   localparam int unsigned TX_KEEP_W = TX_DATA_W / 8;
+  // Store-and-forward depth in beats: one maximum TLP plus half another,
+  // rounded up to a power of two (1024 / 512 / 256 for 64 / 128 / 256 bits).
+  localparam int unsigned TX_SF_BEATS = (REPLAY_SLOT_BYTES + TX_KEEP_W - 1) / TX_KEEP_W;
+  localparam int unsigned TX_SF_DEPTH = 1 << $clog2(TX_SF_BEATS + TX_SF_BEATS / 2);
 
 `ifndef SYNTHESIS
   initial begin
@@ -292,7 +296,30 @@ module rivet_dll #(
   tl_tx_beat_t tl_tx_d0_q, tl_tx_d1_q;
   logic        tl_tx_v0_q, tl_tx_v1_q;
 
-  assign tl_tx_tready_o  = !tl_tx_v1_q;
+  // Whole-TLP gate: the framer below is cut-through and must never wait for
+  // a beat in the middle of a TLP (see rivet_dll_tx_sf).
+  logic [TX_DATA_W-1:0] sf_tdata;
+  logic [TX_KEEP_W-1:0] sf_tkeep;
+  logic                 sf_tlast, sf_tvalid;
+
+  rivet_dll_tx_sf #(
+    .DATA_W (TX_DATA_W),
+    .DEPTH  (TX_SF_DEPTH)
+  ) u_tx_sf (
+    .clk_i      (pclk_i),
+    .rst_ni     (rst_ni),
+    .s_tdata_i  (tl_tx_tdata_i),
+    .s_tkeep_i  (tl_tx_tkeep_i),
+    .s_tlast_i  (tl_tx_tlast_i),
+    .s_tvalid_i (tl_tx_tvalid_i),
+    .s_tready_o (tl_tx_tready_o),
+    .m_tdata_o  (sf_tdata),
+    .m_tkeep_o  (sf_tkeep),
+    .m_tlast_o  (sf_tlast),
+    .m_tvalid_o (sf_tvalid),
+    .m_tready_i (!tl_tx_v1_q)
+  );
+
   assign tl_tx_s_tvalid  = tl_tx_v0_q;
   assign tl_tx_s_tdata   = tl_tx_d0_q.data;
   assign tl_tx_s_tkeep   = tl_tx_d0_q.keep;
@@ -305,9 +332,9 @@ module rivet_dll #(
       tl_tx_d0_q <= '0;
       tl_tx_d1_q <= '0;
     end else begin
-      automatic logic        push = tl_tx_tvalid_i && !tl_tx_v1_q;
+      automatic logic        push = sf_tvalid && !tl_tx_v1_q;
       automatic logic        pop  = tl_tx_v0_q && tl_tx_s_tready;
-      automatic tl_tx_beat_t din  = {tl_tx_tdata_i, tl_tx_tkeep_i, tl_tx_tlast_i};
+      automatic tl_tx_beat_t din  = {sf_tdata, sf_tkeep, sf_tlast};
       unique case ({push, pop})
         2'b10: begin
           if (!tl_tx_v0_q) begin

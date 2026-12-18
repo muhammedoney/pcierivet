@@ -246,6 +246,7 @@ function New-CompileDo {
       "rtl/pcie_ctrl/dll/rivet_dll_tlp_tx.sv",
       "rtl/pcie_ctrl/dll/rivet_dll_tlp_rx.sv",
       "rtl/pcie_ctrl/dll/rivet_dll_tl_pack.sv",
+      "rtl/pcie_ctrl/dll/rivet_dll_tx_sf.sv",
       "rtl/pcie_ctrl/dll/rivet_dll_tl_unpack.sv",
       "rtl/pcie_ctrl/dll/rivet_dll.sv",
       "rtl/pcie_ctrl/tl/rivet_tl_fc_stub.sv",
