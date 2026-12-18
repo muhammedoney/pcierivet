@@ -33,12 +33,11 @@ Full rationale, PG239 device list, and PHY mapping: [boards.md](boards.md). The 
 
 `fpga/s10gx/` is the Gen2 ×4 Endpoint for the Stratix 10 GX H-tile kit DK-DEV-1SGX-H-A (1SG280HU2F50E2VG): soft controller plus H-tile Native PHY in PIPE mode.
 
-## Sponsorship / lab status
+## Lab status
 
 The kit we need first is a **VMK180** (EK-VMK180-G, **XCVM1802**), on loan or as a donation. A **VCU118** (EK-U1-VCU118-G, **XCVU9P**) is the second choice and still covers the UltraScale+ shell.
 
-**FPGA lab is backlogged** until a board is available. Sim gates (UVM + PG213/PG239 BFM) do not wait on hardware. When the kit arrives:
+No board is available yet, so bring-up has not started. When a kit arrives:
 
 1. On a VMK180, generate PG345 for XCVM1802 and use `fpga/vmk180`. On a VCU118, generate PG239 for XCVU9P and use `fpga/vcu118`.
-2. Board gates: `link_up`, BAR0 PIO, optional DMA/RQ.
-3. Keep behavioral PHY stub + pad for CI; board project stays out of the soft-IP MVP tag.
+2. Check, in order: link reaches L0, the host enumerates the card, BAR0 reads and writes complete.

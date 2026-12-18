@@ -1,55 +1,46 @@
 # Contributing to Rivet
 
-## Principles
+Thanks for your interest. Bug reports, protocol review, and patches are all welcome.
 
-- **English only** for code, comments, commits, issues, and docs.
-- **Verification before features.** Gen2 remains the default elaboration. Gen3 and Gen4 x4 are in simulation; record a Gen5 idea in [docs/gen-evolution.md](docs/gen-evolution.md) instead of coding it while Phase 9 is backlog.
-- **Controller purity** — no Xilinx primitives inside `rtl/pcie_ctrl/`; vendor PHY only under `rtl/phy/` / `rivet_pcie`.
-- **Specs stay outside the repo** — cite documents; never commit proprietary PDFs or encrypted IP.
+## Ground rules
+
+- **English** for code, comments, commits, issues, and docs.
+- **No vendor primitives in `rtl/pcie_ctrl/`.** The controller stays vendor-neutral; transceiver-specific code goes under `rtl/phy/` or `fpga/`.
+- **No proprietary material.** Do not commit specification text or PDFs, encrypted IP, generated vendor IP, Vivado/Quartus project caches, or simulator binaries. Cite documents by name and section instead.
+- **Tests come with features.** A behavior change needs a test that fails without it.
 
 ## Development loop
 
-1. Change RTL or TB
-2. Run Verilator lint / smoke (`scripts/lint.*`, `scripts/sim_verilator.*`)
-3. Run Questa UVM smoke when available (`scripts/sim_questa.*`)
-4. Optional Yosys synth check
-5. Only then add the next feature slice
+1. Make the RTL or testbench change.
+2. Lint: `scripts/lint.sh` (or `scripts\lint.ps1` on Windows).
+3. Run the relevant Questa tests with `scripts/sim_questa.sh <test> <lanes> [mode]`. The test list is in [docs/verification.md](docs/verification.md).
+4. If you changed a datapath, also run the Gen3 and Gen4 versions of the test.
 
 ## Commit style
 
-Conventional commits:
+[Conventional commits](https://www.conventionalcommits.org):
 
 ```text
-feat|fix|test|docs|build|chore|refactor(scope): short summary
+feat|fix|perf|test|docs|build|chore|refactor(scope): short summary
 ```
 
 Examples:
 
 ```text
-feat(ep): add Gen2 LTSSM Detect state stub
-test(uvm): Gen2 x1 smoke compiles under Questa
-docs(readme): clarify dual delivery forms
+fix(dll): retire an accepted Gen2 RX beat during playback stall
+test(uvm): add Gen4 RC config smoke
 ```
 
-## Coding standards
+## Coding style
 
-See:
+[docs/rtl-style.md](docs/rtl-style.md) is the RTL style (adapted from the lowRISC guide). In short:
 
-- [docs/rtl-style.md](docs/rtl-style.md) — Rivet RTL style (lowRISC-inspired, CC-BY attribution)
-- [docs/do254-practices.md](docs/do254-practices.md) — lightweight assurance practices (no cert claim)
-- Local full guide: `third_party/ref/style-guides/` ([clone notes](third_party/ref/README.md))
-
-Keep:
-
-- SystemVerilog `lower_snake` for modules/signals; internal ports prefer `*_i`/`*_o`
-- Packages: `rivet_pkg`, `rivet_uvm_pkg`
-- Parameters: `GEN`, `LANES` (1/2/4), `MODE` (`EP` first)
-- AXI-ST channels CQ/CC/RQ/RC always present on `rivet_pcie_ctrl`
-- `cfg_mgmt_*` for configuration (PG213 Table 26; no AXI-Lite)
-- Module names: controller / phy / `rivet_pcie` — not `*_ep` for the soft core
+- `lower_snake_case` for modules and signals; ports use `_i` / `_o` suffixes inside the controller.
+- Packages: `rivet_pkg` for RTL, `rivet_uvm_pkg` for the testbench.
+- Top-level parameters are `MODE`, `GEN`, and `LANES`.
+- The user interface stays AXI4-Stream CQ/CC/RQ/RC plus `cfg_mgmt`, following AMD PG213 naming.
 
 ## Pull requests
 
-- Keep PRs focused
-- Include how you ran lint / smoke
-- Do not commit Vivado project caches, PHY netlists, or BFM binaries
+- Keep each PR to one topic.
+- Say which lint and simulation runs you did, and paste the pass lines.

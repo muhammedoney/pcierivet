@@ -1,13 +1,13 @@
 # MAC (`rtl/pcie_ctrl/mac`)
 
-Gen2 Media Access Control (`pclk`). Detail / roadmap: [docs/mac.md](../../../docs/mac.md).
+Physical layer logic on `pclk`: link training, ordered sets, scrambling, framing, and the PIPE interface. It frames K-symbols at Gen1/Gen2 (the PHY does the 8b/10b encoding) and 128b/130b blocks at Gen3/Gen4. Design notes: [docs/mac.md](../../../docs/mac.md).
 
 ## Block diagram
 
 ```mermaid
 flowchart TB
   subgraph north["DLL / status"]
-    DLL["dll_tx / dll_rx / sideband<br/>(tied off today)"]
+    DLL["dll_tx / dll_rx / sideband"]
     STAT["ltssm_state · link_up"]
   end
 
@@ -57,14 +57,14 @@ rivet_mac
 | Module | Role |
 |--------|------|
 | `rivet_mac` | Top wrapper; wires the blocks below |
-| `rivet_ltssm` | Link training state machine (Detect → … → L0) |
+| `rivet_ltssm` | Link training state machine: Detect, Polling, Configuration, Recovery (speed change and equalization), L0, L0s, L1, Hot Reset, Disabled, Loopback |
 | `rivet_mac_timer` | Shared LTSSM timeout counter |
-| `rivet_mac_os_tx` | Ordered-set / TS encoder; L0 SKP cadence; SDP DLLP + STP TLP framing |
-| `rivet_mac_os_rx` | Ordered-set / TS / Idle detect; SDP/STP → DLL RX; EDB → err |
-| `rivet_mac_scrambler` | Gen2 TX per-lane LFSR |
-| `rivet_mac_descrambler` | Gen2 RX per-lane LFSR |
-| `rivet_mac_lane_map` | Full reverse logical↔physical when `lane_reversed` |
-| `rivet_mac_pipe_adapter` | Symbol + LTSSM commands ↔ flat PIPE |
+| `rivet_mac_os_tx` | Ordered-set and TS encoder, SKP cadence, DLLP and TLP framing (K-symbols at Gen2, framing tokens at Gen3/Gen4) |
+| `rivet_mac_os_rx` | Ordered-set, TS, and Idle detection, lane deskew, DLLP and TLP deframing toward the DLL |
+| `rivet_mac_scrambler` | Per-lane TX scrambler (Gen2 LFSR-16, Gen3/Gen4 LFSR-23) |
+| `rivet_mac_descrambler` | Per-lane RX descrambler |
+| `rivet_mac_lane_map` | Logical-to-physical lane mapping, including lane reversal |
+| `rivet_mac_pipe_adapter` | Symbols and LTSSM commands to PIPE signals (rate, power-down, TX equalization) |
 
 DLL↔MAC types: [`../dll/rivet_dll_mac_if.sv`](../dll/rivet_dll_mac_if.sv).
 DLLP CRC: [`../dll/rivet_dll_crc16.sv`](../dll/rivet_dll_crc16.sv).

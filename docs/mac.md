@@ -109,8 +109,6 @@ in `rivet_mac`. No ASPM capability / Link Control register policy, no latency ac
 RX errors / `RxValid` loss are not monitored inside `Tx_L0s` / L1. The UVM peer keeps its trained
 state while the DUT is in P0s and restarts training on any other full-EI.
 
-Reference behavior (do **not** copy code): [ref-pcievhost.md](ref-pcievhost.md) (GPL-3 VIP). Structure names only: [ref-pci-express-gen7.md](ref-pci-express-gen7.md).
-
 ---
 
 ## 3. Module split (target RTL)
@@ -421,5 +419,4 @@ Per [verification.md](verification.md) and workspace gates:
 | [roadmap.md](roadmap.md) | Phase order |
 | [gen-evolution.md](gen-evolution.md) | Gen deltas |
 | [pg213-interface.md](pg213-interface.md) | User/status ports |
-| [ref-pcievhost.md](ref-pcievhost.md) | Clean-room Gen1–2 behavior ideas |
-| Local `specs/` | PIPE / PCIe Base / PG213 / PG239 (not in git) |
+| PCIe Base, PIPE, PG213, PG239 | External specifications (not redistributed) |

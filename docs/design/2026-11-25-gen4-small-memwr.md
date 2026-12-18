@@ -58,6 +58,6 @@ Eight TLPs, `rq_tlast=8`, `rq_stall=0`. User cycles at most 13, 21, 37, and 69 f
 
 - **Step 3: Record printed lines**
 
-Update `docs/perf-poster.md`, `docs/perf-rq-sweep.svg`, `docs/verification.md`, and `README.md` from the log only after the sweep is clean.
+Update `docs/performance.md`, `docs/perf-rq-sweep.svg`, `docs/verification.md`, and `README.md` from the log only after the sweep is clean.
 
 2026-11-25: `scripts/lint.ps1 -Gen 4` passed. `smoke_gen4_memwr_x4` printed `UVM_ERROR : 0`. `perf_rq_memwr64_gen4_x4` printed 32-byte `mb_s` 4923.077 (13 cycles), 64-byte 6095.238 (21 cycles), 128-byte 6918.919 (37 cycles), 256-byte 7420.290 (69 cycles), and 4096-byte 7961.127 (1029 cycles, `rq_accept=1028`). Every size printed `rq_tlast=8`, `rq_stall=0`. 4-byte stayed 888.889. `UVM_ERROR : 0`, `UVM_FATAL : 0`.

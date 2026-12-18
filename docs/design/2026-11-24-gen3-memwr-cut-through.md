@@ -1,6 +1,6 @@
 # Gen3 posted-write cut-through
 
-**Closed.** The Gen3 sweep after this plan is in [perf-poster.md](../perf-poster.md).
+**Closed.** The Gen3 sweep after this plan is in [performance.md](../performance.md).
 
 **Goal:** Make the Gen3 x4 MemWr64 sweep follow the protocol curve `payload / (payload + overhead)` instead of flattening at 64 bytes.
 

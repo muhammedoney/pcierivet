@@ -1,12 +1,20 @@
-# Soft controller RTL layout
+# Controller RTL (`rtl/pcie_ctrl`)
+
+`rivet_pcie_ctrl` is the soft PCIe controller. It takes the user AXI4-Stream channels on one side and drives a PIPE PHY on the other. Nothing in this tree uses vendor primitives.
 
 ```text
 rtl/pcie_ctrl/
-  rivet_pkg.sv           Shared types/params (all layers)
-  rivet_pcie_ctrl.sv     Controller top — integrates TL + DLL + MAC → PIPE
-  mac/                   Media Access Control (LTSSM, OS TX/RX, PIPE adapter)
-  dll/                   Data Link Layer (DLLP, ACK/NAK, LCRC, FC)
-  tl/                    Transaction Layer + config space (AXI-ST toward user)
+  rivet_pkg.sv          Shared types, parameters, and encodings
+  rivet_pcie_ctrl.sv    Top level: wires TL, DLL, MAC, and the clock crossing
+  rivet_crc_fold.svh    Generated LCRC-32 folding function (scripts/gen_crc_fold.py)
+  tl/                   Transaction layer and configuration space
+  dll/                  Data link layer
+  mac/                  Physical layer logic: LTSSM, ordered sets, framing, PIPE adapter
+  cdc/                  user_clk <-> pclk crossing
 ```
 
-No vendor cells in this tree. A posted MemWr hop between a USP completer and a DSP requester lives in `rtl/switch/`, outside this controller. See [docs/mac.md](../../docs/mac.md), [docs/dll.md](../../docs/dll.md), [docs/architecture.md](../../docs/architecture.md).
+The datapath width follows `GEN`: 8 bytes per cycle at Gen2, 16 at Gen3, and 32 at Gen4. Each layer has a 64-bit implementation and wide variants that the top level selects by generation.
+
+The posted-write forwarder between a switch upstream and downstream port is outside the controller, in [`rtl/switch/`](../switch).
+
+Design notes: [architecture](../../docs/architecture.md), [MAC](../../docs/mac.md), [DLL](../../docs/dll.md), [PIPE](../../docs/pipe-notes.md).

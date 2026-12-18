@@ -76,9 +76,6 @@ third_party/ref/*
 !third_party/ref/common_cells
 !third_party/ref/tech_cells_generic
 !third_party/ref/verilog-axis
-!third_party/ref/verilog-axi
-!third_party/ref/taxi
-!third_party/ref/litepcie
 
 # Local proprietary specifications (never commit)
 specs/

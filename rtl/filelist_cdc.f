@@ -1,4 +1,4 @@
-# Product CDC dependencies from third_party/ref (not taxi / litepcie).
+# Third-party CDC cells used by the controller (see third_party/ref/README.md).
 # Include: +incdir+third_party/ref/common_cells/include
 
 third_party/ref/tech_cells_generic/src/rtl/tc_sync.sv

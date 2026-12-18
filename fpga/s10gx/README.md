@@ -1,6 +1,6 @@
 # Stratix 10 GX H-tile Endpoint (DK-DEV-1SGX-H-A)
 
-Gen2 ×4 Endpoint for the Stratix 10 GX H-tile development kit. The shell matches `rivet_pcie`: `rivet_pcie_ctrl` plus a family PHY. The PHY is the H-tile Native PHY in 16-bit PCIe PIPE mode, with an fPLL and the Reset Release IP.
+Gen2 ×4 Endpoint for the Stratix 10 GX H-tile development kit: `rivet_pcie_ctrl` plus a family PHY. The PHY is the H-tile Native PHY in 16-bit PCIe PIPE mode, with an fPLL and the Reset Release IP.
 
 | Item | Value |
 |------|-------|
@@ -11,7 +11,7 @@ Gen2 ×4 Endpoint for the Stratix 10 GX H-tile development kit. The shell matche
 | PHY | `rtl/phy/stratix/rivet_pcie_phy_s10.sv` |
 | Application | `rivet_tl_pio_app` (BAR0 Mem32). RQ/RC idle |
 
-`rivet_pcie` is unchanged. That top takes `pclk` in, and this PHY produces `pclk` from the bonding-master `tx_clkout`.
+The PHY generates the PIPE clock (`pclk`) from the bonding-master `tx_clkout`; the generic `rivet_pcie` top is not used on this board because it expects `pclk` as an input.
 
 ## Pins
 
@@ -38,4 +38,4 @@ fpga\s10gx\impl.cmd
 
 `create_project.cmd` writes `fpga/s10gx/build/rivet_s10gx.qpf` (gitignored). If the PHY wrappers are missing it runs `fpga/s10gx/ip/create_phy.tcl` and generates the three IP files. Those files stay under `fpga/s10gx/build/ip/` and are not committed. `impl.cmd` runs synthesis, fit, timing, and assembly.
 
-The Reset Release IP is in the PHY wrapper. Its `ninit_done` output is what clears Quartus critical warning 20615.
+The Reset Release IP inside the PHY wrapper holds the design in reset until the device has finished configuring.

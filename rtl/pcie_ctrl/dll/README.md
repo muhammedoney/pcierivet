@@ -1,6 +1,6 @@
 # DLL (`rtl/pcie_ctrl/dll`)
 
-Gen2 Data Link Layer (`pclk`). Detail / roadmap: [docs/dll.md](../../../docs/dll.md).
+Data link layer on `pclk`: sequence numbers, LCRC, ACK/NAK and replay, DLLPs, and flow control. Design notes: [docs/dll.md](../../../docs/dll.md).
 
 ## Block diagram
 
@@ -55,8 +55,10 @@ rivet_dll
 ├── rivet_dll_replay
 ├── rivet_dllp_tx          # uses rivet_dll_crc16
 ├── rivet_dllp_rx          # uses rivet_dll_crc16
-├── rivet_dll_tlp_tx       # uses rivet_dll_lcrc32
-└── rivet_dll_tlp_rx       # uses rivet_dll_lcrc32
+├── rivet_dll_tlp_tx       # Gen2, 8-byte beats
+├── rivet_dll_tlp_tx16     # Gen3/Gen4, 16- or 32-byte beats
+├── rivet_dll_tlp_rx       # Gen2, 8-byte beats
+└── rivet_dll_tlp_rx16     # Gen3/Gen4, 16- or 32-byte beats
 ```
 
 ## Modules
@@ -73,9 +75,10 @@ rivet_dll
 | `rivet_dll_tl_unpack` | Whole TLP payload → TL AXI-ST-like |
 | `rivet_dll_tlp_tx` | Seq# + LCRC append; replay push |
 | `rivet_dll_tlp_rx` | LCRC/seq check; ACK/NAK request |
-| `rivet_dll_lcrc32` | TLP LCRC-32 |
+| `rivet_dll_tlp_tx16`, `rivet_dll_tlp_rx16` | Wide (Gen3/Gen4) versions of the TLP transmitter and receiver, cut-through on TX |
+| `rivet_dll_lcrc32` | TLP LCRC-32 (the wide path uses the folded function in `rivet_crc_fold.svh`) |
 | `rivet_dll_replay` | Retry buffer (parametric slots) |
 | `rivet_dll_mac_if` | DLL↔MAC port contract (beats + sideband) |
 
 DLL↔MAC types: [`rivet_dll_mac_if.sv`](rivet_dll_mac_if.sv) + `rivet_pkg`.  
-TL stream: 64-bit AXI-ST-like (`RIVET_TL_DLL_DATA_W`); not user CQ/CC/RQ/RC.
+The TL-to-DLL stream is an internal AXI-Stream-like bus whose width follows `GEN`; it is not the user CQ/CC/RQ/RC interface.

@@ -2,7 +2,6 @@
 
 **Normative for new RTL** under `rtl/`.  
 **Derived from:** [lowRISC/style-guides](https://github.com/lowRISC/style-guides) `VerilogCodingStyle.md` (CC-BY-4.0).  
-**Full local copy:** `third_party/ref/style-guides/` (gitignored). See [ref-lowrisc-style.md](ref-lowrisc-style.md).
 
 This document is Rivet’s condensed ruleset, not a replacement for reading the upstream guide when unsure. Process / assurance practices: [do254-practices.md](do254-practices.md).
 
@@ -91,5 +90,5 @@ end
 
 ## Related
 
-- UVM: lowRISC `DVCodingStyle.md` locally  
+- UVM: lowRISC [DVCodingStyle.md](https://github.com/lowRISC/style-guides/blob/master/DVCodingStyle.md)  
 - MAC plan: [mac.md](mac.md)

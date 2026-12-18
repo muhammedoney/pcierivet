@@ -1,6 +1,6 @@
 # Gen4 MemWr / MemRd throughput
 
-**Closed 2026-11-25.** The measured points are in [perf-poster.md](../perf-poster.md).
+**Closed 2026-11-25.** The measured points are in [performance.md](../performance.md).
 
 **Goal:** Raise Gen4 x4 MemWr64 and MemRd64 throughput by removing the idle user cycle between posted writes and the store-and-forward wait on completions.
 
@@ -78,6 +78,6 @@ MemRd64: 4096-byte `mb_s` >= 7400 and `rc_tlast=8`.
 
 - **Step 3: Record printed lines**
 
-Update `docs/perf-poster.md` and `docs/verification.md` from the log only after both sweeps are clean.
+Update `docs/performance.md` and `docs/verification.md` from the log only after both sweeps are clean.
 
 2026-11-25: `scripts/lint.ps1 -Gen 4` passed. `smoke_gen4_memwr_x4` and `smoke_gen4_cpld_x4` printed `UVM_ERROR : 0`. `perf_rq_memwr64_gen4_x4` printed 4-byte `mb_s` 888.889 (9 cycles), 64-byte 5120.000 (25 cycles), 4096-byte 7930.300 (1033 cycles, `rq_accept=1032`, `rq_stall=0`). `perf_rq_memrd_gen4_x4` printed 4096-byte `mb_s` 7447.273 (1100 cycles, `rc_tlast=8`). Both sweeps printed `UVM_ERROR : 0` and `UVM_FATAL : 0`.

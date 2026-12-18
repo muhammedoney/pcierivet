@@ -39,12 +39,9 @@ User application interface on the controller uses **AXI-ST CQ/CC/RQ/RC** and **`
 
 Generation roadmap: **Gen2 (default elaboration)** → Gen3 x4 in simulation → **Gen4 x4 in simulation** → Gen5 not started.
 
-## Primary FPGA / board (locked)
+## Target boards
 
-| Item | Choice |
-|------|--------|
-| Board | **VCU118** (US+ primary), **VMK180** (Versal primary) |
-| FPGA | **XCVU9P** (PG239 GTY), **XCVM1802** (PG345 GTY) |
+VMK180 (XCVM1802, PG345) is the first bring-up board and VCU118 (XCVU9P, PG239) the second. See [boards.md](boards.md).
 
 Default elaboration stays **Gen2**. Gen3 and Gen4 x4 (EP, RC, USP, DSP) are in simulation; Gen5 is not started. Deltas: [gen-evolution.md](gen-evolution.md).
 
@@ -55,7 +52,7 @@ Default elaboration stays **Gen2**. Gen3 and Gen4 x4 (EP, RC, USP, DSP) are in s
 | `MODE` | EP / RC / USP / DSP | EP+USP Upstream Type 0; RC+DSP Downstream Type 1; RC is the config requester |
 | `GEN` | **`2` default** | `3` and `4` elaborate in simulation. Gen5 is not started. |
 | `LANES` | `1`, `2`, `4` | All first-class; smoke starts at 1 |
-| `FPGA_FAMILY` | 0=US+, 1=US, 2=Versal | On `rivet_pcie` / PHY only. US+ bring-up **VCU118 / XCVU9P**. Versal bring-up **VMK180 / XCVM1802**. |
+| `FPGA_FAMILY` | 0=US+, 1=US, 2=Versal | On `rivet_pcie` / PHY only. Versal is VMK180, UltraScale+ is VCU118 |
 | `PIPE_DATA_WIDTH` | `16` at Gen2 | `32` at Gen3, `64` at Gen4 US+. User AXI-ST is 64 / 128 / 256 bits on that same step |
 
 ## MAC and PIPE
