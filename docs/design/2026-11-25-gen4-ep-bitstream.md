@@ -1,12 +1,8 @@
-# Gen4 EP Bitstream Implementation Plan
-
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+# Gen4 EP Bitstream
 
 **Goal:** Build two Gen4 x4 Endpoint bitstreams, VCU118 then VMK180, from parameterized board projects.
 
 **Architecture:** `rivet_tl_cq256` and `rivet_tl_cc256` pack the existing 64-bit CQ/CC fields into one 256-bit beat. The Gen4 shell uses `rivet_fpga_pio256` for one-DW BAR0 Mem32. Gen2 elaboration, the 64-bit PIO, and the no-argument Vivado project stay as they are. PG239 asks for 16.0 GT/s and PG345 asks for `link_speed 4`. A rejected setting stops the run.
-
-**Tech Stack:** SystemVerilog, Verilator, Vivado Tcl, Windows `cmd` / PowerShell, and a bash queue for a Linux Vivado host.
 
 ## Global Constraints
 
@@ -59,7 +55,7 @@
 - Consumes: `rivet_pkg` (`RIVET_TLP_B0_MEMWR32`, `RIVET_TLP_B0_MEMRD32`, `rivet_tlp_len_dw`, `rivet_cq_tuser_pack`, `RIVET_CQ_REQ_MEMWR`, `RIVET_CQ_REQ_MEMRD`)
 - Produces: `rivet_tl_cq256` with the same RX and sideband ports as `rivet_tl_cq`, and `m_axis_cq_tdata[255:0]`, `m_axis_cq_tkeep[7:0]`
 
-- [ ] **Step 1: Write the failing test**
+- **Step 1: Write the failing test**
 
 ```systemverilog
 // Copyright 2026 Rivet contributors
@@ -123,7 +119,7 @@ endmodule
 
 DESC0 in `rivet_tl_cq` is `{addr_hi, addr_lo[31:2], 2'b00}`. For address `32'h10` and `addr_hi=0` that is `64'h0000_0010`. The test compares that value.
 
-- [ ] **Step 2: Run the test and confirm it fails**
+- **Step 2: Run the test and confirm it fails**
 
 From the repo root, when `verilator` is on `PATH`:
 
@@ -135,7 +131,7 @@ When Verilator is only in WSL, map the drive the way `scripts/lint.ps1` does and
 
 Expected: FAIL because `rivet_tl_cq256` is not defined.
 
-- [ ] **Step 3: Write the packer**
+- **Step 3: Write the packer**
 
 Create `rtl/pcie_ctrl/tl/rivet_tl_cq256.sv`. Copy the header parse from `rivet_tl_cq.sv` (`ST_IDLE`, `ST_HDR1`, `ST_HDR2`, `ST_DROP`, `le32`, `bar0_hit32`, the NP counter). Replace `ST_DESC0`, `ST_DESC1`, and `ST_DATA` with one state `ST_BEAT`. Every transition that used to enter `ST_DESC0` enters `ST_BEAT`.
 
@@ -158,18 +154,11 @@ assign rx_accept_o = (st_q == ST_BEAT) && m_axis_cq_tvalid && m_axis_cq_tready;
 
 On a `ST_BEAT` handshake, set `have_data_q<=0` and `st_q<=ST_IDLE`. Decrement `np_cnt_q` on a read handshake the same way `rivet_tl_cq` decrements it on `ST_DESC0`. Ports other than the AXI data and keep buses match `rivet_tl_cq`. `m_axis_cq_tdata` is `[255:0]`. `m_axis_cq_tkeep` is `[7:0]`.
 
-- [ ] **Step 4: Run the test and confirm it passes**
+- **Step 4: Run the test and confirm it passes**
 
 Same command as Step 2.
 
 Expected: `PASS: cq256 memwr` and exit code 0.
-
-- [ ] **Step 5: Commit**
-
-```text
-git add rtl/pcie_ctrl/tl/rivet_tl_cq256.sv tb/fpga/rivet_tl_cq256_tb.sv
-git commit -m "feat(tl): pack Gen4 CQ into one 256-bit beat"
-```
 
 ### Task 2: 256-bit CC unpacker
 
@@ -181,7 +170,7 @@ git commit -m "feat(tl): pack Gen4 CQ into one 256-bit beat"
 - Consumes: the D0/D1 field offsets in `rivet_tl_cc` (`[6:0]`, `[27:16]`, `[41:32]`, `[45:43]`, D1 `[7:0]` tag, D1 `[31:16]` requester id)
 - Produces: `rivet_tl_cc256`. User side is 256-bit data and 8-bit keep. DLL side stays 64-bit `tx_*`, two beats, matching the `tx_q` bytes built in `rivet_tl_cc` `ST_DAT`
 
-- [ ] **Step 1: Write the failing test**
+- **Step 1: Write the failing test**
 
 ```systemverilog
 // Copyright 2026 Rivet contributors
@@ -244,7 +233,7 @@ endmodule
 
 The expected second beat is the high half of `tx_q` in `rivet_tl_cc` `ST_DAT`: requester id little-endian, tag, `{1'b0, lower_addr}`, then the data dword little-endian. Requester id `16'h0100` is bytes `8'h00`, `8'h01`. Data `32'hA1B2C3D4` is bytes `D4 C3 B2 A1`.
 
-- [ ] **Step 2: Run the test and confirm it fails**
+- **Step 2: Run the test and confirm it fails**
 
 ```text
 verilator --binary --timing +incdir+rtl/pcie_ctrl rtl/pcie_ctrl/rivet_pkg.sv rtl/pcie_ctrl/tl/rivet_tl_cc256.sv tb/fpga/rivet_tl_cc256_tb.sv --top-module rivet_tl_cc256_tb
@@ -252,20 +241,13 @@ verilator --binary --timing +incdir+rtl/pcie_ctrl rtl/pcie_ctrl/rivet_pkg.sv rtl
 
 Expected: FAIL because the module is missing.
 
-- [ ] **Step 3: Write the unpacker**
+- **Step 3: Write the unpacker**
 
 `rivet_tl_cc256` accepts one user beat (`tready` high only in the idle state). It reads D0 from `[63:0]` and D1 from `[127:64]` with the offsets above. `has_data` is `s_axis_cc_tkeep[4]`. The data dword is `s_axis_cc_tdata[159:128]`. It then builds the same `tx_q[127:0]` assignment as `ST_DAT` in `rivet_tl_cc` when `has_data` is set, and the no-data `tx_q` assignment from `ST_D1` when `has_data` is clear. It shifts that 128-bit word out as two 64-bit beats: low half first with `tlast=0`, high half with `tlast=1`. `tx_tkeep` on the second beat is `8'hFF` when `has_data` and `8'h0F` otherwise, matching `rivet_tl_cc`.
 
-- [ ] **Step 4: Run the test and confirm it passes**
+- **Step 4: Run the test and confirm it passes**
 
 Same command as Step 2. Expected: `PASS: cc256 cpld` and exit code 0.
-
-- [ ] **Step 5: Commit**
-
-```text
-git add rtl/pcie_ctrl/tl/rivet_tl_cc256.sv tb/fpga/rivet_tl_cc256_tb.sv
-git commit -m "feat(tl): unpack one 256-bit CC beat onto the DLL"
-```
 
 ### Task 3: Select the wide packers in the controller
 
@@ -277,7 +259,7 @@ git commit -m "feat(tl): unpack one 256-bit CC beat onto the DLL"
 - Consumes: `rivet_tl_cq256`, `rivet_tl_cc256`
 - Produces: `AXI_DATA_WIDTH>=256` elaborates those modules. `AXI_DATA_WIDTH==64` still elaborates `rivet_tl_cq` and `rivet_tl_cc`
 
-- [ ] **Step 1: Add the files to the filelist**
+- **Step 1: Add the files to the filelist**
 
 After `rtl/pcie_ctrl/tl/rivet_tl_cq.sv`:
 
@@ -291,7 +273,7 @@ After `rtl/pcie_ctrl/tl/rivet_tl_cc.sv`:
 rtl/pcie_ctrl/tl/rivet_tl_cc256.sv
 ```
 
-- [ ] **Step 2: Generate the instances**
+- **Step 2: Generate the instances**
 
 Wrap the existing `rivet_tl_cq u_tl_cq` instance:
 
@@ -311,7 +293,7 @@ endgenerate
 
 Do the same for `rivet_tl_cc`. In `g_cc256`, connect `s_axis_cc_tkeep` to `cc_p_tkeep` (8 bits). In `g_cc64`, keep today's `cc_p_tkeep[1:0]`.
 
-- [ ] **Step 3: Lint Gen2 and Gen4**
+- **Step 3: Lint Gen2 and Gen4**
 
 ```text
 powershell -File scripts/lint.ps1
@@ -319,13 +301,6 @@ powershell -File scripts/lint.ps1 -Gen 4
 ```
 
 Expected: both exit 0. If Verilator is missing even under WSL, say so in the commit message and do not treat that as a pass.
-
-- [ ] **Step 4: Commit**
-
-```text
-git add rtl/pcie_ctrl/rivet_pcie_ctrl.sv rtl/filelist_core.f
-git commit -m "feat(pcie): elaborate 256-bit CQ and CC at Gen4"
-```
 
 ### Task 4: Gen4 lab PIO
 
@@ -337,7 +312,7 @@ git commit -m "feat(pcie): elaborate 256-bit CQ and CC at Gen4"
 - Consumes: the CQ/CC beat layout from Tasks 1 and 2, `rivet_cc_tuser_pack`
 - Produces: `rivet_fpga_pio256` with `PIO_N=256`, 256-bit CQ in, 256-bit CC out, `s_axis_cc_tready[3:0]`
 
-- [ ] **Step 1: Write the failing test**
+- **Step 1: Write the failing test**
 
 ```systemverilog
 // Copyright 2026 Rivet contributors
@@ -401,7 +376,7 @@ module rivet_fpga_pio256_tb;
 endmodule
 ```
 
-- [ ] **Step 2: Run the test and confirm it fails**
+- **Step 2: Run the test and confirm it fails**
 
 ```text
 verilator --binary --timing +incdir+rtl/pcie_ctrl rtl/pcie_ctrl/rivet_pkg.sv fpga/common/rivet_fpga_pio256.sv tb/fpga/rivet_fpga_pio256_tb.sv --top-module rivet_fpga_pio256_tb
@@ -409,7 +384,7 @@ verilator --binary --timing +incdir+rtl/pcie_ctrl rtl/pcie_ctrl/rivet_pkg.sv fpg
 
 Expected: FAIL because the module is missing.
 
-- [ ] **Step 3: Write the PIO**
+- **Step 3: Write the PIO**
 
 `rivet_fpga_pio256` uses the same block-RAM init as `rivet_tl_pio_app`: `PIO_N=256`, `ram_style="block"`, no reset on the RAM write, `pio_ready` rises after `PIO_N` writes of zero. Until `pio_ready`, `m_axis_cq_tready` is 0.
 
@@ -434,16 +409,9 @@ s_axis_cc_tuser = rivet_cc_tuser_pack(1'b0);
 
 Any other beat is accepted and produces no CC beat. `s_axis_cc_tready[0]` is the handshake bit, matching `rivet_tl_pio_app`.
 
-- [ ] **Step 4: Run the test and confirm it passes**
+- **Step 4: Run the test and confirm it passes**
 
 Same command as Step 2. Expected: `PASS: pio256` and exit code 0.
-
-- [ ] **Step 5: Commit**
-
-```text
-git add fpga/common/rivet_fpga_pio256.sv tb/fpga/rivet_fpga_pio256_tb.sv
-git commit -m "feat(fpga): add the Gen4 one-DW BAR0 PIO"
-```
 
 ### Task 5: Parameterize both board shells
 
@@ -455,7 +423,7 @@ git commit -m "feat(fpga): add the Gen4 one-DW BAR0 PIO"
 - Consumes: `rivet_fpga_pio256`, `rivet_tl_pio_app`, `rivet_pcie_phy_wrap`
 - Produces: module parameters `GEN` (default 2) and `PHY_RATE_W` (default 2). `GEN==4` sets PIPE width 64 and AXI width 256
 
-- [ ] **Step 1: Change the VCU118 header**
+- **Step 1: Change the VCU118 header**
 
 Replace `module rivet_vcu118_ep (` with:
 
@@ -500,24 +468,17 @@ generate
 endgenerate
 ```
 
-- [ ] **Step 2: Apply the same parameters on VMK180**
+- **Step 2: Apply the same parameters on VMK180**
 
 In `rivet_vmk180_ep`, add the same two parameters and the same localparams, wire widths, controller parameters, wrap `PHY_RATE_W`, and PIO generate. The wrap `BOARD` stays `RIVET_BOARD_VMK180`.
 
-- [ ] **Step 3: Lint Gen2**
+- **Step 3: Lint Gen2**
 
 ```text
 powershell -File scripts/lint.ps1
 ```
 
 Expected: exit 0. The board tops are not in that filelist. This step checks the controller default did not move.
-
-- [ ] **Step 4: Commit**
-
-```text
-git add fpga/vcu118/rtl/rivet_vcu118_ep.sv fpga/vmk180/rtl/rivet_vmk180_ep.sv
-git commit -m "feat(fpga): parameterize the EP shells for Gen4"
-```
 
 ### Task 6: Three-bit PIPE rate on the VCU118 PHY port
 
@@ -528,7 +489,7 @@ git commit -m "feat(fpga): parameterize the EP shells for Gen4"
 - Consumes: `pipe_rate[2:0]`
 - Produces: parameter `PHY_RATE_W` default 2. The PG239 instance connects `.phy_rate(pipe_rate[PHY_RATE_W-1:0])`
 
-- [ ] **Step 1: Add the parameter**
+- **Step 1: Add the parameter**
 
 Next to `PIPE_DATA_WIDTH`:
 
@@ -544,13 +505,6 @@ Replace the VCU118 `.phy_rate (pipe_rate[1:0])` with:
 
 Leave the VMK180 `.phy_rate (pipe_rate)` connection as it is. Default `PHY_RATE_W=2` keeps the Gen2 PG239 port two bits wide.
 
-- [ ] **Step 2: Commit**
-
-```text
-git add rtl/phy/rivet_pcie_phy_wrap.sv
-git commit -m "feat(phy): drive a selectable PG239 rate width"
-```
-
 ### Task 7: VCU118 project arguments
 
 **Files:**
@@ -565,7 +519,7 @@ git commit -m "feat(phy): drive a selectable PG239 rate width"
 - Consumes: the shell parameters from Task 5
 - Produces: `4 ep` builds `fpga/vcu118/build/gen4_ep/rivet_vcu118.xpr` and `rivet_vcu118_gen4_ep.bit`. No arguments keep `fpga/vcu118/build/rivet_vcu118.xpr`
 
-- [ ] **Step 1: Reject bad arguments before Vivado**
+- **Step 1: Reject bad arguments before Vivado**
 
 In `create_project.cmd`, `synth.cmd`, and `impl.cmd`, replace the usage check so it runs before the Vivado search:
 
@@ -582,7 +536,7 @@ if "%~1"=="" (
 
 Pass `-tclargs %RIVET_TCLARGS%` only when `RIVET_TCLARGS` is set. `create_project.cmd synth` is no longer accepted; `synth.cmd` is the synth entry.
 
-- [ ] **Step 2: Point Tcl at the Gen4 directory**
+- **Step 2: Point Tcl at the Gen4 directory**
 
 At the top of each Tcl file, after `script_dir`:
 
@@ -599,7 +553,7 @@ set build_dir [file join $script_dir build [expr {$gen4 ? "gen4_ep" : ""}]]
 
 `create_project.tcl` already has `build_dir`. Replace that assignment with this block. Keep the direct `vivado -tclargs synth` path only when `gen4` is 0, so the old one-shot Gen2 synth still works for a raw Vivado call. `synth.tcl` and `impl.tcl` open `[file join $build_dir rivet_vcu118.xpr]`.
 
-- [ ] **Step 3: Ask PG239 for 16.0 GT/s and check the ports**
+- **Step 3: Ask PG239 for 16.0 GT/s and check the ports**
 
 When `gen4` is 1, `rivet_try_ip_config` of `phy_max_speed` uses `16.0_GT/s`. When it returns 0, `error` after the helper has printed the legal values. When `gen4` is 0, keep `5.0_GT/s`. Keep `phy_userclk_freq` at `250_MHz`.
 
@@ -613,7 +567,7 @@ set_property generic {GEN=4 PHY_RATE_W=3} [current_fileset]
 
 `impl.tcl`, when `gen4` is 1, after progress is `100%`, copies the `impl_1` `.bit` to `fpga/vcu118/build/gen4_ep/rivet_vcu118_gen4_ep.bit`. A negative WNS still errors, as it does today.
 
-- [ ] **Step 4: Check the argument gate without Vivado**
+- **Step 4: Check the argument gate without Vivado**
 
 ```text
 fpga\vcu118\create_project.cmd 3 ep
@@ -625,13 +579,6 @@ echo %ERRORLEVEL%
 ```
 
 Expected: each command prints `Usage` and `ERRORLEVEL` is 1. Vivado is not started.
-
-- [ ] **Step 5: Commit**
-
-```text
-git add fpga/vcu118/create_project.tcl fpga/vcu118/create_project.cmd fpga/vcu118/synth.tcl fpga/vcu118/synth.cmd fpga/vcu118/impl.tcl fpga/vcu118/impl.cmd
-git commit -m "build(vcu118): add a Gen4 EP project argument"
-```
 
 ### Task 8: VMK180 project arguments
 
@@ -647,11 +594,11 @@ git commit -m "build(vcu118): add a Gen4 EP project argument"
 - Consumes: `rivet_automate` in `fpga/vmk180/create_project.tcl`
 - Produces: `fpga/vmk180/build/gen4_ep/rivet_vmk180_gen4_ep.bit`
 
-- [ ] **Step 1: Use the same argument gate as Task 7**
+- **Step 1: Use the same argument gate as Task 7**
 
 The three `.cmd` files accept only no arguments or `4 ep`, and they check that before searching for Vivado. Tcl `build_dir` gains `gen4_ep` the same way. The project file is `rivet_vmk180.xpr`. The bitstream copy target is `rivet_vmk180_gen4_ep.bit`.
 
-- [ ] **Step 2: Pass link_speed 4**
+- **Step 2: Pass link_speed 4**
 
 Change `rivet_automate` so the config string uses a `link_speed` variable. Gen2 sets that variable to 2 and keeps today's fallback when the explicit config is rejected. Gen4 sets it to 4. If that call fails, `error` and do not call `apply_bd_automation` without a config.
 
@@ -663,7 +610,7 @@ set_property generic {GEN=4 PHY_RATE_W=3} [current_fileset]
 
 Add `fpga/common/rivet_fpga_pio256.sv` to the project.
 
-- [ ] **Step 3: Check the argument gate**
+- **Step 3: Check the argument gate**
 
 ```text
 fpga\vmk180\create_project.cmd 3 ep
@@ -671,13 +618,6 @@ echo %ERRORLEVEL%
 ```
 
 Expected: `Usage` and `ERRORLEVEL` 1.
-
-- [ ] **Step 4: Commit**
-
-```text
-git add fpga/vmk180/create_project.tcl fpga/vmk180/create_project.cmd fpga/vmk180/synth.tcl fpga/vmk180/synth.cmd fpga/vmk180/impl.tcl fpga/vmk180/impl.cmd
-git commit -m "build(vmk180): add a Gen4 EP project argument"
-```
 
 ### Task 9: Build queue
 
@@ -689,7 +629,7 @@ git commit -m "build(vmk180): add a Gen4 EP project argument"
 - Consumes: the `4 ep` commands from Tasks 7 and 8
 - Produces: a dry run that prints four lines, VCU118 before VMK180, and a real run that stops on the first non-zero exit
 
-- [ ] **Step 1: Write the PowerShell queue**
+- **Step 1: Write the PowerShell queue**
 
 ```powershell
 # Copyright 2026 Rivet contributors
@@ -712,7 +652,7 @@ foreach ($step in $steps) {
 }
 ```
 
-- [ ] **Step 2: Write the shell queue**
+- **Step 2: Write the shell queue**
 
 ```bash
 #!/usr/bin/env bash
@@ -743,7 +683,7 @@ done
 
 On a Linux host, `cmd.exe` is absent. If `command -v cmd.exe` fails and this is not a dry run, print `vivado.bat not found` plus the search hint from `create_project.cmd` (`VIVADO_PATH`, `XILINX_VIVADO`, `PATH`, `C:\Xilinx\Vivado`, `Program Files\Xilinx\Vivado`) and exit 1. Then, still in that branch, call `vivado -mode batch -source` on `fpga/vcu118/create_project.tcl -tclargs 4 ep`, `fpga/vcu118/impl.tcl -tclargs 4 ep`, and the two VMK180 twins, in that order, when `vivado` is on `PATH`. A missing `vivado` uses the same error text and exits 1.
 
-- [ ] **Step 3: Run the dry checks**
+- **Step 3: Run the dry checks**
 
 ```text
 powershell -File fpga/build_gen4_ep.ps1 -DryRun
@@ -751,13 +691,6 @@ bash fpga/build_gen4_ep.sh --dry-run
 ```
 
 Expected: both print the four `4 ep` lines with both VCU118 lines before either VMK180 line, and both exit 0.
-
-- [ ] **Step 4: Commit**
-
-```text
-git add fpga/build_gen4_ep.ps1 fpga/build_gen4_ep.sh
-git commit -m "build(fpga): queue the two Gen4 EP bitstreams"
-```
 
 ### Task 10: Docs
 
@@ -767,7 +700,7 @@ git commit -m "build(fpga): queue the two Gen4 EP bitstreams"
 - Modify: `docs/hardware.md` (the sentence that Gen3/Gen4 stay simulation-only)
 - Modify: `docs/roadmap.md` (the FPGA-lab backlog bullet)
 
-- [ ] **Step 1: Replace the bitstream sentences**
+- **Step 1: Replace the bitstream sentences**
 
 In `fpga/vcu118/README.md`, replace the sentence that says the bitstream stays Gen2 with:
 
@@ -781,19 +714,12 @@ In `docs/hardware.md`, state that the no-argument project is still Gen2 x4 and t
 
 In `docs/roadmap.md`, under the FPGA-lab backlog, add that the Gen4 EP x4 project scripts exist for VCU118 and VMK180, and that Gen3 and the other port roles remain later work. Do not mark the lab phase closed.
 
-- [ ] **Step 2: Commit**
-
-```text
-git add fpga/vcu118/README.md fpga/vmk180/README.md docs/hardware.md docs/roadmap.md
-git commit -m "docs(fpga): describe the Gen4 EP bitstream command"
-```
-
 ### Task 11: Produce the bitstreams when Vivado is present
 
 **Files:**
 - The scripts from Tasks 7 through 9. This task does not add a source file.
 
-- [ ] **Step 1: Run the queue**
+- **Step 1: Run the queue**
 
 ```text
 powershell -File fpga/build_gen4_ep.ps1

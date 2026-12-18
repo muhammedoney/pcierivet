@@ -5,7 +5,7 @@
 
 ## Phase 0 — Bootstrap (done)
 
-- Repo, Apache-2.0, docs, Cursor rules/skills
+- Repo, Apache-2.0, docs, coding rules
 - Terminology: **`rivet_pcie_ctrl`** + **`rivet_pcie_phy_*`** + **`rivet_pcie`**
 - PIPE + AXI-ST + `cfg_mgmt`; UVM skeleton; Verilator / Questa / Yosys hooks
 - Vivado BFM side-path; target hardware **VCU118 (XCVU9P)** (lab **backlogged**)
@@ -41,7 +41,7 @@ Phase 3 closed on 2026-11-23. Phase 4 closed on 2026-11-24. Phase 5 closed on 20
 ## Phase 3 — Gen2 port roles (closed 2026-11-23)
 
 Design: [gen2-port-roles](gen2-port-roles.md).
-Plan: [2026-11-23-gen2-up-dp-rc](superpowers/plans/2026-11-23-gen2-up-dp-rc.md).
+Plan: [2026-11-23-gen2-up-dp-rc](design/2026-11-23-gen2-up-dp-rc.md).
 
 EP and USP share the Upstream port (Type 0, adopt Link# / Lane#). RC and DSP share the Downstream port (Type 1, offer Link#). RC alone sends config TLPs. Switch forwarding is out of this phase.
 
@@ -58,20 +58,20 @@ Every current Gen2 EP smoke stays green after each slice.
 
 - Endpoint x4 reaches L0 at 8 GT/s through Recovery.Speed and four equalization phases, then one MemWr32 and one CplD.
 - Gates: `smoke_gen3_l0_x4`, `smoke_gen3_memwr_x4`, `smoke_gen3_cpld_x4` (see [verification.md](verification.md)).
-- Procedure: [2026-11-23-gen3-gen4-ep](superpowers/plans/2026-11-23-gen3-gen4-ep.md) Tasks 1–6. The older Gen3-only file is superseded.
+- Procedure: [2026-11-23-gen3-gen4-ep](design/2026-11-23-gen3-gen4-ep.md) Tasks 1–6. The older Gen3-only file is superseded.
 - Details: [gen-evolution.md](gen-evolution.md)
 
 ## Phase 5 — EP Gen4 (closed 2026-11-25)
 
 - Endpoint x4 reaches L0 at 16 GT/s through a second equalization, then one MemWr32 and one CplD.
 - Gates: `smoke_gen4_l0_x4`, `smoke_gen4_memwr_x4`, `smoke_gen4_cpld_x4` (see [verification.md](verification.md)).
-- Procedure: [2026-11-23-gen3-gen4-ep](superpowers/plans/2026-11-23-gen3-gen4-ep.md) Tasks 7–11.
+- Procedure: [2026-11-23-gen3-gen4-ep](design/2026-11-23-gen3-gen4-ep.md) Tasks 7–11.
 - 64-bit US+ datapath. Opt-in preset search, one coefficient, and a margin nibble landed in Phase 8. Gen5 is not started.
 - Details: [gen-evolution.md](gen-evolution.md)
 
 ## Phase 6 — Gen3 port roles (closed 2026-11-25)
 
-Design: [2026-11-25-gen3-usp-dsp-rc](superpowers/plans/2026-11-25-gen3-usp-dsp-rc.md).
+Design: [2026-11-25-gen3-usp-dsp-rc](design/2026-11-25-gen3-usp-dsp-rc.md).
 
 USP is the same upstream equalization slave as EP. RC and DSP are the downstream master: EQ byte `8'h0A` and preset `8'h01`. The UVM peer's `peer_upstream` mode is the slave for RC and DSP. Each mode reaches L0 at 8 GT/s and posts one RQ MemWr32. Config TLPs at 8 GT/s and switch forwarding are not in this phase. Gen4 port roles are Phase 7.
 
@@ -83,7 +83,7 @@ USP is the same upstream equalization slave as EP. RC and DSP are the downstream
 
 ## Phase 7 — Gen4 port roles (closed 2026-11-25)
 
-Design: [2026-11-25-gen4-usp-dsp-rc](superpowers/plans/2026-11-25-gen4-usp-dsp-rc.md).
+Design: [2026-11-25-gen4-usp-dsp-rc](design/2026-11-25-gen4-usp-dsp-rc.md).
 
 The Gen3 downstream master already transmits EQ byte `8'h0A` and preset `8'h01` at any PIPE rate, so this phase changes no LTSSM RTL. USP uses the existing Gen4 downstream peer. RC and DSP set `peer_upstream`. After Gen3 L0 that slave holds speed-change TS2 (rate byte `8'h9E`) until TxElecIdle, then repeats the equalization walk at 16 GT/s. Each mode reaches L0 at 16 GT/s and posts one RQ MemWr32.
 

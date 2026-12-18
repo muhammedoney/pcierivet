@@ -1,14 +1,10 @@
-# Gen3 posted-write cut-through Implementation Plan
+# Gen3 posted-write cut-through
 
-**Closed.** The Gen3 sweep after this plan is in [perf-poster.md](../../perf-poster.md).
-
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+**Closed.** The Gen3 sweep after this plan is in [perf-poster.md](../perf-poster.md).
 
 **Goal:** Make the Gen3 x4 MemWr64 sweep follow the protocol curve `payload / (payload + overhead)` instead of flattening at 64 bytes.
 
 **Architecture:** The user port already offers 16 bytes per clock. The DLL parks each TLP in a 2-bank RAM and only starts framing after `tlast`, so the link work happens after the packet has arrived. A third packet then waits. Cut through: frame the header while later payload beats are still arriving, and do not hold the next packet for replay capture.
-
-**Tech Stack:** SystemVerilog, Verilator lint, Questa UVM (`scripts/sim_questa.ps1 perf_rq_memwr64_gen3_x4 4 0`).
 
 ## Global Constraints
 
@@ -65,23 +61,21 @@ Protocol ceiling for MemWr64, overhead = 16 header + 2 sequence + 4 LCRC + 3 (ST
 - Consumes: TL beats already produced by `rivet_tl_rq_wide` (`tx_tdata_o[127:0]`, `tx_tkeep_o[15:0]`, `tx_tlast_o`).
 - Produces: `tl_ready_o` high on every beat the framer can take, including beats before `tlast`. `m_valid_o` must not mean "whole TLP parked".
 
-- [x] **Step 1: Accept a beat before the TLP is complete**
+- **Step 1: Accept a beat before the TLP is complete**
 
 In `rivet_dll_tl_pack.sv`, stop gating the producer on a bank that becomes full only at `tlast`. A 16-byte beat may enter the framer on the cycle it is accepted. Keep the two word banks only as the replay image, written beside the live beat. `s_tready_o` goes low only when the framer's 16-byte hold is full, not when a second whole TLP is parked.
 
-- [x] **Step 2: Start framing on the header beat**
+- **Step 2: Start framing on the header beat**
 
 In `rivet_dll_tlp_tx16.sv`, replace the `tl_seen_q` plus `ST_PREP` startup. On the first valid beat, merge the 2 sequence bytes with that beat and present a MAC beat on the next cycle. Later payload beats refill the accumulator while a MAC beat leaves. The existing `crc_merge` path still appends LCRC onto a tail of 1..12 bytes so the last beat is not a 4-byte fragment.
 
 `tl_ready_o` must not include `cap_last_q`. Replay capture may copy the emitted bytes, and a full capture slot may pause the pipe, but capture of an earlier beat must not pause the current one.
 
-- [x] **Step 3: Lint**
+- **Step 3: Lint**
 
 Run: `powershell -NoProfile -File scripts/lint.ps1 -Gen 3`
 
 Expected: `PASS: Verilator lint (controller)` and `PASS: Verilator lint (Gen3 x4 width 32)`.
-
-- [x] **Step 4: Commit**
 
 ```text
 feat(dll): cut through Gen3 posted writes
@@ -97,13 +91,13 @@ feat(dll): cut through Gen3 posted writes
 - Consumes: the cut-through TX from Task 1.
 - Produces: printed `PERF tag=rq64_dw*` lines. Chart Y stays `672 - mb_s * 0.15`.
 
-- [x] **Step 1: Run the sweep**
+- **Step 1: Run the sweep**
 
 The Questa library is Gen3 today (`build/questa_regr/work_recheck`). Do not delete it before this run. Do not run a second `vsim` or `wsl.exe` beside it.
 
 Run: `powershell -NoProfile -File scripts/sim_questa.ps1 perf_rq_memwr64_gen3_x4 4 0`
 
-- [x] **Step 2: Check the gates**
+- **Step 2: Check the gates**
 
 Expected in the log:
 
@@ -116,11 +110,9 @@ Expected in the log:
 
 A 64-byte point still under 2600 means the framer is still waiting for `tlast`. Do not add packer banks to hide it.
 
-- [x] **Step 3: Update the chart from the printed lines**
+- **Step 3: Update the chart from the printed lines**
 
 Replace only the Gen3 x4 MemWr64 series in `docs/perf-rq-sweep.svg` and the same sentence in `README.md`. Leave Gen2 and the Gen3 read series alone.
-
-- [x] **Step 4: Commit**
 
 ```text
 test(perf): plot the cut-through Gen3 MemWr64 sweep

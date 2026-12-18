@@ -91,6 +91,5 @@ end
 
 ## Related
 
-- Cursor rule: `.cursor/rules/sv-rtl-style.mdc`  
-- UVM: `.cursor/rules/uvm-style.mdc` + lowRISC `DVCodingStyle.md` locally  
+- UVM: lowRISC `DVCodingStyle.md` locally  
 - MAC plan: [mac.md](mac.md)

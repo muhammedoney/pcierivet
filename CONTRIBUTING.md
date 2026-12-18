@@ -33,7 +33,7 @@ docs(readme): clarify dual delivery forms
 
 ## Coding standards
 
-See `.cursor/rules/` and:
+See:
 
 - [docs/rtl-style.md](docs/rtl-style.md) — Rivet RTL style (lowRISC-inspired, CC-BY attribution)
 - [docs/do254-practices.md](docs/do254-practices.md) — lightweight assurance practices (no cert claim)

@@ -1,14 +1,10 @@
-# Posted-write cut-through implementation plan
+# Posted-write cut-through
 
 **Closed.** This is the Gen2 cut-through. Gen3 and Gen4 have their own datapaths.
-
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Raise Gen2 x4 posted-write throughput from the 1000 MB/s user-port ceiling toward the 2000 MB/s symbol rate.
 
 **Architecture:** Fold the LCRC while the payload beats leave `rivet_dll_tlp_tx`, and start STP in `rivet_mac_os_tx` once 16 bytes are buffered so the wire runs during that same beat stream. The user port in simulation runs at 4 ns (250 MHz), matching the FPGA PHY user clock, so 64 bits is 4 Gbit/s per lane on x4.
-
-**Tech Stack:** SystemVerilog, Questa UVM, Verilator lint.
 
 ## Global Constraints
 

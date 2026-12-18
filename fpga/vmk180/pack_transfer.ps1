@@ -58,7 +58,6 @@ $excludeDirs = @(
   "xsim.dir",
   "__pycache__",
   ".vscode",
-  ".cursor",
   "node_modules",
   "specs",
   (Join-Path $RepoRoot "third_party\bfm"),
