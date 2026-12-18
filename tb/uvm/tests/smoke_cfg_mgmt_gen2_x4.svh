@@ -19,6 +19,7 @@ class smoke_cfg_mgmt_gen2_x4 extends rivet_base_test;
     uvm_config_db#(bit)::set(this, "env.ltssm_peer", "dllp_fc_enable", 1'b1);
     uvm_config_db#(bit)::set(this, "env.scoreboard", "cfg_mgmt_mode", 1'b1);
     uvm_config_db#(bit)::set(this, "env.scoreboard", "ltssm_l0_mode", 1'b1);
+    uvm_config_db#(bit)::set(null, "*", "cfg_check_ids", 1'b1);
     super.build_phase(phase);
   endfunction
 

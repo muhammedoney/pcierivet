@@ -400,13 +400,13 @@ package rivet_pkg;
 
   // Type 0 config space (PF0 Gen2 EP)
   localparam int unsigned RIVET_CFG_DW_N = 1024; // 4 KiB
-  localparam logic [15:0] RIVET_CFG_VENDOR_ID = 16'h1EE0;
-  localparam logic [15:0] RIVET_CFG_DEVICE_ID = 16'h0001;
+  localparam logic [15:0] RIVET_CFG_VENDOR_ID = 16'h10EE;
+  localparam logic [15:0] RIVET_CFG_DEVICE_ID = 16'hA5E0;
   localparam logic [15:0] RIVET_CFG_CLASS_REV = 16'h0000;
   localparam logic [7:0]  RIVET_CFG_REV_ID    = 8'h01;
   localparam logic [23:0] RIVET_CFG_CLASS     = 24'h120000;
-  localparam logic [15:0] RIVET_CFG_SUBSYS_VEN = 16'h1EE0;
-  localparam logic [15:0] RIVET_CFG_SUBSYS_ID  = 16'h0001;
+  localparam logic [15:0] RIVET_CFG_SUBSYS_VEN = 16'h10EE;
+  localparam logic [15:0] RIVET_CFG_SUBSYS_ID  = 16'hA5E0;
   localparam logic [31:0] RIVET_CFG_BAR0_MASK = 32'hFFFF_0000; // 64 KiB MMIO
   localparam logic [31:0] RIVET_CFG_BAR1_MASK = 32'h0000_0000;
   localparam logic [31:0] RIVET_CFG_BAR2_MASK = 32'h0000_0000;

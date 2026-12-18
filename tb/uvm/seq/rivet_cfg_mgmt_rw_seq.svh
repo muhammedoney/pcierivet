@@ -8,6 +8,11 @@ class rivet_cfg_mgmt_rw_seq extends uvm_sequence #(rivet_cfg_mgmt_item);
   // Type0 DW addresses (PG213 dword addr).
   bit [9:0] addr_id      = 10'h000; // Vendor/Device ID
   bit [9:0] addr_cmd_sts = 10'h001; // Command / Status
+  bit [9:0] addr_subsys  = 10'h00B; // Subsystem Vendor / Subsystem ID (Type 0)
+
+  // Lab image IDs, checked when the cfg_check_ids knob is set (Type 0 only).
+  localparam bit [31:0] EXP_ID_DW0  = 32'hA5E0_10EE;
+  localparam bit [31:0] EXP_ID_DW11 = 32'hA5E0_10EE;
 
   bit [31:0] id_value;
   bit [31:0] cmd_before;
@@ -51,6 +56,23 @@ class rivet_cfg_mgmt_rw_seq extends uvm_sequence #(rivet_cfg_mgmt_item);
     else
       `uvm_info(get_type_name(),
         $sformatf("cfg_mgmt ID DW0 = 0x%08h (stable)", id_value), UVM_LOW)
+
+    // 1b) Optional: check the lab vendor, device, and subsystem IDs.
+    begin
+      bit check_ids;
+      bit [31:0] ss;
+      check_ids = 1'b0;
+      void'(uvm_config_db#(bit)::get(null, "*", "cfg_check_ids", check_ids));
+      if (check_ids) begin
+        do_read(addr_subsys, ss);
+        if (id_value !== EXP_ID_DW0)
+          `uvm_error(get_type_name(),
+            $sformatf("DW0 Device/Vendor = 0x%08h, expected 0x%08h", id_value, EXP_ID_DW0))
+        if (ss !== EXP_ID_DW11)
+          `uvm_error(get_type_name(),
+            $sformatf("DW11 Subsystem = 0x%08h, expected 0x%08h", ss, EXP_ID_DW11))
+      end
+    end
 
     // 2) Command RMW: write lower half only (Status is typically RO).
     do_read(addr_cmd_sts, cmd_before);
