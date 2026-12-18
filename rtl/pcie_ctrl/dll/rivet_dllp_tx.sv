@@ -41,9 +41,11 @@ module rivet_dllp_tx (
       end
       RIVET_DLLP_KIND_FC: begin
         body[7:0]   = rivet_dllp_fc_type_byte(req_i.fc_kind, req_i.vc);
-        body[15:8]  = req_i.hdr_fc;
-        body[23:16] = req_i.data_fc[7:0];
-        body[31:24] = {4'h0, req_i.data_fc[11:8]};
+        // Byte 1 [5:0] HdrFC[7:2], byte 2 [7:6] HdrFC[1:0] and [3:0]
+        // DataFC[11:8], byte 3 DataFC[7:0].
+        body[15:8]  = {2'b00, req_i.hdr_fc[7:2]};
+        body[23:16] = {req_i.hdr_fc[1:0], 2'b00, req_i.data_fc[11:8]};
+        body[31:24] = req_i.data_fc[7:0];
       end
       default: body = '0;
     endcase

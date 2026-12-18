@@ -62,8 +62,10 @@ module rivet_dllp_rx (
           RIVET_DLLP_FC_INIT2_CPL: begin
             dec_comb.kind    = RIVET_DLLP_KIND_FC;
             dec_comb.fc_kind = rivet_dllp_fc_kind_e'(type_b[7:4]);
-            dec_comb.hdr_fc  = beat_i.data[15:8];
-            dec_comb.data_fc = {beat_i.data[27:24], beat_i.data[23:16]};
+            // Byte 1 [5:0] HdrFC[7:2], byte 2 [7:6] HdrFC[1:0] and [3:0]
+            // DataFC[11:8], byte 3 DataFC[7:0].
+            dec_comb.hdr_fc  = {beat_i.data[13:8], beat_i.data[23:22]};
+            dec_comb.data_fc = {beat_i.data[19:16], beat_i.data[31:24]};
           end
           default: dec_comb.kind = RIVET_DLLP_KIND_NONE;
         endcase

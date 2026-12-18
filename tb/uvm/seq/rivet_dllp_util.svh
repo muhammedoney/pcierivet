@@ -29,7 +29,9 @@ class rivet_dllp_util;
       input logic [11:0] data_fc);
     logic [7:0] t;
     t = rivet_pkg::rivet_dllp_fc_type_byte(kind, vc);
-    return {4'h0, data_fc[11:8], data_fc[7:0], hdr_fc, t};
+    // Byte 1 [5:0] HdrFC[7:2], byte 2 [7:6] HdrFC[1:0] and [3:0]
+    // DataFC[11:8], byte 3 DataFC[7:0].
+    return {data_fc[7:0], hdr_fc[1:0], 2'b00, data_fc[11:8], 2'b00, hdr_fc[7:2], t};
   endfunction
 
   // Wire bytes [47:0] = {crc_hi, crc_lo, b3, b2, b1, b0}
@@ -70,8 +72,8 @@ class rivet_dllp_util;
     crc_ok = (c_rx === c_calc);
     t      = info[7:0];
     vc     = t[2:0];
-    hdr_fc = info[15:8];
-    data_fc = {info[27:24], info[23:16]};
+    hdr_fc  = {info[13:8], info[23:22]};
+    data_fc = {info[19:16], info[31:24]};
     kind = rivet_pkg::rivet_dllp_fc_kind_e'(t[7:4]);
     return crc_ok;
   endfunction
