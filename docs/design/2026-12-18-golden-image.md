@@ -1,6 +1,6 @@
 # Golden image: first hardware bring-up
 
-**Status:** proposed, 2026-12-18.
+**Status:** approved 2026-12-18. Implementation plan: [2026-12-18-golden-image-plan.md](2026-12-18-golden-image-plan.md).
 
 ## Intent
 
@@ -61,7 +61,7 @@ Directed UVM tests, on RTL and at gate level, for conditions a real link produce
 
 ### G5. A host will accept the card
 
-- Vendor ID, device ID, class code, and BAR size are chosen on purpose (see the open question below).
+- Vendor ID, device ID, class code, and BAR size are chosen on purpose (see Decisions below).
 - A UVM test walks the configuration space the way Linux does: capability list and extended capability list are well-formed and terminate, read-only fields do not change on write, BAR sizing returns the expected mask.
 - Loading procedure: the runbook's first method is JTAG programming after the host has booted, then a PCI rescan. Loading from on-board flash at power-up, which must finish before the host enumerates, is documented as the second method.
 
@@ -93,9 +93,9 @@ Directed UVM tests, on RTL and at gate level, for conditions a real link produce
 - VMK180: the Gen4 build script looks for a `.bit` file, but Versal produces a `.pdi`, so the Gen4 image is probably not copied to its documented location.
 - Gen4 VCU118 timing closed at +19 ps; the Gen2 image's margin has not been re-measured since the late-November pipeline changes.
 
-## Open question
+## Decisions
 
-**Vendor ID.** The configuration space reports vendor `0x1EE0`, device `0x0001`. The ID must not belong to another company. Options: a lab-only AMD/Xilinx vendor ID (`0x10EE`) with an unused device ID, as is common for FPGA development images; or an ID the project is entitled to use.
+**Vendor ID (2026-12-18).** The image reports the AMD/Xilinx vendor ID `0x10EE` with device ID `0xA5E0`, for lab use only. The PCI ID database lists no `0x10EE` device in `0xA000`–`0xAFFF`, so it does not collide with a listed product. Subsystem vendor and subsystem ID are the same pair. The previous `0x1EE0` does not appear in the PCI ID database as a vendor.
 
 ## Left to the implementer
 
