@@ -26,21 +26,9 @@ Rivet is pre-silicon: everything below is verified in simulation. It has not yet
 
 ## Architecture
 
-```text
-   user logic
-      |  AXI4-Stream CQ / CC / RQ / RC  +  cfg_mgmt
-      v
-+---------------------+
-|  rivet_pcie_ctrl    |  MODE = EP | RC | USP | DSP,  GEN = 2 | 3 | 4,  LANES = 1 | 2 | 4
-|  TL -> DLL -> MAC   |
-+----------+----------+
-           |  PIPE
-           v
-+---------------------+
-|  vendor PIPE PHY    |  AMD PG239 (UltraScale+), PG345 (Versal), Intel H-tile Native PHY
-+----------+----------+
-           |  serial lanes
-```
+<p align="center">
+  <img src="docs/rivet-architecture.svg" alt="Layered architecture of the Rivet PCIe controller: user logic, clock-domain crossing, transaction layer, data link layer, physical layer (MAC), PIPE, vendor PHY, and serial lanes" width="860">
+</p>
 
 More detail: [docs/architecture.md](docs/architecture.md).
 
