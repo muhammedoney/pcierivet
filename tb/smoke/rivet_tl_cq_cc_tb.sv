@@ -53,7 +53,7 @@ module rivet_tl_cq_cc_tb;
   );
 
   rivet_tl_cc u_cc (
-    .clk_i(clk), .rst_ni(rst_n),
+    .clk_i(clk), .rst_ni(rst_n), .own_id_i(16'h0000),
     .s_axis_cc_tdata(cc_tdata), .s_axis_cc_tkeep(cc_tkeep),
     .s_axis_cc_tlast(cc_tlast), .s_axis_cc_tvalid(cc_tvalid),
     .s_axis_cc_tready(cc_tready[0]), .s_axis_cc_tuser(cc_tuser),

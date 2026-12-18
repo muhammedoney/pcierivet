@@ -56,6 +56,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   //   peer_lcrc_bad_go  next small TLP carries an inverted LCRC; the good
   //                     copy is resent after the DUT NAKs it
   //   peer_seq_dup_go   resend the last small TLP unchanged (a duplicate)
+  //   peer_cfgwr_go     send one Type 0 CfgWr to peer_cfgwr_bdf (bit [15:0])
   //   peer_nak_go       answer the next DUT TLP with a NAK instead of an ACK
   //   peer_ack_drop_n   withhold the next N ACKs (int unsigned)
   //   peer_ack_drop_until_dup  withhold ACKs until the DUT replays a TLP
@@ -1178,9 +1179,14 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           (fc_idx >= 6) && (fc_gap_left > 4)) begin
         bit rearm_m, rearm_c;
         bit memrd_go_now;
+        bit cfgwr_go_now;
+        bit [15:0] cfgwr_bdf;
         rearm_m = 1'b0;
         rearm_c = 1'b0;
         memrd_go_now = 1'b0;
+        cfgwr_go_now = 1'b0;
+        cfgwr_bdf    = 16'h0000;
+        void'(uvm_config_db#(bit)::get(null, "*", "peer_cfgwr_go", cfgwr_go_now));
         void'(uvm_config_db#(bit)::get(null, "*", "peer_memrd_go", memrd_go_now));
         // Dropping go lets a later rising go inject another MemRd. This is
         // bookkeeping only: it must not take the slot from a CplD below.
@@ -1225,6 +1231,20 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           uvm_config_db#(bit)::set(null, "*", "peer_cpld_rearm", 1'b0);
           uvm_config_db#(bit)::set(null, "*", "peer_cpld_go", 1'b0);
           uvm_config_db#(bit)::set(null, "*", "peer_tlp_cpld_done", 1'b0);
+        end else if (cfgwr_go_now) begin
+          // One Type 0 CfgWr to Interrupt Line (DW 0x0F, byte 0), tag 0x7E,
+          // from the partner's ID 0x0100. The target bus and device are
+          // what the endpoint captures as its own ID.
+          void'(uvm_config_db#(bit [15:0])::get(null, "*", "peer_cfgwr_bdf", cfgwr_bdf));
+          rivet_axi_tlp_util::pack_cfgwr0_tl_beats(
+              cfgwr_bdf, 10'h00F, 4'h1, 32'h0000_000B, 16'h0100, 8'h7E,
+              tlp_b0, tlp_b1);
+          rivet_axi_tlp_util::pack_dll_tlp_frame(
+              tlp_seq[11:0], tlp_b0, tlp_b1, 16, tlp_frame, tlp_nbytes);
+          post_pack_frame(tlp_frame, tlp_nbytes);
+          tlp_seq++;
+          tlp_sym = 0; tlp_sending = 1'b1; tlp_large = 1'b0;
+          uvm_config_db#(bit)::set(null, "*", "peer_cfgwr_go", 1'b0);
         end else if (tlp_memrd_enable && memrd_go_now && !tlp_memrd_done) begin
           begin
             void'(uvm_config_db#(bit [7:0])::get(null, "*", "peer_memrd_tag", tlp_memrd_tag));

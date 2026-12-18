@@ -12,7 +12,7 @@ module rivet_tl_cc256_tb;
   int cycles;
 
   rivet_tl_cc256 u (
-    .clk_i(clk), .rst_ni(rst_ni),
+    .clk_i(clk), .rst_ni(rst_ni), .own_id_i(16'h0000),
     .s_axis_cc_tdata(cc_tdata), .s_axis_cc_tkeep(cc_tkeep),
     .s_axis_cc_tlast(cc_tlast), .s_axis_cc_tvalid(cc_tvalid),
     .s_axis_cc_tready(cc_tready), .s_axis_cc_tuser('0),

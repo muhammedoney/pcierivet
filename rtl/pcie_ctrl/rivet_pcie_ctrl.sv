@@ -282,6 +282,9 @@ module rivet_pcie_ctrl #(
   logic [31:0] bar0_base, bar0_mask;
   logic        bar0_mem_en, bus_master_en;
   logic [7:0]  primary_bus;
+  // {bus, devfn} captured by rivet_tl_cfg; Requester and Completer ID of
+  // every TLP the function sends.
+  logic [15:0] own_id;
 
   // Credit OR of Cfg + CQ/CC + RC/RQ paths
   assign cr_rx_acc = cr_rx_acc_cfg | cr_rx_acc_cq | cr_rx_acc_rc;
@@ -395,6 +398,7 @@ module rivet_pcie_ctrl #(
     .clk_i        (pclk),
     .rst_ni       (pclk_rst_sync_n),
     .primary_bus_i(primary_bus),
+    .own_id_o     (own_id),
     .rx_tdata_i   (cfg_rx_d),
     .rx_tkeep_i   (cfg_rx_k),
     .rx_tlast_i   (cfg_rx_l),
@@ -566,6 +570,7 @@ module rivet_pcie_ctrl #(
       rivet_tl_cc256 u_tl_cc (
         .clk_i            (pclk),
         .rst_ni           (pclk_rst_sync_n),
+        .own_id_i         (own_id),
         .s_axis_cc_tdata  (cc_p_tdata),
         .s_axis_cc_tkeep  (cc_p_tkeep),
         .s_axis_cc_tlast  (cc_p_tlast),
@@ -585,6 +590,7 @@ module rivet_pcie_ctrl #(
       rivet_tl_cc u_tl_cc (
         .clk_i            (pclk),
         .rst_ni           (pclk_rst_sync_n),
+        .own_id_i         (own_id),
         .s_axis_cc_tdata  (cc_p_tdata),
         .s_axis_cc_tkeep  (cc_p_tkeep[1:0]),
         .s_axis_cc_tlast  (cc_p_tlast),
@@ -684,6 +690,7 @@ module rivet_pcie_ctrl #(
         .clk_i             (pclk),
         .rst_ni            (pclk_rst_sync_n),
         .bus_master_en_i   (bus_master_en),
+        .own_id_i          (own_id),
         .primary_bus_i     (primary_bus),
         .s_axis_rq_tdata   (rq_p_tdata),
         .s_axis_rq_tkeep   (rq_p_tkeep),
@@ -711,6 +718,7 @@ module rivet_pcie_ctrl #(
         .clk_i             (pclk),
         .rst_ni            (pclk_rst_sync_n),
         .bus_master_en_i   (bus_master_en),
+        .own_id_i          (own_id),
         .primary_bus_i     (primary_bus),
         .s_axis_rq_tdata   (rq_p_tdata),
         .s_axis_rq_tkeep   (rq_p_tkeep),
@@ -738,6 +746,7 @@ module rivet_pcie_ctrl #(
         .clk_i             (pclk),
         .rst_ni            (pclk_rst_sync_n),
         .bus_master_en_i   (bus_master_en),
+        .own_id_i          (own_id),
         .primary_bus_i     (primary_bus),
         .s_axis_rq_tdata   (rq_p_tdata),
         .s_axis_rq_tkeep   (rq_p_tkeep[1:0]),
@@ -898,6 +907,7 @@ module rivet_pcie_ctrl #(
     .clk_i           (pclk),
     .rst_ni          (pclk_rst_sync_n),
     .bus_master_en_i (bus_master_en),
+    .own_id_i        (own_id),
     .link_up_i       (link_up),
     .msi_enable_i    (msi_enable_p),
     .msi_addr_i      (msi_addr_p),

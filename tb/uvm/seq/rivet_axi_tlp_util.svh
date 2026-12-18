@@ -93,6 +93,23 @@ class rivet_axi_tlp_util;
     beat1 = {32'h0, addr[7:0], addr[15:8], addr[23:16], addr[31:24]};
   endfunction
 
+  // Wire CfgWr0 with one data DW, as two 64-bit beats (16 bytes). bdf is the
+  // target {bus, device, function} and requester_id the sender's, both in
+  // wire byte order (byte 4/8 = bus). reg_dw is the register DW number.
+  static function void pack_cfgwr0_tl_beats(
+      input  logic [15:0] bdf,
+      input  logic [9:0]  reg_dw,
+      input  logic [3:0]  first_be,
+      input  logic [31:0] data,
+      input  logic [15:0] requester_id,
+      input  logic [7:0]  tag,
+      output logic [63:0] beat0,
+      output logic [63:0] beat1);
+    beat0 = {4'h0, first_be, tag, requester_id[7:0], requester_id[15:8],
+             8'h01, 8'h00, 8'h00, rivet_pkg::RIVET_TLP_B0_CFGWR0};
+    beat1 = {data, reg_dw[5:0], 2'b00, 4'h0, reg_dw[9:6], bdf[7:0], bdf[15:8]};
+  endfunction
+
   // Wire MemRd64: 4-DW header as two 64-bit beats (addr_hi then addr_lo).
   static function void pack_memrd64_tl_beats(
       input  logic [63:0] addr,

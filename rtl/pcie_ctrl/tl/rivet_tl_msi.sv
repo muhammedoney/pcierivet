@@ -9,6 +9,8 @@ module rivet_tl_msi (
   input  logic        rst_ni,
 
   input  logic        bus_master_en_i,
+  // {bus, devfn} the function captured from a Type 0 CfgWr (rivet_tl_cfg).
+  input  logic [15:0]  own_id_i,
   input  logic        link_up_i,
 
   // MSI capability snapshot
@@ -130,8 +132,8 @@ module rivet_tl_msi (
             tx_q[15:8]    <= 8'h00;
             tx_q[23:16]   <= 8'h00;
             tx_q[31:24]   <= 8'h01;
-            tx_q[39:32]   <= 8'h00;
-            tx_q[47:40]   <= 8'h01;
+            tx_q[39:32]   <= own_id_i[15:8];
+            tx_q[47:40]   <= own_id_i[7:0];
             tx_q[55:48]   <= 8'h00;
             tx_q[59:56]   <= 4'hF;
             tx_q[63:60]   <= 4'h0;

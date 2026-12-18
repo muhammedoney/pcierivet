@@ -13,6 +13,8 @@ module rivet_tl_cc256 #(
 ) (
   input  logic                 clk_i,
   input  logic                 rst_ni,
+  // Completer ID used when the descriptor's Completer ID Enable is 0.
+  input  logic [15:0]          own_id_i,
 
   input  logic [DATA_W-1:0]    s_axis_cc_tdata,
   input  logic [DATA_W/32-1:0] s_axis_cc_tkeep,
@@ -53,7 +55,7 @@ module rivet_tl_cc256 #(
   logic              pair_final;   // the last kept pair of this user beat
   logic              pkt_final;    // the last wire beat of the completion
 
-  assign hdr = rivet_cc_hdr(desc_q, RIVET_OWN_ID);
+  assign hdr = rivet_cc_hdr(desc_q, own_id_i);
 
   always_comb begin
     pair_final = (idx_q == PW'(NP - 1));
@@ -90,7 +92,7 @@ module rivet_tl_cc256 #(
             automatic logic [95:0] d = s_axis_cc_tdata[95:0];
             automatic logic        nd = (d[42:32] == 11'd0);
             desc_q <= d;
-            buf_q  <= {s_axis_cc_tdata[DATA_W-1:96], rivet_cc_hdr(d, RIVET_OWN_ID)};
+            buf_q  <= {s_axis_cc_tdata[DATA_W-1:96], rivet_cc_hdr(d, own_id_i)};
             // A Cpl without data is the header alone, whatever else is kept.
             keep_q <= nd ? ND'(3'b111) : (s_axis_cc_tkeep | ND'(3'b111));
             last_q <= s_axis_cc_tlast || nd;

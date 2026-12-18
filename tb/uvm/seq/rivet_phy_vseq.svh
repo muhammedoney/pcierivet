@@ -22,6 +22,11 @@ class rivet_phy_vseq extends uvm_sequence;
   bit          rdy_rand         = 0;     // random CQ and RC tready
   int unsigned cq_n             = 0;     // partner MemRd into BAR0, answered on CC
   bit          cq_every_round   = 0;     // partner reads in every round, not only the first
+  // Before traffic the partner assigns the endpoint this {bus, devfn} with a
+  // Type 0 CfgWr. The function keeps its function number 0, so every TLP
+  // the DUT sends afterwards carries own_id_exp.
+  bit [15:0]   cfg_bdf          = 16'h5A2B;
+  bit [15:0]   own_id_exp       = 16'h5A28;
   bit          rand_sizes       = 0;     // per round: 1-8 TLPs, MemWr 1-256 DW, MemRd 1-128 DW
   int unsigned msi_period       = 0;     // user-clock cycles between MSIs; 0 = none
   int unsigned cq_done;                  // CQ reads answered
@@ -176,6 +181,17 @@ class rivet_phy_vseq extends uvm_sequence;
     width_at_l0 = status_vif.negotiated_width;
     rate_at_l0  = status_vif.pipe_rate;
     repeat (fc_settle_cycles) @(posedge status_vif.pclk);
+    uvm_config_db#(bit [15:0])::set(null, "*", "peer_cfgwr_bdf", cfg_bdf);
+    uvm_config_db#(bit)::set(null, "*", "peer_cfgwr_go", 1'b1);
+    for (int unsigned c = 0; c < 20_000; c++) begin
+      bit go;
+      @(posedge status_vif.pclk);
+      go = 1'b1;
+      void'(uvm_config_db#(bit)::get(null, "*", "peer_cfgwr_go", go));
+      if (!go) break;
+    end
+    // Time for the DUT to take the write and return its Cpl.
+    repeat (2000) @(posedge status_vif.pclk);
 
     cq_idle    = rivet_axi_st_idle_seq::type_id::create("cq_idle");
     rc_idle    = rivet_axi_st_idle_seq::type_id::create("rc_idle");

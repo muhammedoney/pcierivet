@@ -13,7 +13,9 @@ module rivet_tl_rq #(
   input  logic        rst_ni,
 
   input  logic        bus_master_en_i,
-  // Requester ID bus byte for config TLPs. Memory TLPs keep the EP encoding.
+  // {bus, devfn} the function captured from a Type 0 CfgWr (rivet_tl_cfg).
+  input  logic [15:0]  own_id_i,
+  // Requester ID bus byte for config TLPs (root port side).
   input  logic [7:0]  primary_bus_i = 8'h00,
 
   input  logic [63:0] s_axis_rq_tdata,
@@ -240,8 +242,8 @@ module rivet_tl_rq #(
               tx_q[15:8]  <= 8'h00;
               tx_q[23:16] <= {6'h0, s_axis_rq_tdata[9:8]};
               tx_q[31:24] <= s_axis_rq_tdata[7:0];
-              tx_q[39:32] <= 8'h00;                 // req id lo
-              tx_q[47:40] <= 8'h01;                 // req id hi — EP bus=1
+              tx_q[39:32] <= own_id_i[15:8];        // Requester ID: bus
+              tx_q[47:40] <= own_id_i[7:0];         // device, function
               tx_q[55:48] <= s_axis_rq_tdata[39:32]; // tag, DW3[7:0]
               tx_q[59:56] <= fbe_q;
               tx_q[63:60] <= lbe_q;
@@ -298,8 +300,8 @@ module rivet_tl_rq #(
             tx_q[15:8]  <= 8'h00;
             tx_q[23:16] <= {6'h0, len_q[9:8]};
             tx_q[31:24] <= len_q[7:0];
-            tx_q[39:32] <= 8'h00;
-            tx_q[47:40] <= 8'h01;
+            tx_q[39:32] <= own_id_i[15:8];
+            tx_q[47:40] <= own_id_i[7:0];
             tx_q[55:48] <= tag_q;
             tx_q[59:56] <= fbe_q;
             tx_q[63:60] <= lbe_q;

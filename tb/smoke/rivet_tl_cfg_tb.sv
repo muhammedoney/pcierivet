@@ -10,6 +10,7 @@ module rivet_tl_cfg_tb;
 
   logic clk, rst_n;
   logic [63:0] rx_d, tx_d;
+  logic [15:0] own_id;
   logic [7:0]  rx_k, tx_k;
   logic        rx_l, rx_v, rx_r;
   logic        tx_l, tx_v, tx_r;
@@ -49,7 +50,7 @@ module rivet_tl_cfg_tb;
   );
 
   rivet_tl_cfg u_dut (
-    .clk_i(clk), .rst_ni(rst_n),
+    .clk_i(clk), .rst_ni(rst_n), .own_id_o(own_id),
     .rx_tdata_i(rx_d), .rx_tkeep_i(rx_k), .rx_tlast_i(rx_l),
     .rx_tvalid_i(rx_v), .rx_tready_o(rx_r),
     .tx_tdata_o(tx_d), .tx_tkeep_o(tx_k), .tx_tlast_o(tx_l),
@@ -65,6 +66,7 @@ module rivet_tl_cfg_tb;
   always #4 clk = ~clk;
 
   logic [63:0] beat0, beat1;
+  logic [15:0] cpl0_id;
 
   task automatic drive_two(input logic [63:0] a, input logic [63:0] b,
                            input logic [7:0] kb);
@@ -159,6 +161,11 @@ module rivet_tl_cfg_tb;
       $error("beat0 not CplD %02h", tx_d[7:0]);
       $fatal(1);
     end
+    // No Type 0 CfgWr yet: Completer ID is bus 0, device 0, function 0.
+    if (tx_d[47:32] !== 16'h0000) begin
+      $display("ERROR: completer ID before capture %02h%02h, expected 0000", tx_d[39:32], tx_d[47:40]);
+      $fatal(1);
+    end
     @(posedge clk);
     wait (tx_v && tx_l);
     if (tx_d[47:32] !== RIVET_CFG_VENDOR_ID) begin
@@ -173,7 +180,9 @@ module rivet_tl_cfg_tb;
 
     // Fabric CfgWr0 BAR0 FFFFFFFF → mask
     beat0 = {8'h0F, 8'h11, 8'h00, 8'h01, 8'h00, 8'h01, 8'h00, RIVET_TLP_B0_CFGWR0};
-    beat1 = {32'hFFFF_FFFF, 8'h10, 8'h00, 8'h00, 8'h00};
+    // Bus 0x5A, device 5, function 3: the function captures bus and device
+    // and keeps its own function number 0.
+    beat1 = {32'hFFFF_FFFF, 8'h10, 8'h00, 8'h2B, 8'h5A};
     drive_two(beat0, beat1, 8'hFF);
     wait (tx_v);
     if (tx_d[7:0] !== RIVET_TLP_B0_CPL) begin
@@ -188,8 +197,17 @@ module rivet_tl_cfg_tb;
     beat1 = {32'h0, 8'h10, 8'h00, 8'h00, 8'h00};
     drive_two(beat0, beat1, 8'h0F);
     wait (tx_v);
+    cpl0_id = {tx_d[39:32], tx_d[47:40]};
     @(posedge clk);
     wait (tx_v && tx_l);
+    if (own_id !== 16'h5A28) begin
+      $display("ERROR: own_id_o %04h, expected 5A28", own_id);
+      $fatal(1);
+    end
+    if (cpl0_id !== 16'h5A28) begin
+      $display("ERROR: completer ID after capture %04h, expected 5A28", cpl0_id);
+      $fatal(1);
+    end
     if (tx_d[63:32] !== RIVET_CFG_BAR0_MASK) begin
       $error("BAR0 mask got %08h", tx_d[63:32]);
       $fatal(1);

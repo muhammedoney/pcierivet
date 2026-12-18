@@ -17,6 +17,8 @@ module rivet_tl_rq_g4 #(
   input  logic         rst_ni,
 
   input  logic         bus_master_en_i,
+  // {bus, devfn} the function captured from a Type 0 CfgWr (rivet_tl_cfg).
+  input  logic [15:0]  own_id_i,
   input  logic [7:0]   primary_bus_i = 8'h00,
 
   input  logic [255:0] s_axis_rq_tdata,
@@ -195,8 +197,8 @@ module rivet_tl_rq_g4 #(
     h[7:0]     = b0;
     h[23:16]   = {6'h0, len[9:8]};
     h[31:24]   = len[7:0];
-    h[39:32]   = 8'h00;
-    h[47:40]   = 8'h01;
+    h[39:32]   = own_id_i[15:8];
+    h[47:40]   = own_id_i[7:0];
     h[55:48]   = tag;
     h[59:56]   = fbe;
     h[63:60]   = lbe;

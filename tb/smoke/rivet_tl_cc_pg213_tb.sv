@@ -14,7 +14,8 @@ module rivet_tl_cc_pg213_tb #(
   import rivet_pkg::*;
 
   localparam int unsigned WD = W / 32;
-  localparam logic [15:0] OWN_ID = 16'h0001;
+  // Captured bus/device of the function (a value other than the reset 0000).
+  localparam logic [15:0] OWN_ID = 16'h5A28;
 
   logic clk, rst_n;
   logic [W-1:0]  cc_d;
@@ -30,7 +31,7 @@ module rivet_tl_cc_pg213_tb #(
   generate
     if (W == 64) begin : g64
       rivet_tl_cc u_cc (
-        .clk_i(clk), .rst_ni(rst_n),
+        .clk_i(clk), .rst_ni(rst_n), .own_id_i(OWN_ID),
         .s_axis_cc_tdata(cc_d), .s_axis_cc_tkeep(cc_k), .s_axis_cc_tlast(cc_l),
         .s_axis_cc_tvalid(cc_v), .s_axis_cc_tready(cc_r), .s_axis_cc_tuser('0),
         .tx_tdata_o(tx_d), .tx_tkeep_o(tx_k), .tx_tlast_o(tx_l),
@@ -39,7 +40,7 @@ module rivet_tl_cc_pg213_tb #(
       );
     end else begin : g256
       rivet_tl_cc256 u_cc (
-        .clk_i(clk), .rst_ni(rst_n),
+        .clk_i(clk), .rst_ni(rst_n), .own_id_i(OWN_ID),
         .s_axis_cc_tdata(cc_d), .s_axis_cc_tkeep(cc_k), .s_axis_cc_tlast(cc_l),
         .s_axis_cc_tvalid(cc_v), .s_axis_cc_tready(cc_r), .s_axis_cc_tuser('0),
         .tx_tdata_o(tx_d), .tx_tkeep_o(tx_k), .tx_tlast_o(tx_l),

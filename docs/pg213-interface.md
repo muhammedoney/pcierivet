@@ -75,9 +75,14 @@ wire header of a completion is also three DW, so the payload is not shifted
 between the wire and the user port. `rivet_cc_hdr` and `rivet_rc_desc` in
 `rivet_pkg` build the header and the descriptor.
 
-With Completer ID Enable at 0 the core uses `RIVET_OWN_ID`. The controller
-does not yet capture its bus and device number from Type 0 configuration
-writes.
+The function captures its bus and device number from every Type 0
+configuration write it receives (PCIe Base 2.2.6.2) and keeps function number
+0. Until the first one its ID is 0x0000 (`RIVET_OWN_ID`). That ID is the
+Requester ID of every memory request and MSI, the Completer ID of every
+configuration completion, and the Completer ID of CC completions with
+Completer ID Enable at 0. Downstream-facing modes (RC, DSP) do not capture.
+Only a power-on reset clears it; a hot reset or link-down does not, and nor
+does it clear the rest of configuration space.
 
 Limits: at 128 bits CQ and CC still use the 64-bit layout in the low half of
 the beat (RC uses the full 128 bits). The 256-bit CQ delivers one write data

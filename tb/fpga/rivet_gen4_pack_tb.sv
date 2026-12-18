@@ -109,7 +109,7 @@ module rivet_gen4_pack_tb;
   logic [84:0]  rq_u;
 
   rivet_tl_rq_g4 u_rq (
-    .clk_i(clk), .rst_ni(rst_n), .bus_master_en_i(1'b1),
+    .clk_i(clk), .rst_ni(rst_n), .bus_master_en_i(1'b1), .own_id_i(16'h5A28),
     .s_axis_rq_tdata(rq_d), .s_axis_rq_tkeep(rq_k),
     .s_axis_rq_tlast(rq_l), .s_axis_rq_tvalid(rq_v),
     .s_axis_rq_tready(rq_r), .s_axis_rq_tuser(rq_u),
@@ -338,6 +338,8 @@ module rivet_gen4_pack_tb;
       if (rq_got[28 + i] !== 8'(8'hB0 + i)) $fatal(1, "FAIL RQ B[%0d]", i);
     for (int unsigned i = 0; i < 16; i++)
       if (rq_got[60 + i] !== 8'(8'hD0 + i)) $fatal(1, "FAIL RQ D[%0d]", i);
+    if ({rq_got[4], rq_got[5]} !== 16'h5A28)
+      $fatal(1, "FAIL RQ requester ID %02h%02h, expected 5A28", rq_got[4], rq_got[5]);
     $display("RQ G4 ok");
 
     // 3. Test RC G4: 16 DW (64 B) CplD = 12 B hdr + 64 B pay = 76 B

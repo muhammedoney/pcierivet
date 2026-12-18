@@ -5,7 +5,8 @@
 // check_phy(). Common checks: Gen2 x4 at L0; every MemWr accepted once with
 // its payload intact; every MemRd completed once, in order, with the right
 // data; every partner read answered once; every MSI seen once; no replay, no
-// DUT NAK, no credit overrun, no Recovery after L0 at Gen2.
+// DUT NAK, no credit overrun, no Recovery after L0 at Gen2; after the
+// partner's Type 0 CfgWr every DUT TLP carries the captured bus/device.
 
 class rivet_phy_base_test extends rivet_base_test;
   `uvm_component_utils(rivet_phy_base_test)
@@ -79,6 +80,7 @@ class rivet_phy_base_test extends rivet_base_test;
   // controller's CC port takes data in a third beat, not in the PG213 place,
   // and the bench sends PG213 beats. Wire byte order is ascending address.
   int unsigned wr_checked, msi_seen, cpl_checked, payload_err;
+  int unsigned cfg_cpl_seen, id_err;
   function void check_payloads();
     foreach (env.ltssm_peer.rx_tlps[k]) begin
       rivet_pipe_ltssm_peer::tlp_bytes_t t;
@@ -87,6 +89,22 @@ class rivet_phy_base_test extends rivet_base_test;
       if (t.size() < 12) continue;
       dw = {t[2][1:0], t[3]};
       if (dw == 0) dw = 1024;
+      // Bytes 4-5 are the Requester ID of a request and the Completer ID of
+      // a completion: either way the ID the endpoint captured.
+      if ({t[4], t[5]} !== vseq.own_id_exp) begin
+        if (id_err < 8)
+          `uvm_error(get_type_name(), $sformatf("DUT TLP %0d (type 0x%02h) carries ID 0x%02h%02h, expected 0x%04h",
+                     k, t[0], t[4], t[5], vseq.own_id_exp))
+        id_err++;
+      end
+      if ((t[0] == 8'h0A) && (t[10] == 8'h7E)) begin
+        // The Cpl for the partner's CfgWr, to its ID 0x0100, status SC.
+        if (({t[8], t[9]} !== 16'h0100) || (t[6][7:5] !== 3'b000))
+          `uvm_error(get_type_name(), $sformatf("CfgWr Cpl: requester 0x%02h%02h, status %0d",
+                     t[8], t[9], t[6][7:5]))
+        cfg_cpl_seen++;
+        continue;
+      end
       if (t[0] == 8'h40) begin
         if ({t[8], t[9]} == 16'hFEE0) begin
           msi_seen++;
@@ -155,11 +173,11 @@ class rivet_phy_base_test extends rivet_base_test;
       `uvm_error(get_type_name(), $sformatf("%0d MSIs reported msi_fail or no msi_sent", vseq.msi_fail_n))
     if ((msi_period != 0) && (vseq.msi_sent_n == 0))
       `uvm_error(get_type_name(), "No MSI was sent")
-    // The partner accepts every DUT TLP: the MemWr, the MemRd, one completion
-    // per partner read, and one MemWr per MSI.
-    if (stat("peer_stat_rx_accepted") != (nw + nr + nq + vseq.msi_sent_n))
+    // The partner accepts every DUT TLP: the Cpl for its CfgWr, the MemWr, the
+    // MemRd, one completion per partner read, and one MemWr per MSI.
+    if (stat("peer_stat_rx_accepted") != (1 + nw + nr + nq + vseq.msi_sent_n))
       `uvm_error(get_type_name(), $sformatf("Peer accepted %0d DUT TLPs, expected %0d",
-                 stat("peer_stat_rx_accepted"), nw + nr + nq + vseq.msi_sent_n))
+                 stat("peer_stat_rx_accepted"),  1 + nw + nr + nq + vseq.msi_sent_n))
     // Exactly once and in order on both user receive channels.
     if (env.scoreboard.cq_tags.size() != nq)
       `uvm_error(get_type_name(), $sformatf("CQ delivered %0d requests, expected %0d",
@@ -188,6 +206,8 @@ class rivet_phy_base_test extends rivet_base_test;
       `uvm_error(get_type_name(), $sformatf("RC payload bytes checked %0d, expected %0d",
                  env.scoreboard.rc_data_bytes, vseq.rd_bytes_total))
     check_payloads();
+    if (cfg_cpl_seen != 1)
+      `uvm_error(get_type_name(), $sformatf("Partner saw %0d Cpl for its CfgWr, expected 1", cfg_cpl_seen))
     if (wr_checked != nw)
       `uvm_error(get_type_name(), $sformatf("Checked %0d MemWr payloads, expected %0d", wr_checked, nw))
     if (cpl_checked != nq)

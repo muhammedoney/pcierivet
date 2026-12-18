@@ -508,8 +508,9 @@ package rivet_pkg;
   // The descriptors are three DW too and the payload follows in DW3, so on
   // the user side the payload sits where it sits on the wire.
 
-  // Default Completer ID while bus/device capture is not implemented.
-  localparam logic [15:0] RIVET_OWN_ID = 16'h0001;
+  // The function's ID before its first Type 0 CfgWr: bus 0, device 0, and
+  // function 0 (PCIe Base 2.2.6.2). rivet_tl_cfg then captures bus and device.
+  localparam logic [15:0] RIVET_OWN_ID = 16'h0000;
 
   // Requester Completion descriptor (PG213 Table "RC descriptor"):
   // DW0: [11:0] Lower Address, [15:12] Error Code, [28:16] Byte Count,

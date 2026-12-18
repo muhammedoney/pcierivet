@@ -10,6 +10,10 @@ module rivet_tl_cfg #(
   input  logic        rst_ni,
   // Downstream ports compare a config TLP bus number to this byte.
   input  logic [7:0]  primary_bus_i = 8'h00,
+  // {bus, devfn} of this function: bus and device from the last Type 0
+  // CfgWr it received, function 0. Upstream-facing modes only; downstream
+  // modes keep RIVET_OWN_ID.
+  output logic [15:0] own_id_o,
 
   input  logic [63:0] rx_tdata_i,
   input  logic [7:0]  rx_tkeep_i,
@@ -65,6 +69,7 @@ module rivet_tl_cfg #(
   logic [31:0]  wdata_q;
   logic         is_wr_q;
   logic         fab_req_q;
+  logic [15:0]  own_id_q;
 
   logic is_cfgrd, is_cfgwr;
   logic [9:0] req_len;
@@ -91,6 +96,7 @@ module rivet_tl_cfg #(
   assign is_cfgwr = is_cfg_wr_b0(hdr0_q);
   assign req_len  = rivet_tlp_len_dw(rx_q[23:16], rx_q[31:24]);
 
+  assign own_id_o    = own_id_q;
   assign rx_tready_o = (st_q == ST_RX) && !fab_busy_i;
 
   assign tx_tdata_o  = (st_q == ST_TX1) ? tx_q[127:64] : tx_q[63:0];
@@ -115,6 +121,7 @@ module rivet_tl_cfg #(
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       st_q          <= ST_RX;
+      own_id_q      <= RIVET_OWN_ID;
       rx_q          <= '0;
       have_lo_q     <= 1'b0;
       hdr0_q        <= '0;
@@ -156,6 +163,10 @@ module rivet_tl_cfg #(
                   is_wr_q   <= is_cfg_wr_b0(b0);
                   fab_req_q <= 1'b1;
                   st_q <= ST_SPACE;
+                  // PCIe Base 2.2.6.2: capture bus and device from every
+                  // Type 0 CfgWr. Byte 8 is the bus, byte 9 {device, function}.
+                  if (!IS_DOWNSTREAM && (b0 == RIVET_TLP_B0_CFGWR0))
+                    own_id_q <= {rx_tdata_i[7:0], rx_tdata_i[15:11], 3'b000};
                 end else begin
                   is_wr_q       <= 1'b0;
                   tx_has_data_q <= 1'b0;
@@ -164,8 +175,8 @@ module rivet_tl_cfg #(
                   tx_q[15:8]    <= 8'h00;
                   tx_q[23:16]   <= 8'h00;
                   tx_q[31:24]   <= 8'h00;
-                  tx_q[39:32]   <= 8'h00;
-                  tx_q[47:40]   <= 8'h01;
+                  tx_q[39:32]   <= own_id_q[15:8];
+                  tx_q[47:40]   <= own_id_q[7:0];
                   tx_q[55:48]   <= 8'h20; // status UR in [7:5]
                   tx_q[63:56]   <= 8'h04;
                   st_q <= ST_TX0;
@@ -182,8 +193,8 @@ module rivet_tl_cfg #(
             tx_q[15:8]  <= 8'h00;
             tx_q[23:16] <= 8'h00;
             tx_q[31:24] <= is_wr_q ? 8'h00 : 8'h01;
-            tx_q[39:32] <= 8'h00;
-            tx_q[47:40] <= 8'h01; // Completer ID bus=1
+            tx_q[39:32] <= own_id_q[15:8]; // Completer ID: bus
+            tx_q[47:40] <= own_id_q[7:0];  // device, function
             tx_q[55:48] <= 8'h00;
             tx_q[63:56] <= 8'h04; // byte count
             tx_q[95:88] <= 8'h00;

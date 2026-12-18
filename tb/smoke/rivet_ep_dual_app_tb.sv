@@ -62,7 +62,7 @@ module rivet_ep_dual_app_tb;
   );
 
   rivet_tl_rq u_rq (
-    .clk_i(clk), .rst_ni(rst_n),
+    .clk_i(clk), .rst_ni(rst_n), .own_id_i(16'h0000),
     .bus_master_en_i(1'b1),
     .s_axis_rq_tdata(rq_tdata), .s_axis_rq_tkeep(rq_tkeep),
     .s_axis_rq_tlast(rq_tlast), .s_axis_rq_tvalid(rq_tvalid),

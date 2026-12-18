@@ -10,6 +10,8 @@
 module rivet_tl_cc (
   input  logic        clk_i,
   input  logic        rst_ni,
+  // Completer ID used when the descriptor's Completer ID Enable is 0.
+  input  logic [15:0] own_id_i,
 
   input  logic [63:0] s_axis_cc_tdata,
   input  logic [1:0]  s_axis_cc_tkeep,
@@ -46,7 +48,7 @@ module rivet_tl_cc (
   logic [95:0]  hdr;
   logic         has_data;
 
-  assign hdr      = rivet_cc_hdr({d1_q[31:0], d0_q}, RIVET_OWN_ID);
+  assign hdr      = rivet_cc_hdr({d1_q[31:0], d0_q}, own_id_i);
   assign has_data = (d0_q[42:32] != 11'd0);
 
   assign s_axis_cc_tready = (st_q == ST_D0) || (st_q == ST_D1) ||

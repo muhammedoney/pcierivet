@@ -25,7 +25,7 @@ module rivet_tl_rq_rc_tb;
   logic [9:0]  rq_ln, rc_ln;
 
   rivet_tl_rq u_rq (
-    .clk_i(clk), .rst_ni(rst_n),
+    .clk_i(clk), .rst_ni(rst_n), .own_id_i(16'h5A28),
     .bus_master_en_i(1'b1),
     .s_axis_rq_tdata(rq_tdata), .s_axis_rq_tkeep(rq_tkeep),
     .s_axis_rq_tlast(rq_tlast), .s_axis_rq_tvalid(rq_tvalid),
@@ -88,6 +88,11 @@ module rivet_tl_rq_rc_tb;
     wait (rq_tx_v);
     if (rq_tx_d[7:0] !== RIVET_TLP_B0_MEMWR32) begin
       $error("RQ MemWr hdr %02h", rq_tx_d[7:0]);
+      $fatal(1);
+    end
+    // Requester ID bytes 4-5 are the captured {bus, devfn}.
+    if ({rq_tx_d[39:32], rq_tx_d[47:40]} !== 16'h5A28) begin
+      $display("ERROR: RQ requester ID %02h%02h, expected 5A28", rq_tx_d[39:32], rq_tx_d[47:40]);
       $fatal(1);
     end
     @(posedge clk);
