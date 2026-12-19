@@ -742,6 +742,9 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     int unsigned skp_interval;  // symbols between SKP ordered sets, 0 = none
     int unsigned dut_skp_gap;   // DUT TX symbol times since its last SKP (training)
     bit          dut_skp_err;
+    int unsigned dut_eios_run;  // whole EIOSs the DUT sent in a row (lane 0)
+    int unsigned dut_eios_pos;  // symbols into the EIOS in progress, 0 outside
+    bit          dut_ei_q;      // lane 0 TxElecIdle last cycle
     int unsigned skp_cnt;
     int unsigned skp_left;      // pclk cycles of SKP ordered set still to send
     int unsigned tlp_ends;
@@ -852,6 +855,9 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     skp_interval = 0;
     dut_skp_gap  = 0;
     dut_skp_err  = 1'b0;
+    dut_eios_run = 0;
+    dut_eios_pos = 0;
+    dut_ei_q     = 1'b1;
     void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_skp_interval", skp_interval));
     skp_cnt  = 0;
     skp_left = 0;
@@ -929,6 +935,40 @@ class rivet_pipe_ltssm_peer extends uvm_component;
                                dut_skp_gap))
         end
       end
+
+      // Electrical Idle follows whole EIOSs: one at 2.5 GT/s, two at
+      // 5.0 GT/s (Base 4.2.4.2). 8b/10b, lane 0, 16-bit PIPE (two symbols).
+      if (!g3_wire && (PW == 16)) begin
+        if (!dut_ei_q && vif.txelecidle[0] && (phase_q != P_IDLE)) begin
+          if (dut_eios_pos != 0)
+            `uvm_error(get_type_name(), $sformatf("DUT cut an EIOS short after %0d symbols: Electrical Idle", dut_eios_pos))
+          else if (dut_eios_run < ((vif.rate == 3'd1) ? 2 : 1))
+            `uvm_error(get_type_name(), $sformatf("DUT sent %0d whole EIOS before Electrical Idle at rate %0d",
+                                                  dut_eios_run, vif.rate))
+        end
+        if (!vif.txelecidle[0]) begin
+          for (s = 0; s < 2; s++) begin
+            if (vif.txdatak[s] && (vif.txdata[8*s +: 8] == SYM_COM)) begin
+              if (dut_eios_pos != 0) dut_eios_run = 0;
+              dut_eios_pos = 1;
+            end else if (vif.txdatak[s] && (vif.txdata[8*s +: 8] == 8'h7C) &&
+                         (dut_eios_pos != 0)) begin
+              dut_eios_pos++;
+              if (dut_eios_pos == 4) begin
+                dut_eios_run++;
+                dut_eios_pos = 0;
+              end
+            end else begin
+              dut_eios_run = 0;
+              dut_eios_pos = 0;
+            end
+          end
+        end else begin
+          dut_eios_run = 0;
+          dut_eios_pos = 0;
+        end
+      end
+      dut_ei_q = vif.txelecidle[0];
 
       send_ts2      = (phase_q == P_TS2_PAD) || (phase_q == P_TS2_CFG);
       send_link_pad = (phase_q == P_TS1_PAD) || (phase_q == P_TS2_PAD);

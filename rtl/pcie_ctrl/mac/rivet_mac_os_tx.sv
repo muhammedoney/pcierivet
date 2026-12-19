@@ -1075,9 +1075,12 @@ module rivet_mac_os_tx #(
         sent_q <= '0;
       end else if ((mode_q == ST_OS) && !in_pkt_emit && (cur == RIVET_MAC_OS_IDLE)) begin
         if (sent_q < (CNT_MAX - CNT_W'(os_step))) sent_q <= sent_q + CNT_W'(os_step);
-      // A SKP set is neither counted nor an interruption (Base 4.2.7.3).
+      // A SKP set is neither counted nor an interruption (Base 4.2.7.3). Only
+      // sets of the type asked for count: a TS still going out after the
+      // LTSSM asked for EIOS is not one of its EIOSs.
       end else if ((mode_q == ST_OS) && !in_pkt_emit && set_done &&
-                   (cur != RIVET_MAC_OS_NONE) && (cur != RIVET_MAC_OS_SKP)) begin
+                   (cur != RIVET_MAC_OS_NONE) && (cur != RIVET_MAC_OS_SKP) &&
+                   (cur == os_req_i)) begin
         if (sent_q != CNT_MAX) sent_q <= sent_q + 1'b1;
       end
 

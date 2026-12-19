@@ -207,6 +207,17 @@ module rivet_mac #(
   // so they reach u_pipe_adapter phase-aligned with map_tx_data.
   logic                             txdetectrx_d1, txdetectrx_d2;
   logic [LANES-1:0]                 txelecidle_d1, txelecidle_d2;
+  // Electrical Idle starts one cycle after the data it follows: the PHY
+  // does not send TxData while TxElecIdle is high, so the last EIOS word must
+  // go out first (4.2.4.2). It ends with the data. TxDetectRx follows the
+  // same rise, so it is never high without Electrical Idle (that is loopback).
+  logic [LANES-1:0]                 txelecidle_d3, txelecidle_pipe;
+  logic                             txdetectrx_d3, txdetectrx_pipe;
+  // 8b/10b only: at 128b/130b the EIOS is a whole block and the next cycle
+  // would start another.
+  wire ei_late = !rivet_pkg::rivet_pipe_block_rate(rate_d2);
+  assign txelecidle_pipe = txelecidle_d2 & (ei_late ? txelecidle_d3 : txelecidle_d2);
+  assign txdetectrx_pipe = txdetectrx_d2 & txdetectrx_d3;
   logic [LANES-1:0]                 rxpolarity_d1, rxpolarity_d2;
   logic [1:0]                       powerdown_d1,  powerdown_d2;
   logic [2:0]                       rate_d1,       rate_d2;
@@ -418,8 +429,10 @@ module rivet_mac #(
       rxstatus_d2    <= '0;
       txdetectrx_d1  <= 1'b0;
       txdetectrx_d2  <= 1'b0;
+      txdetectrx_d3  <= 1'b0;
       txelecidle_d1  <= {LANES{1'b1}};
       txelecidle_d2  <= {LANES{1'b1}};
+      txelecidle_d3  <= {LANES{1'b1}};
       rxpolarity_d1  <= '0;
       rxpolarity_d2  <= '0;
       powerdown_d1   <= RIVET_PIPE_P1;
@@ -446,8 +459,10 @@ module rivet_mac #(
       rxstatus_d2    <= rxstatus_d;
       txdetectrx_d1  <= txdetectrx;
       txdetectrx_d2  <= txdetectrx_d1;
+      txdetectrx_d3  <= txdetectrx_d2;
       txelecidle_d1  <= txelecidle;
       txelecidle_d2  <= txelecidle_d1;
+      txelecidle_d3  <= txelecidle_d2;
       rxpolarity_d1  <= rxpolarity;
       rxpolarity_d2  <= rxpolarity_d1;
       powerdown_d1   <= powerdown;
@@ -541,8 +556,8 @@ module rivet_mac #(
     .sym_tx_valid_i          (map_tx_valid),
     .sym_tx_os_i             (scr_tx_os),
     .sym_tx_start_i          (scr_tx_blk_start),
-    .txdetectrx_i            (txdetectrx_d2),
-    .txelecidle_i            (txelecidle_d2),
+    .txdetectrx_i            (txdetectrx_pipe),
+    .txelecidle_i            (txelecidle_pipe),
     .rxpolarity_i            (rxpolarity_d2),
     .powerdown_i             (powerdown_d2),
     .rate_i                  (rate_d2),

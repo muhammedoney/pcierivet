@@ -190,6 +190,7 @@ module rivet_ltssm #(
   logic [7:0]       remote_nfts_q, remote_nfts_d;
   logic [2:0]       rate_q,        rate_d;
   logic             speed_ei_q,    speed_ei_d;   // Electrical Idle after EIOS
+  logic             exit_eios_q,   exit_eios_d;  // Hot Reset done: EIOSs before Detect
   logic [LANES-1:0] phy_ack_q,     phy_ack_d;    // PhyStatus seen per lane
   logic             lane_rev_q,    lane_rev_d;   // full lane reversal sticky
   logic             speed_chg_done_q, speed_chg_done_d; // Speed executed this Recovery
@@ -359,6 +360,7 @@ module rivet_ltssm #(
     remote_nfts_d   = remote_nfts_q;
     rate_d          = rate_q;
     speed_ei_d      = speed_ei_q;
+    exit_eios_d     = 1'b0;
     phy_ack_d       = phy_ack_q;
     lane_rev_d      = lane_rev_q;
     speed_chg_done_d = speed_chg_done_q;
@@ -807,11 +809,15 @@ module rivet_ltssm #(
         link_pad_d      = 1'b0;
         lane_pad_d      = 1'b0;
         link_up_d       = 1'b0;
-        if (IS_DOWNSTREAM) begin
-          if (!hot_reset_req_i && timer_expired)
+        // Then an EIOS sequence before Electrical Idle in Detect.Quiet
+        // (4.2.4.2): two EIOSs, enough at either 8b/10b rate.
+        exit_eios_d = exit_eios_q ||
+                      (IS_DOWNSTREAM ? (!hot_reset_req_i && timer_expired) : timer_expired);
+        if (exit_eios_q) begin
+          os_req_o        = RIVET_MAC_OS_EIOS;
+          tx_train_ctrl_o = 8'h00;
+          if (os_sent_cnt_i >= 12'd2)
             state_d = RIVET_LTSSM_DETECT_QUIET;
-        end else if (timer_expired) begin
-          state_d = RIVET_LTSSM_DETECT_QUIET;
         end
       end
 
@@ -929,6 +935,8 @@ module rivet_ltssm #(
   assign state_change  = (state_d != state_q);
   assign capture_clr_o = state_change;
   assign os_cnt_clr_o  = state_change ||
+                         ((state_q == RIVET_LTSSM_HOT_RESET) && (exit_eios_d != exit_eios_q)) ||
+                         ((state_q == RIVET_LTSSM_DISABLED) && IS_DOWNSTREAM && link_disable_req_i) ||
                          ((state_q == RIVET_LTSSM_TX_L0S) &&
                           ((speed_ei_d != speed_ei_q) ||
                            (l0s_exit_d != l0s_exit_q))) ||
@@ -1015,6 +1023,7 @@ module rivet_ltssm #(
       remote_nfts_q   <= '0;
       rate_q          <= RIVET_PIPE_RATE_GEN1;
       speed_ei_q      <= 1'b0;
+      exit_eios_q     <= 1'b0;
       phy_ack_q       <= '0;
       lane_rev_q      <= 1'b0;
       speed_chg_done_q <= 1'b0;
@@ -1045,6 +1054,7 @@ module rivet_ltssm #(
       remote_nfts_q   <= remote_nfts_d;
       rate_q          <= rate_d;
       speed_ei_q      <= speed_ei_d;
+      exit_eios_q     <= exit_eios_d;
       phy_ack_q       <= phy_ack_d;
       lane_rev_q      <= lane_rev_d;
       speed_chg_done_q <= speed_chg_done_d;
