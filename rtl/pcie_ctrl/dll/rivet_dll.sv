@@ -16,14 +16,13 @@ module rivet_dll #(
   parameter int unsigned REPLAY_SLOT_BYTES = 4128,
   // RX frame cap. The bytes live in a word RAM, not a wide vector.
   parameter int unsigned RX_SLOT_BYTES     = 4128,
-  // Starts at push, and a new push reloads it, so it must cover a max
-  // frame already in the MAC plus the one just pushed. Collect is one
-  // 8-byte beat per pclk. Gen2 16-bit PIPE then shifts LANES*2 bytes
-  // per pclk. The pad is the ACK turnaround.
-  parameter int unsigned REPLAY_TIMER_CYC  =
-      2 * (((REPLAY_SLOT_BYTES + 7) / 8) +
-           ((REPLAY_SLOT_BYTES + (LANES * 2) - 1) / (LANES * 2))) + 256,
-  parameter int unsigned REPLAY_NUM_LIMIT  = 3,
+  // Replay timer in PCLKs. 0: the limit of Base 3.5.2.1 for the programmed
+  // Max_Payload_Size, the negotiated width and the rate
+  // (rivet_replay_limit_sym), recomputed as they change. Non-zero: fixed.
+  parameter int unsigned REPLAY_TIMER_CYC  = 0,
+  // REPLAY_NUM is 2 bits: the 4th replay without an Ack that advanced rolls
+  // it over, and the link retrains before that replay goes (3.5.2.1).
+  parameter int unsigned REPLAY_NUM_LIMIT  = 4,
   parameter int unsigned TL_DATA_W         = rivet_pkg::RIVET_TL_DLL_DATA_W,
   // TX beat width. 64 keeps the 8-byte transmitter. 128 streams 16
   // bytes. 256 streams 32 bytes, one Gen4 x4 pipe cycle.
@@ -39,6 +38,8 @@ module rivet_dll #(
   input  logic                              dll_rx_valid_i,
   output logic                              dll_rx_ready_o,
   input  rivet_pkg::rivet_mac_dll_sb_t      mac_to_dll_sb_i,
+  // Device Control Max_Payload_Size (encoding), for the replay timer limit.
+  input  logic [2:0]                        mps_i = 3'd0,
   output rivet_pkg::rivet_dll_mac_sb_t      dll_to_mac_sb_o,
 
   input  rivet_pkg::rivet_tl_dll_fc_sb_t    tl_to_dll_fc_i,
@@ -130,6 +131,14 @@ module rivet_dll #(
   logic        clear_replay;
 
   logic [15:0] timer_q;
+  logic [15:0] timer_load_q;  // the limit in PCLKs, registered
+  logic        tx_tlp_end;    // a TLP's last beat went to the MAC
+  // Only an Ack that acknowledges a TLP in the retry buffer resets
+  // REPLAY_NUM and restarts the replay timer (3.5.2.1); a repeated Ack does
+  // not. From the retry buffer (ack_new_o).
+  logic        ack_new;
+  logic        rep_ack_busy;  // acknowledged TLPs still being purged
+  logic        rep_ack_all;   // the Ack or Nak acknowledges every TLP held
   logic [3:0]  replay_num_q;
   logic        timer_en_q;
   logic        nak_storm_q;
@@ -176,6 +185,24 @@ module rivet_dll #(
   assign clear_replay = !mac_to_dll_sb_i.link_up;
   assign dec_ready    = 1'b1;
 
+  assign tx_tlp_end = dll_tx_valid_o && dll_tx_ready_i && dll_tx_beat_o.eop &&
+                      (dll_tx_beat_o.pkt_type == RIVET_MAC_PKT_TLP);
+
+  // Symbol Times to PCLKs at this rate (rivet_pipe_nsym), rounded up, plus
+  // 8 PCLKs: the timer starts as the TLP enters the MAC, a few PCLKs
+  // before its END is on the wire.
+  always_ff @(posedge pclk_i or negedge rst_ni) begin
+    if (!rst_ni)
+      timer_load_q <= 16'hFFFF;
+    else if (REPLAY_TIMER_CYC != 0)
+      timer_load_q <= REPLAY_TIMER_CYC[15:0];
+    else
+      timer_load_q <= 16'((rivet_replay_limit_sym(mps_i, {1'b0, mac_to_dll_sb_i.negotiated_width},
+                                                   mac_to_dll_sb_i.pipe_rate) +
+                             rivet_pipe_nsym(mac_to_dll_sb_i.pipe_rate) - 1) /
+                            rivet_pipe_nsym(mac_to_dll_sb_i.pipe_rate) + 8);
+  end
+
   assign ack_to_buf     = dec_valid && dec.crc_ok && (dec.kind == RIVET_DLLP_KIND_ACK);
   assign ack_seq_to_buf = dec.ack_seq;
   assign nak_pulse      = dec_valid && dec.crc_ok && (dec.kind == RIVET_DLLP_KIND_NAK);
@@ -212,13 +239,15 @@ module rivet_dll #(
       end else begin
         timer_exp_q <= 1'b0;
 
-        if (cap_v && cap_last && cap_r) begin
+        // Started by the last Symbol of a TLP, if not already running
+        // (3.5.2.1); a replay holds it and restarts it at its end, below.
+        if (tx_tlp_end && !timer_en_q && !rep_active && !ack_new) begin
           timer_en_q <= 1'b1;
-          timer_q    <= REPLAY_TIMER_CYC[15:0];
-        end else if (ack_to_buf) begin
+          timer_q    <= timer_load_q;
+        end else if (ack_new) begin
           replay_num_q <= '0;
           timer_en_q   <= 1'b1;
-          timer_q      <= REPLAY_TIMER_CYC[15:0];
+          timer_q      <= timer_load_q;
         end else if (rep_empty && timer_en_q) begin
           timer_en_q <= 1'b0;
           timer_q    <= '0;
@@ -227,7 +256,7 @@ module rivet_dll #(
           // run the timer again, so a lost ACK after a replay leads to
           // another replay and, past REPLAY_NUM_LIMIT, to Recovery.
           timer_en_q <= 1'b1;
-          timer_q    <= REPLAY_TIMER_CYC[15:0];
+          timer_q    <= timer_load_q;
         end else if (rep_active) begin
           timer_en_q <= 1'b0;
           timer_q    <= '0;
@@ -242,14 +271,16 @@ module rivet_dll #(
           end
         end
 
-        if (nak_pulse && !rep_empty) begin
-          replay_num_q <= replay_num_q + 4'd1;
-          if ((replay_num_q + 4'd1) >= REPLAY_NUM_LIMIT[3:0])
+        // A Nak that acknowledged TLPs reset REPLAY_NUM first, above. A Nak
+        // that acknowledged them all starts no replay and counts none.
+        if (nak_pulse && !rep_empty && !rep_ack_all) begin
+          replay_num_q <= (ack_new ? 4'd0 : replay_num_q) + 4'd1;
+          if (((ack_new ? 4'd0 : replay_num_q) + 4'd1) >= REPLAY_NUM_LIMIT[3:0])
             nak_storm_q <= 1'b1;
         end
 
         // Latch across the transmitter's CRC/emit. Cleared once replay runs.
-        if ((timer_exp_q || nak_pulse) && !rep_empty)
+        if ((timer_exp_q || (nak_pulse && !rep_ack_all)) && !rep_empty)
           replay_pend_q <= 1'b1;
         else if (replay_en || rep_empty)
           replay_pend_q <= 1'b0;
@@ -262,7 +293,10 @@ module rivet_dll #(
   // that lands during CRC or emit used to be dropped, and a replay that
   // started while a frame sat in ST_PUSH could never finish: push_ready
   // falls during replay, and replay_ready needs ST_IDLE.
-  assign replay_req = replay_pend_q && !rep_empty && !rep_active &&
+  // After the purge of what the Ack or Nak acknowledged: a Nak naming the
+  // last TLP sent leaves nothing to replay. Not while REPLAY_NUM has rolled
+  // over: the link retrains first, then the replay goes (3.5.2.1).
+  assign replay_req = replay_pend_q && !rep_empty && !rep_active && !rep_ack_busy && !nak_storm_q &&
                       tx_idle && (dl_state == RIVET_DL_ACTIVE) && !replay_en &&
                       mac_to_dll_sb_i.accept_dll_tlp;
 
@@ -493,7 +527,7 @@ module rivet_dll #(
     .cap_ex_valid_i  (cap_ex_v),
     .cap_ex0_i       (cap_ex0),
     .cap_ex1_i       (cap_ex1),
-    .ack_valid_i     (ack_to_buf),
+    .ack_valid_i     (ack_to_buf || nak_pulse),  // a Nak acknowledges up to its number too
     .ack_seq_i       (ack_seq_to_buf),
     .replay_start_i  (rep_start),
     .replay_active_o (rep_active),
@@ -506,7 +540,10 @@ module rivet_dll #(
     .replay_len_o    (rep_len),
     .full_o          (rep_full),
     .empty_o         (rep_empty),
-    .occupancy_o     (rep_occ)
+    .occupancy_o     (rep_occ),
+    .ack_new_o       (ack_new),
+    .ack_busy_o      (rep_ack_busy),
+    .ack_all_o       (rep_ack_all)
   );
 
   // DLLP req mux: ACK/NAK > TLP/replay silence > FC

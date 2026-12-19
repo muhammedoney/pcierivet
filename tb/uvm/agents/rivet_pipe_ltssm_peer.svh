@@ -86,6 +86,20 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   bit              dut_seq_any;
   bit              stats_dirty;
   int unsigned     st_nak_rx, st_nak_tx, st_resent, st_dut_dup;
+  // DUT replay timer (3.5.2.1): PCLK count, each TLP's END, the last Ack
+  // that advanced, and whether a Nak asked for the replay.
+  longint unsigned peer_cyc;
+  longint unsigned dut_tx_cyc[4096];
+  longint unsigned last_ack_cyc;
+  longint unsigned last_train_cyc;  // last PCLK the link was training
+  // REPLAY_NUM (3.5.2.1): replays since an Ack that advanced; the 4th rolls
+  // it over, and the link retrains before that replay goes.
+  int unsigned     rpl_noprog;
+  logic [11:0]     rpl_prev_seq;  // the last TLP sequence number received
+  bit              rpl_ts_since;
+  logic [11:0]     last_ack_seq;
+  bit              rpl_nak, rpl_run;
+  int unsigned     st_rpl_timed;
   int unsigned     st_ack_dropped, st_lcrc_bad, st_seq_dup, st_rx_accepted;
   int unsigned     st_skp_sent, st_cpld_auto;
 
@@ -213,6 +227,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_nak_tx", st_nak_tx);
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_resent", st_resent);
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_dut_dup", st_dut_dup);
+    uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_rpl_timed", st_rpl_timed);
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_ack_dropped", st_ack_dropped);
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_lcrc_bad", st_lcrc_bad);
     uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_seq_dup", st_seq_dup);
@@ -392,6 +407,40 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     return din;
   endfunction
 
+  // The first TLP of a replay no Nak asked for: the DUT's replay timer ran
+  // out. Timed from that TLP's END or the last Ack that advanced, whichever
+  // was later, it is at least the limit and at most twice it (3.5.2.1,
+  // -0%/+100%), plus the DUT's pipeline and the TLPs in progress. The limit
+  // is three times the Ack latency limit (Tables 3-4/3-5, in Symbol Times),
+  // here at 16-bit PIPE, two Symbols per PCLK. MPS from peer_dut_mps (128).
+  function automatic void dut_replay_timed(input logic [11:0] rx_seq);
+    int unsigned mps, ack_sym, lim, since;
+    longint unsigned start;
+    if (rpl_nak) begin
+      rpl_nak = 1'b0;
+      return;
+    end
+    mps = 128;
+    void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_dut_mps", mps));
+    if ((PW != 16) || (vif.rate > 3'd1) || !((peer_lanes == 1) || (peer_lanes == 4)) ||
+        !((mps == 128) || (mps == 256)))
+      return;
+    //               x1 128, x1 256, x4 128, x4 256
+    ack_sym = (vif.rate == 3'd1) ? ((peer_lanes == 1) ? ((mps == 128) ? 288 : 467)
+                                                      : ((mps == 128) ? 124 : 169))
+                                 : ((peer_lanes == 1) ? ((mps == 128) ? 237 : 416)
+                                                      : ((mps == 128) ?  73 : 118));
+    lim   = (3 * ack_sym) / 2;
+    start = (dut_tx_cyc[rx_seq] > last_ack_cyc) ? dut_tx_cyc[rx_seq] : last_ack_cyc;
+    since = int'(peer_cyc - start);
+    st_rpl_timed++;
+    // A retraining since then holds the timer: no upper bound.
+    if ((since < lim) || ((since > 2 * lim + 200) && (last_train_cyc < start)))
+      `uvm_error(get_type_name(),
+                 $sformatf("DUT replayed TLP %0d %0d PCLKs after its END or the last Ack, no Nak; replay timer limit %0d (allowed %0d-%0d)",
+                           rx_seq, since, lim, lim, 2 * lim + 200))
+  endfunction
+
   // st: 0 hunt, 1 TLP, 2 DLLP. First two TLP bytes are the sequence number.
   function automatic void dut_note_sym(
       input logic [7:0] sym,
@@ -417,13 +466,53 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         bit          acc;
         rx_seq = {b0[3:0], b1};
         acc = 1'b0;
+        // Every TLP the DUT sends, replays too, carries a good LCRC (3.5.2.1).
+        if ((cur_tlp.size() > 4) && (cur_tlp.size() <= 162)) begin
+          logic [8*160-1:0] crc_in;
+          logic [31:0]      lcrc_exp, lcrc_got;
+          int unsigned      nb;
+          nb     = cur_tlp.size() - 4;
+          crc_in = '0;
+          crc_in[7:0]  = b0;
+          crc_in[15:8] = b1;
+          for (int unsigned i = 0; i < nb; i++) crc_in[8*(2+i) +: 8] = cur_tlp[i];
+          lcrc_exp = rivet_pkg::rivet_lcrc32_calc(crc_in, 2 + nb);
+          lcrc_got = {cur_tlp[nb+3], cur_tlp[nb+2], cur_tlp[nb+1], cur_tlp[nb]};
+          if ((lcrc_got !== lcrc_exp) && (rx_seq < rx_tlps.size()) && (rx_tlps[rx_seq].size() == nb)) begin
+            for (int unsigned i = 0; i < nb; i++)
+              if (rx_tlps[rx_seq][i] !== cur_tlp[i])
+                `uvm_info(get_type_name(), $sformatf("DUT TLP %0d sent again, byte %0d: %02h, first sent %02h", rx_seq, i, cur_tlp[i], rx_tlps[rx_seq][i]), UVM_LOW)
+          end
+          if (lcrc_got !== lcrc_exp)
+            `uvm_error(get_type_name(),
+                       $sformatf("DUT TLP %0d (%s) with a bad LCRC %08h (expected %08h), %0d bytes", rx_seq,
+                                 (dut_seq_any && (rx_seq <= dut_max_seq)) ? "a replay" : "first sent", lcrc_got, lcrc_exp, nb))
+        end
         // A sequence number already seen is a replay. Only the next
         // expected number is accepted; the ACK names the last accepted one.
         if (dut_seq_any && (rx_seq <= dut_max_seq)) begin
           st_dut_dup++;
+          // A replay starts again from the oldest TLP: a sequence number not
+          // above the last one received starts another, even back to back.
+          if (!rpl_run || (rx_seq <= rpl_prev_seq)) begin
+            dut_replay_timed(rx_seq);
+            if (++rpl_noprog == 4) begin
+              rpl_noprog = 0;
+              if (!rpl_ts_since)
+                `uvm_error(get_type_name(),
+                           $sformatf("DUT replayed TLP %0d, the 4th replay without an Ack that advanced, and no retraining before it", rx_seq))
+            end
+            rpl_ts_since = 1'b0;
+          end
+          dut_tx_cyc[rx_seq] = peer_cyc;
+          rpl_run = 1'b1;
           // A replay was seen: stop withholding ACKs.
           uvm_config_db#(bit)::set(null, "*", "peer_ack_drop_until_dup", 1'b0);
+        end else begin
+          dut_tx_cyc[rx_seq] = peer_cyc;
+          rpl_run = 1'b0;
         end
+        rpl_prev_seq = rx_seq;
         if (!dut_seq_any || (rx_seq > dut_max_seq))
           dut_max_seq = rx_seq;
         dut_seq_any = 1'b1;
@@ -743,6 +832,10 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     int unsigned dut_skp_gap;   // DUT TX symbol times since its last SKP (training)
     bit          dut_skp_err;
     int unsigned dut_eios_run;  // whole EIOSs the DUT sent in a row (lane 0)
+    int unsigned dut_ts_pos;    // DUT TS on lane 0: Symbol index after COM
+    logic [7:0]  dut_ts_rate;   // its Rate ID (Symbol 4)
+    bit          dut_ts1_spd;   // a DUT TS1 with speed_change since L0
+    bit          dut_spd_err;
     int unsigned dut_eios_pos;  // symbols into the EIOS in progress, 0 outside
     bit          dut_ei_q;      // lane 0 TxElecIdle last cycle
     int unsigned skp_cnt;
@@ -797,6 +890,9 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     resend_armed = 1'b0; dut_dllp_type = 8'h00; dut_nak_seen = 1'b0;
     dut_next_seq = '0; dut_max_seq = '0; dut_seq_any = 1'b0;
     st_nak_rx = 0; st_nak_tx = 0; st_resent = 0; st_dut_dup = 0;
+    peer_cyc = 0; last_ack_cyc = 0; last_train_cyc = 0; last_ack_seq = 12'hFFF;
+    rpl_nak = 1'b0; rpl_run = 1'b0; st_rpl_timed = 0;
+    rpl_noprog = 0; rpl_ts_since = 1'b0; rpl_prev_seq = 12'h000;
     st_ack_dropped = 0; st_lcrc_bad = 0; st_seq_dup = 0; st_rx_accepted = 0;
     publish_stats();
     stats_dirty = 1'b0;
@@ -858,6 +954,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     dut_eios_run = 0;
     dut_eios_pos = 0;
     dut_ei_q     = 1'b1;
+    dut_ts_pos = 0; dut_ts_rate = 8'h00; dut_ts1_spd = 1'b0; dut_spd_err = 1'b0;
     void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_skp_interval", skp_interval));
     skp_cnt  = 0;
     skp_left = 0;
@@ -866,6 +963,11 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     tlp_ends  = 0;
 
     forever begin
+      peer_cyc++;
+      if (phase_q != P_IDLE) begin
+        last_train_cyc = peer_cyc;
+        rpl_ts_since   = 1'b1;
+      end
       @(posedge vif.pclk);
       g3_frame_beat = 1'b0;
       // Gen3 is four symbols. Gen4 is eight. Both use the length-prefixed frame.
@@ -968,6 +1070,28 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           dut_eios_pos = 0;
         end
       end
+      // A speed change starts in Recovery.RcvrLock: the DUT sets speed_change
+      // in its TS1s before any TS2 carries it (4.2.6.4.1). 8b/10b, lane 0.
+      if (!g3_wire && (PW == 16)) begin
+        if (phase_q == P_IDLE) dut_ts1_spd = 1'b0;
+        for (s = 0; s < 2; s++) begin
+          if (vif.txdatak[s] && (vif.txdata[8*s +: 8] == SYM_COM)) begin
+            dut_ts_pos = 0;
+          end else if (dut_ts_pos < 15) begin
+            dut_ts_pos++;
+            if (dut_ts_pos == 4) dut_ts_rate = vif.txdata[8*s +: 8];
+            if ((dut_ts_pos == 6) && !vif.txdatak[s] && dut_ts_rate[7]) begin
+              if (vif.txdata[8*s +: 8] == SYM_TS1_ID)
+                dut_ts1_spd = 1'b1;
+              else if ((vif.txdata[8*s +: 8] == SYM_TS2_ID) && !dut_ts1_spd && !dut_spd_err) begin
+                dut_spd_err = 1'b1;
+                `uvm_error(get_type_name(),
+                           "DUT set speed_change in a TS2 and in none of its TS1s before it (4.2.6.4.1)")
+              end
+            end
+          end
+        end
+      end
       dut_ei_q = vif.txelecidle[0];
 
       send_ts2      = (phase_q == P_TS2_PAD) || (phase_q == P_TS2_CFG);
@@ -976,6 +1100,13 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       send_os       = peer_active && (phase_q != P_IDLE);
       // Advertise Gen2, or 8 GT/s when peer_gen3. Speed-change bit in Recovery TS.
       peer_rate_byte = peer_gen4 ? 8'h1E : (peer_gen3 ? 8'h0E : PEER_RATE);
+      // peer_adv_gen1: advertise 2.5 GT/s only (a downshift, 4.2.6.4.3).
+      begin
+        bit adv_g1;
+        adv_g1 = 1'b0;
+        void'(uvm_config_db#(bit)::get(null, "*", "peer_adv_gen1", adv_g1));
+        if (adv_g1) peer_rate_byte = 8'h02;
+      end
       if ((speed_change_enable || peer_gen3 || peer_gen4) && send_os && !send_link_pad && !plain_rec)
         peer_rate_byte = peer_rate_byte | 8'h80;
       peer_train_byte = 8'h00;
@@ -1225,13 +1356,23 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         end
         void'(uvm_config_db#(bit)::get(null, "*", "peer_nak_go", nak_go));
         if (nak_go) begin
-          // Reject the TLP just received: roll the accept point back to it
-          // and NAK the one before, so the DUT replays from that TLP.
-          dut_next_seq = ack_seq;
-          if (st_rx_accepted != 0) st_rx_accepted--;
-          fc_wire = rivet_dllp_util::pack_nak_wire(ack_seq - 12'd1);
+          bit nak_own;
+          nak_own = 1'b0;
+          void'(uvm_config_db#(bit)::get(null, "*", "peer_nak_own", nak_own));
+          if (nak_own) begin
+            // peer_nak_own: a Nak naming the TLP just accepted. It
+            // acknowledges every TLP and leaves nothing to replay.
+            fc_wire = rivet_dllp_util::pack_nak_wire(ack_seq);
+          end else begin
+            // Reject the TLP just received: roll the accept point back to it
+            // and NAK the one before, so the DUT replays from that TLP.
+            dut_next_seq = ack_seq;
+            if (st_rx_accepted != 0) st_rx_accepted--;
+            fc_wire = rivet_dllp_util::pack_nak_wire(ack_seq - 12'd1);
+          end
           uvm_config_db#(bit)::set(null, "*", "peer_nak_go", 1'b0);
           st_nak_tx++;
+          rpl_nak = 1'b1;
           stats_dirty  = 1'b1;
           fc_sym       = 0;
           fc_sending   = 1'b1;
@@ -1246,8 +1387,26 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           st_ack_dropped++;
           stats_dirty = 1'b1;
           ack_pending = 1'b0;
+          // peer_ack_stale: send the last Ack again in place of the dropped
+          // one; it acknowledges nothing new.
+          begin
+            bit stale;
+            stale = 1'b0;
+            void'(uvm_config_db#(bit)::get(null, "*", "peer_ack_stale", stale));
+            if (stale) begin
+              fc_wire      = rivet_dllp_util::pack_ack_wire(last_ack_seq);
+              fc_sym       = 0;
+              fc_sending   = 1'b1;
+              ack_inflight = 1'b1;
+            end
+          end
         end else begin
           fc_wire      = rivet_dllp_util::pack_ack_wire(ack_seq);
+          if (ack_seq != last_ack_seq) begin
+            last_ack_seq = ack_seq;
+            last_ack_cyc = peer_cyc;
+            rpl_noprog   = 0;
+          end
           fc_sym       = 0;
           fc_sending   = 1'b1;
           ack_inflight = 1'b1;

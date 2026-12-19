@@ -23,6 +23,8 @@ class rivet_dl_fault_vseq extends uvm_sequence;
   int unsigned burst_n          = 8;
   int unsigned burst_dw         = 16;
   int unsigned ack_drop         = 2;
+  int unsigned roll_n           = 1;   // F_REPLAY_ROLL: retrains to withhold ACKs through
+  bit          expect_replay    = 1;   // F_NAK_RX: 0 when the Nak leaves nothing to replay
 
   // Results the test reads after the sequence ends.
   int unsigned recovery_entries;
@@ -205,13 +207,13 @@ class rivet_dl_fault_vseq extends uvm_sequence;
             rq_wr.tag        = 8'h40;
             rq_wr.start(p_sequencer.rq_sqr);
             if (fault == F_REPLAY_ROLL) begin
-              // Withhold every ACK until REPLAY_NUM rolls over and the DUT
-              // retrains, then let ACKs through again.
-              for (int unsigned c = 0; (c < 200_000) && (recovery_entries == 0); c++)
+              // Withhold every ACK until REPLAY_NUM has rolled over and the DUT
+              // has retrained roll_n times, then let ACKs through again.
+              for (int unsigned c = 0; (c < 200_000) && (recovery_entries < roll_n); c++)
                 @(posedge status_vif.pclk);
               uvm_config_db#(int unsigned)::set(null, "*", "peer_ack_drop_n", 0);
-              if (recovery_entries == 0)
-                `uvm_error(get_type_name(), "No Recovery after withholding every ACK")
+              if (recovery_entries < roll_n)
+                `uvm_error(get_type_name(), $sformatf("%0d Recovery entries after withholding every ACK, expected %0d", recovery_entries, roll_n))
             end
             // Every TLP must be accepted by the peer, in order, with the
             // replays the fault forces.
@@ -220,8 +222,10 @@ class rivet_dl_fault_vseq extends uvm_sequence;
               `uvm_error(get_type_name(),
                 $sformatf("Peer accepted %0d of %0d DUT TLPs",
                           peer_stat("peer_stat_rx_accepted"), n))
-            wait_stat("peer_stat_dut_dup", 1, 20_000, ok);
-            if (!ok) `uvm_error(get_type_name(), "DUT never replayed a TLP")
+            if (expect_replay) begin
+              wait_stat("peer_stat_dut_dup", 1, 20_000, ok);
+              if (!ok) `uvm_error(get_type_name(), "DUT never replayed a TLP")
+            end
           end
         endcase
         repeat (post_cycles) @(posedge status_vif.pclk);

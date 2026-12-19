@@ -42,7 +42,13 @@ module rivet_dll_replay #(
 
   output logic        full_o,
   output logic        empty_o,
-  output logic [15:0] occupancy_o
+  output logic [15:0] occupancy_o,
+  // ack_valid_i acknowledges the oldest TLP held, which no earlier Ack did
+  output logic        ack_new_o,
+  // TLPs an Ack or Nak acknowledged are still being purged
+  output logic        ack_busy_o,
+  // ack_valid_i acknowledges every whole TLP held: a Nak then replays nothing
+  output logic        ack_all_o
 );
 
   localparam int unsigned IDX_W  = (TLP_SLOTS <= 1) ? 1 : $clog2(TLP_SLOTS);
@@ -89,6 +95,14 @@ module rivet_dll_replay #(
   assign head_ack    = ack_live && (count_q != 16'd0) && valid_q[rd_q] &&
                        seq_acked(seq_q[rd_q], ack_seq_eff);
 
+  // Past the Ack still being purged, if any: captures take the buffer before
+  // a purge, so under traffic an Ack can arrive while the last one waits.
+  assign ack_new_o   = ack_valid_i && (count_q != 16'd0) && valid_q[rd_q] &&
+                       seq_acked(seq_q[rd_q], ack_seq_i) &&
+                       (!ack_hold_q || ((ack_seq_i != ack_seq_q) && seq_acked(ack_seq_q, ack_seq_i)));
+  assign ack_busy_o  = head_ack;
+  assign ack_all_o   = ack_valid_i && (count_q != 16'd0) && !filling_q &&
+                       seq_acked(seq_q[wr_q - 1'b1], ack_seq_i);
   assign full_o      = full_q;
   assign empty_o     = (count_q == 16'd0);
   assign occupancy_o = count_q;
@@ -178,7 +192,11 @@ module rivet_dll_replay #(
         ack_hold_d = 1'b1;
         ack_seq_d  = ack_seq_i;
       end
-      purge_d = head_ack && !(cap_fire && cap_last_i);
+      // Not the TLP a replay is at: the transmitter reads its words until its
+      // last beat (replay_ready_i), and a slot purged as the replay reaches
+      // it would move replay_idx_q under it. The held Ack purges it after.
+      purge_d = head_ack && !(cap_fire && cap_last_i) &&
+                !(replay_active_q && (rd_q == replay_idx_q));
 
       if (cap_fire && cap_last_i) begin
         valid_q[wr_q] <= 1'b1;

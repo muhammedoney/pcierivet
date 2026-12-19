@@ -1,7 +1,8 @@
 // Copyright 2026 Rivet contributors
 // SPDX-License-Identifier: Apache-2.0
 // L0 @ Gen1 → Recovery.Speed → L0 @ Gen2, then a second Recovery with peer
-// speed-change → Recovery.Speed → L0 @ Gen1 (Gen2→Gen1 downshift).
+// speed-change and both still at 5.0 GT/s → Recovery.Speed → L0 @ Gen2, then
+// a third with the peer advertising 2.5 GT/s only → L0 @ Gen1 (downshift).
 
 class rivet_recovery_downshift_vseq extends uvm_sequence;
   `uvm_object_utils(rivet_recovery_downshift_vseq)
@@ -99,8 +100,23 @@ class rivet_recovery_downshift_vseq extends uvm_sequence;
 
     repeat (hold_l0_cycles) @(posedge status_vif.pclk);
 
-    // Gen2 → Gen1 (second Recovery; peer still sets speed-change)
+    // A speed change at 5.0 GT/s with both sides still advertising it: the
+    // highest common rate is 5.0 GT/s, so the link stays there (4.2.6.4.3).
+    recovery_to_rate("same", 3'd1, prev);
+    `uvm_info(get_type_name(), "Recovery.Speed Gen2→Gen2 OK", UVM_LOW)
+
+    repeat (hold_l0_cycles) @(posedge status_vif.pclk);
+
+    // Gen2 → Gen1: the partner now advertises 2.5 GT/s only.
+    uvm_config_db#(bit)::set(null, "*", "peer_adv_gen1", 1'b1);
     recovery_to_rate("down", 3'd0, prev);
+    uvm_config_db#(bit)::set(null, "*", "peer_adv_gen1", 1'b0);
+
+    repeat (hold_l0_cycles) @(posedge status_vif.pclk);
+
+    // Gen1 → Gen2 again: the partner advertises 5.0 GT/s again in its TS1s.
+    recovery_to_rate("up2", 3'd1, prev);
+    `uvm_info(get_type_name(), "Recovery.Speed Gen1→Gen2 after the downshift OK", UVM_LOW)
     `uvm_info(get_type_name(), "Recovery.Speed Gen2→Gen1 downshift OK", UVM_LOW)
   endtask
 endclass : rivet_recovery_downshift_vseq

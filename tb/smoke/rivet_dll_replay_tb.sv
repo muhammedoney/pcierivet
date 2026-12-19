@@ -24,6 +24,7 @@ module rivet_dll_replay_tb;
   logic full, empty;
   logic [15:0] occ;
 
+  logic ack_new, ack_busy, ack_all;  // not checked here: the UVM DL tests cover them
   rivet_dll_replay #(.TLP_SLOTS(SLOTS), .SLOT_BYTES(BYTES)) u_dut (
     .clk_i(clk), .rst_ni(rst_n), .clear_i(clear),
     .cap_valid_i(cap_v), .cap_ready_o(cap_r),
@@ -35,7 +36,7 @@ module rivet_dll_replay_tb;
     .replay_ready_i(replay_r), .replay_seq_o(replay_seq),
     .replay_word_idx_i(replay_idx), .replay_word_o(replay_word),
     .replay_len_o(replay_len),
-    .full_o(full), .empty_o(empty), .occupancy_o(occ)
+    .full_o(full), .empty_o(empty), .occupancy_o(occ), .ack_new_o(ack_new), .ack_busy_o(ack_busy), .ack_all_o(ack_all)
   );
 
   initial clk = 1'b0;

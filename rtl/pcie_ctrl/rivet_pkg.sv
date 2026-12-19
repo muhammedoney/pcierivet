@@ -140,6 +140,31 @@ package rivet_pkg;
     return 2;
   endfunction
 
+  // Replay timer limit (Base 3.5.2.1): three times the Ack latency limit of
+  // Tables 3-4/3-5, in Symbol Times. Ack latency = (Max_Payload_Size + 28) x
+  // AckFactor / Link Width + Internal Delay, rounded down. AckFactor 1.4 at
+  // x1-x4 up to 256 bytes, 1.0 above; x8 2.5, 1.5, then 1.0. Internal Delay
+  // 19 Symbol Times at 2.5 GT/s, 70 at 5.0 GT/s (these reproduce the tables);
+  // 115 at 8.0 and 200 at 16.0 GT/s. mps is the Device Control encoding.
+  function automatic int unsigned rivet_replay_limit_sym(input logic [2:0] mps,
+                                                         input logic [3:0] width,
+                                                         input logic [2:0] rate);
+    // A width between the PCIe ones counts as the next narrower; constant
+    // divisors only.
+    int unsigned bytes, af10, idelay, lat;
+    bytes  = 128 << ((mps > 3'd5) ? 3'd5 : mps);
+    if (width >= 4'd8)      af10 = (bytes == 128) ? 25 : (bytes == 256) ? 15 : 10;
+    else                    af10 = (bytes <= 256) ? 14 : 10;
+    idelay = (rate == RIVET_PIPE_RATE_GEN4) ? 200 :
+             (rate == RIVET_PIPE_RATE_GEN3) ? 115 :
+             (rate == RIVET_PIPE_RATE_GEN2) ? 70 : 19;
+    if (width >= 4'd8)      lat = ((bytes + 28) * af10) / 80;
+    else if (width >= 4'd4) lat = ((bytes + 28) * af10) / 40;
+    else if (width >= 4'd2) lat = ((bytes + 28) * af10) / 20;
+    else                    lat = ((bytes + 28) * af10) / 10;
+    return 3 * (lat + idelay);
+  endfunction
+
   // TS Training Control (Symbol 5) bit positions.
   localparam int unsigned RIVET_TS_TC_HOT_RESET  = 0;
   localparam int unsigned RIVET_TS_TC_DISABLE    = 1;

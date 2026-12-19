@@ -52,6 +52,7 @@ module rivet_tl_cfg_tb;
     .cfg_mgmt_debug_access_i(1'b0),
     .bar0_base_o(bar0_base), .bar0_mask_o(bar0_mask), .bar0_mem_en_o(bar0_mem_en),
     .bus_master_en_o(bus_master_en),
+    .max_payload_o(),
     .primary_bus_o(), .msi_enable_o(), .msi_addr_o(), .msi_data_o(),
     .aer_set_cor_i(1'b0), .aer_set_nonfatal_i(1'b0), .ur_detected_i(ur_event), .poison_detected_i(poison_event),
     .slot_pwr_valid_i(sp_v), .slot_pwr_value_i(8'hA5), .slot_pwr_scale_i(2'd1),

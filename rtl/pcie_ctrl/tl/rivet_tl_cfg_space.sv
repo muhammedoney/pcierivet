@@ -39,6 +39,7 @@ module rivet_tl_cfg_space #(
   output logic [31:0] bar0_mask_o,
   output logic        bar0_mem_en_o,
   output logic        bus_master_en_o,
+  output logic [2:0]  max_payload_o,   // Device Control Max_Payload_Size
   // Type 1 primary bus. Type 0 stays 0.
   output logic [7:0]  primary_bus_o,
 
@@ -277,6 +278,7 @@ module rivet_tl_cfg_space #(
   assign bar0_mask_o     = RIVET_CFG_BAR0_MASK;
   assign bar0_mem_en_o   = sh_cmd_q[1]; // Command.Memory Space Enable
   assign bus_master_en_o = sh_cmd_q[2]; // Command.Bus Master Enable
+  assign max_payload_o   = sh_dev_q[7:5];
   assign primary_bus_o   = sh_pri_q;
   assign msi_enable_o    = sh_msi_ctrl_q[16]; // Message Control.MSI Enable
   assign msi_addr_o      = sh_msi_addr_q;

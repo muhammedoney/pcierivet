@@ -103,8 +103,12 @@ module rivet_dll_tlp_tx #(
   assign start_rp = (state_q == ST_IDLE) && pref_q && replay_en_i &&
                     replay_valid_i && !cap_pend_q && (acc_n_q == 6'd0);
 
+  // The retry RAM reads one cycle late. In ST_EMIT, word_idx_q - 1 is the
+  // word the next accepted beat loads: keep it addressed until that beat
+  // goes, so a stalled beat (a SKP, say) does not skip a word.
   assign replay_word_idx_o = start_rp ? 16'd1 :
-                             ((state_q == ST_EMIT) ? word_idx_q : 16'd0);
+                             (state_q != ST_EMIT) ? 16'd0 :
+                             (beat_valid_o && beat_ready_i) ? word_idx_q : (word_idx_q - 16'd1);
 
   assign replay_ready_o = (state_q == ST_EMIT) && beat_valid_o && beat_ready_i &&
                           beat_o.eop;

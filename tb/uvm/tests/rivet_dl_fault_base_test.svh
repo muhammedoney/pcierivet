@@ -8,6 +8,8 @@ class rivet_dl_fault_base_test extends rivet_base_test;
 
   rivet_dl_fault_vseq::fault_e fault = rivet_dl_fault_vseq::F_LCRC;
   int unsigned ack_drop = 2;
+  int unsigned roll_n   = 1;
+  bit          expect_replay = 1;
   rivet_dl_fault_vseq vseq;
 
   function new(string name, uvm_component parent);
@@ -50,6 +52,8 @@ class rivet_dl_fault_base_test extends rivet_base_test;
     vseq = rivet_dl_fault_vseq::type_id::create("dl_fault_vseq");
     vseq.fault    = fault;
     vseq.ack_drop = ack_drop;
+    vseq.roll_n   = roll_n;
+    vseq.expect_replay = expect_replay;
     fork
       forever begin
         @(posedge sv.pclk);
@@ -71,6 +75,11 @@ class rivet_dl_fault_base_test extends rivet_base_test;
       rivet_dl_fault_vseq::F_ACK_LOST:    begin need = 5'b01000; never = 5'b00111; end
       rivet_dl_fault_vseq::F_REPLAY_ROLL: begin need = 5'b11000; never = 5'b00111; end
     endcase
+    // A Nak that acknowledged every TLP: no replay at all.
+    if (!expect_replay) begin
+      need  = need & ~5'b01000;
+      never = never | 5'b01000;
+    end
     `uvm_info(get_type_name(), $sformatf("dbg_dl_event_o pulses: lcrc=%0d nak_tx=%0d nak_rx=%0d replay=%0d roll=%0d",
               dl_cnt[0], dl_cnt[1], dl_cnt[2], dl_cnt[3], dl_cnt[4]), UVM_LOW)
     for (int b = 0; b < 5; b++) begin

@@ -357,6 +357,7 @@ module rivet_pcie_ctrl #(
     .space_debug_access_o         (mgmt_p_debug)
   );
 
+  logic [2:0] max_payload;  // Device Control Max_Payload_Size, for the replay timer
   rivet_tl_cfg_space #(.MODE(MODE)) u_cfg_space (
     .clk_i                        (pclk),
     .rst_ni                       (pclk_rst_sync_n),
@@ -382,6 +383,7 @@ module rivet_pcie_ctrl #(
     .bar0_mask_o                  (bar0_mask),
     .bar0_mem_en_o                (bar0_mem_en),
     .bus_master_en_o              (bus_master_en),
+    .max_payload_o                (max_payload),
     .primary_bus_o                (primary_bus),
     .msi_enable_o                 (msi_enable_p),
     .msi_addr_o                   (msi_addr_p),
@@ -1227,6 +1229,7 @@ module rivet_pcie_ctrl #(
     .dll_to_tl_fc_i     (dll_to_tl_fc)
   );
 
+
   rivet_dll #(
     .LANES           (LANES),
     .PIPE_DATA_WIDTH (PIPE_DATA_WIDTH),
@@ -1242,6 +1245,7 @@ module rivet_pcie_ctrl #(
     .dll_rx_valid_i (dll_rx_valid),
     .dll_rx_ready_o (dll_rx_ready),
     .mac_to_dll_sb_i (mac_to_dll_sb),
+    .mps_i          (max_payload),
     .dll_to_mac_sb_o (dll_to_mac_sb),
     .tl_to_dll_fc_i (tl_to_dll_fc),
     .dll_to_tl_fc_o (dll_to_tl_fc),

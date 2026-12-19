@@ -180,6 +180,8 @@ package rivet_uvm_pkg;
   `include "tests/smoke_dl_seq_dup_gen2_x4.svh"
   `include "tests/smoke_dl_nak_rx_gen2_x4.svh"
   `include "tests/smoke_dl_ack_lost_gen2_x4.svh"
+  `include "tests/smoke_dl_ack_stale_gen2_x4.svh"
+  `include "tests/smoke_dl_nak_own_gen2_x4.svh"
   `include "tests/smoke_dl_replay_roll_gen2_x4.svh"
   `include "tests/rivet_phy_base_test.svh"
   `include "tests/smoke_lane_skew_gen2_x4.svh"

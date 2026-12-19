@@ -19,6 +19,8 @@ class smoke_dl_ack_lost_gen2_x4 extends rivet_dl_fault_base_test;
       `uvm_error(get_type_name(), "Peer dropped no ACKs")
     if (peer_stat("peer_stat_dut_dup") < 1)
       `uvm_error(get_type_name(), "DUT did not replay on timer expiry")
+    if (peer_stat("peer_stat_rpl_timed") < 1)
+      `uvm_error(get_type_name(), "No replay timer expiry was timed (3.5.2.1)")
     if (peer_stat("peer_stat_rx_accepted") != vseq.burst_n)
       `uvm_error(get_type_name(), $sformatf("Peer accepted %0d TLPs, expected %0d", peer_stat("peer_stat_rx_accepted"), vseq.burst_n))
     if (vseq.recovery_entries != 0)

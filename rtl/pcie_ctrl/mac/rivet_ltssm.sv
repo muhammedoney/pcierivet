@@ -194,6 +194,7 @@ module rivet_ltssm #(
   logic [LANES-1:0] phy_ack_q,     phy_ack_d;    // PhyStatus seen per lane
   logic             lane_rev_q,    lane_rev_d;   // full lane reversal sticky
   logic             speed_chg_done_q, speed_chg_done_d; // Speed executed this Recovery
+  logic             spd_same_q, spd_same_d;  // Recovery.Speed kept the rate: no PhyStatus
   logic [7:0]       eq_preset_q;
   logic             l0s_exit_q,    l0s_exit_d;   // Tx_L0s exit (FTS) sub-phase
   logic             tx_hot_reset_q, tx_hot_reset_d; // Downstream is sending Hot Reset
@@ -285,11 +286,13 @@ module rivet_ltssm #(
   // Gen3 → 16.0 GT/s when GEN supports it and the partner advertises bit 4.
   wire want_gen4 = SPEED_CHANGE_EN && (GEN >= 4) && !speed_chg_done_q &&
                    (rate_q == RIVET_PIPE_RATE_GEN3) && remote_gen4_ok;
-  // Gen2 → Gen1 when both sides request a change while running at 5.0 GT/s
-  // and the partner still advertises Gen2. A Gen3 advertisement wins instead.
+  // At 5.0 GT/s this side asks for no change of its own: it follows a
+  // partner that sets speed_change (4.2.6.4.1). Recovery.Speed then takes
+  // the highest rate both advertise: 5.0 GT/s again, or 2.5 GT/s once the
+  // partner advertises only that (4.2.6.4.3). A Gen3 advertisement wins.
   wire want_downshift = SPEED_CHANGE_EN && (GEN >= 2) && !speed_chg_done_q &&
-                        (rate_q == RIVET_PIPE_RATE_GEN2) && remote_gen2_ok &&
-                        !want_gen3;
+                        (rate_q == RIVET_PIPE_RATE_GEN2) &&
+                        rx_rate_id_i[RIVET_TS_RATE_SPEED_CHANGE_BIT] && !want_gen3;
   wire in_rec_ts = (state_q == RIVET_LTSSM_RECOVERY_RCVRLOCK) ||
                    (state_q == RIVET_LTSSM_RECOVERY_RCVRCFG);
   wire mutual_speed_chg = (want_speed_chg || want_downshift || want_gen3 ||
@@ -364,6 +367,7 @@ module rivet_ltssm #(
     phy_ack_d       = phy_ack_q;
     lane_rev_d      = lane_rev_q;
     speed_chg_done_d = speed_chg_done_q;
+    spd_same_d       = spd_same_q;
     l0s_exit_d      = l0s_exit_q;
     tx_hot_reset_d  = tx_hot_reset_q;
     tx_disable_d    = tx_disable_q;
@@ -720,6 +724,11 @@ module rivet_ltssm #(
         if (ts1_link_any_i || ts1_lane_any_i || ts2_cfg_any_i ||
             ts1_pad_any_i || ts2_pad_any_i)
           rx_seen_d = 1'b1;
+        // The partner's data rates as it advertises them now: a partner
+        // back from a downshift asks for the higher rate again here.
+        // 8b/10b only: at 128b/130b the rate is not decoded here.
+        if ((ts1_link_any_i || ts1_lane_any_i || ts2_cfg_any_i) && !rivet_pipe_block_rate(rate_q))
+          remote_rate_d = rx_rate_id_i;
         // Upstream reacts to a received Hot Reset / Disable bit. Downstream
         // originates those bits and must not take the same entries.
         if (!IS_DOWNSTREAM && rx_hot_reset)
@@ -738,6 +747,9 @@ module rivet_ltssm #(
         lane_pad_d = 1'b0;
         if (ts2_cfg_any_i || ts2_pad_any_i)
           rx_seen_d = 1'b1;
+        // The partner's data rates now, for Recovery.Speed (8b/10b).
+        if (ts2_cfg_any_i && !rivet_pipe_block_rate(rate_q))
+          remote_rate_d = rx_rate_id_i;
         if (!IS_DOWNSTREAM && rx_hot_reset)
           state_d = RIVET_LTSSM_HOT_RESET;
         else if (!IS_DOWNSTREAM && rx_disable)
@@ -762,23 +774,29 @@ module rivet_ltssm #(
           os_req_o = RIVET_MAC_OS_EIOS;
           if (os_sent_cnt_i >= 12'd2) begin
             speed_ei_d = 1'b1;
-            // Gen3 → 16.0 GT/s, else Gen2 → 8.0 GT/s, else Gen2 → Gen1,
-            // else Gen1 → Gen2.
+            // Gen3 → 16.0 GT/s, else Gen2 → 8.0 GT/s; at 8.0 or 16.0 GT/s
+            // otherwise the same rate; else the highest 8b/10b rate both
+            // advertised in Recovery.RcvrCfg.
             if (want_gen4)
               rate_d = RIVET_PIPE_RATE_GEN4;
             else if (want_gen3)
               rate_d = RIVET_PIPE_RATE_GEN3;
-            else if (rate_q == RIVET_PIPE_RATE_GEN2)
-              rate_d = RIVET_PIPE_RATE_GEN1;
-            else
+            else if (rivet_pipe_block_rate(rate_q))
+              rate_d = rate_q;
+            else if (remote_gen2_ok)
               rate_d = RIVET_PIPE_RATE_GEN2;
+            else
+              rate_d = RIVET_PIPE_RATE_GEN1;
             speed_chg_done_d = 1'b1;
             phy_ack_d  = '0;
+            spd_same_d = (rate_d == rate_q);
           end
         end else begin
           os_req_o  = RIVET_MAC_OS_NONE;
           phy_ack_d = phy_ack_q | (phystatus_i & lane_en_q);
-          if (((phy_ack_d & lane_en_q) == lane_en_q) && spd_ei_done)
+          // A PHY reports a rate change on PhyStatus; at the same rate
+          // there is none to wait for.
+          if ((spd_same_q || ((phy_ack_d & lane_en_q) == lane_en_q)) && spd_ei_done)
             state_d = ((rate_q == RIVET_PIPE_RATE_GEN3) ||
                        (rate_q == RIVET_PIPE_RATE_GEN4)) ? RIVET_LTSSM_RCVRY_EQ0
                                                         : RIVET_LTSSM_RECOVERY_RCVRLOCK;
@@ -1027,6 +1045,7 @@ module rivet_ltssm #(
       phy_ack_q       <= '0;
       lane_rev_q      <= 1'b0;
       speed_chg_done_q <= 1'b0;
+      spd_same_q       <= 1'b0;
       eq_preset_q     <= 8'h00;
       l0s_exit_q      <= 1'b0;
       tx_hot_reset_q  <= 1'b0;
@@ -1058,6 +1077,7 @@ module rivet_ltssm #(
       phy_ack_q       <= phy_ack_d;
       lane_rev_q      <= lane_rev_d;
       speed_chg_done_q <= speed_chg_done_d;
+      spd_same_q       <= spd_same_d;
       if ((rx_eq_data_i != 8'h00) &&
           ((state_q == RIVET_LTSSM_RCVRY_EQ0) ||
            (state_q == RIVET_LTSSM_RCVRY_EQ1) ||
