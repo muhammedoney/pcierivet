@@ -134,7 +134,8 @@ module rivet_tl_pio_app #(
     // only moves on a state change, so back-pressure cannot slip the data.
     if ((st_q == ST_RD1) || (st_q == ST_CCD))
       pio_raddr = PIO_AW'(addr_q[2 +: PIO_AW] + 1'b1);
-    if (pio_ready && (st_q == ST_CQD) && m_axis_cq_tvalid && m_axis_cq_tready && !dbg_q) begin
+    if (pio_ready && (st_q == ST_CQD) && m_axis_cq_tvalid && m_axis_cq_tready && !dbg_q &&
+        is_wr_q) begin  // only a Memory Write writes: a Message with data does not
       if (rem_q != 10'd0)
         pio_we_lo = 1'b1;
       if ((rem_q > 10'd1) && m_axis_cq_tkeep[1])
@@ -222,8 +223,12 @@ module rivet_tl_pio_app #(
             tc_q     <= m_axis_cq_tdata[59:57];
             attr_q   <= m_axis_cq_tdata[62:60];
             if (m_axis_cq_tlast) begin
-              // MemRd — no data beat
-              st_q <= dbg_q ? ST_DBG : ST_CC0;
+              // Only a Memory Read is completed. A Message without data is
+              // posted: no Completion (2.2.8).
+              if (m_axis_cq_tdata[14:11] == RIVET_CQ_REQ_MEMRD)
+                st_q <= dbg_q ? ST_DBG : ST_CC0;
+              else
+                st_q <= ST_CQ0;
             end else
               st_q <= ST_CQD;
           end
@@ -232,7 +237,7 @@ module rivet_tl_pio_app #(
           if (m_axis_cq_tvalid && m_axis_cq_tready) begin
             automatic logic [31:0] waddr = addr_q;
             automatic logic [9:0]  wrem  = rem_q;
-            if (dbg_q && (rem_q == len_q) && (rem_q != 10'd0) && (addr_q[7:2] == 6'd15))
+            if (dbg_q && (rem_q == len_q) && (rem_q != 10'd0) && (addr_q[7:2] == 6'd15) && is_wr_q)
               dbg_clr_o <= 1'b1;
             // 64-bit CQ: up to two DW per beat
             if (wrem != 10'd0) begin

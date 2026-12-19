@@ -173,12 +173,13 @@ module rivet_tl_cq_cc_tb;
                        input logic [7:0] tag, input bit is64 = 1'b0,
                        input logic [31:0] base = 32'h1111_1111,
                        input bit be_set = 1'b0, input logic [3:0] fbe = 4'h0,
-                       input logic [3:0] lbe = 4'h0);
+                       input logic [3:0] lbe = 4'h0,
+                       input bit td = 1'b0);
     wb.delete();
     wb.push_back(is64 ? (wr ? RIVET_TLP_B0_MEMWR64 : RIVET_TLP_B0_MEMRD64)
                       : (wr ? RIVET_TLP_B0_MEMWR32 : RIVET_TLP_B0_MEMRD32));
     wb.push_back(8'h00);
-    wb.push_back(8'h00);
+    wb.push_back(td ? 8'h80 : 8'h00);   // TD: a TLP Digest follows (2.2.3)
     wb.push_back(8'(dw));
     wb.push_back(8'h01);
     wb.push_back(8'h00);
@@ -194,6 +195,9 @@ module rivet_tl_cq_cc_tb;
         automatic logic [31:0] v = base * (d + 1);
         for (int b = 0; b < 4; b++) wb.push_back(v[8*b +: 8]);
       end
+    if (td) begin
+      wb.push_back(8'hEC); wb.push_back(8'hC0); wb.push_back(8'hDE); wb.push_back(8'h5A);
+    end
     drive_wire();
   endtask
 
@@ -510,6 +514,103 @@ module rivet_tl_cq_cc_tb;
         errs++;
       end
       expect_rd("BAR0 after a Malformed write", 32'h0000_0100, 8'h42, 32'h0BAD_0001);
+    end
+
+    // TD set: the TLP Digest after the payload is ignored, not checked (2.2.3,
+    // 2.7.1). With a 3-DW header and an odd Length it fills a beat of its own,
+    // which must not be parsed as the next TLP. Likewise a 4-DW-header read.
+    begin
+      automatic int unsigned a0, u0, p0, m0;
+      repeat (20) @(posedge clk);
+      a0 = acc_n; u0 = ur_n; p0 = up_n; m0 = malf_n;
+      mem32(1'b1, 1, 32'h0000_0200, 8'h50, 1'b0, 32'hD16E_0001, 1'b0, 4'h0, 4'h0, 1'b1);
+      mem32(1'b1, 3, 32'h0000_0210, 8'h51, 1'b0, 32'hD16E_0100, 1'b0, 4'h0, 4'h0, 1'b1);
+      repeat (40) @(posedge clk);
+      if ((malf_n != m0) || (acc_n != a0 + 2) || (ur_n != u0) || (up_n != p0)) begin
+        $display("ERROR: MemWr with a digest: %0d Malformed reports, %0d credit returns (expected 2), %0d URs",
+                 malf_n - m0, acc_n - a0, (ur_n - u0) + (up_n - p0));
+        errs++;
+      end
+      expect_rd("1-DW MemWr with a digest", 32'h0000_0200, 8'h52, 32'hD16E_0001);
+      expect_rd("3-DW MemWr with a digest: DW2", 32'h0000_0218, 8'h53, 32'h744A_0300);
+      cpl.delete();
+      cpl_done = 1'b0;
+      mem32(1'b0, 1, 32'h0000_0200, 8'h54, 1'b1, 32'h0, 1'b0, 4'h0, 4'h0, 1'b1);
+      for (int c = 0; c < 2000 && !cpl_done; c++) @(posedge clk);
+      if ((cpl.size() != 16) || ({cpl[15], cpl[14], cpl[13], cpl[12]} !== 32'hD16E_0001)) begin
+        $display("ERROR: MemRd64 with a digest: %0d completion bytes", cpl.size());
+        errs++;
+      end
+      expect_rd("BAR0 after the digest TLPs", 32'h0000_0200, 8'h55, 32'hD16E_0001);
+      if ((malf_n != m0) || (ur_n != u0) || (up_n != p0)) begin
+        $display("ERROR: after the digest TLPs: %0d Malformed reports, %0d URs", malf_n - m0, (ur_n - u0) + (up_n - p0));
+        errs++;
+      end
+    end
+
+    // Messages reach the user interface, but only a Memory Read is completed
+    // and only a Memory Write writes: a Msg gets no Completion, and a MsgD
+    // whose bytes 8-11 name BAR0 RAM leaves it as it was (2.2.8).
+    begin
+      automatic int unsigned c0;
+      repeat (20) @(posedge clk);
+      c0 = cpl_n;
+      wb.delete();
+      wb = '{8'h30, 8'h00, 8'h00, 8'h00, 8'h01, 8'h00, 8'h60, 8'h31,
+             8'h00, 8'h00, 8'h02, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00};
+      drive_wire();
+      wb.delete();
+      wb = '{8'h70, 8'h00, 8'h00, 8'h01, 8'h01, 8'h00, 8'h61, 8'h7F,
+             8'h00, 8'h00, 8'h02, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00,
+             8'hEE, 8'hEE, 8'hEE, 8'hEE};
+      drive_wire();
+      repeat (200) @(posedge clk);
+      if (cpl_n != c0) begin
+        $display("ERROR: %0d Completion(s) for two Messages, expected none", cpl_n - c0);
+        errs++;
+      end
+      expect_rd("BAR0 after a MsgD naming it", 32'h0000_0200, 8'h56, 32'hD16E_0001);
+    end
+
+    // An undefined Fmt/Type, and a Message other than Vendor_Defined on a TC
+    // other than 0, is Malformed: dropped, reported, its credits returned, no
+    // UR and no Completion (2.2.1, 2.2.8, 2.3). An AtomicOp is defined but not
+    // supported: still UR (2.3.1).
+    begin
+      automatic int unsigned a0, u0, p0, m0, c0, q0;
+      automatic logic [7:0] bad [4][$] = '{
+        '{8'h43, 8'h00, 8'h00, 8'h01, 8'h01, 8'h00, 8'h62, 8'h0F,
+          8'h00, 8'h00, 8'h02, 8'h40, 8'h11, 8'h22, 8'h33, 8'h44},
+        '{8'h1B, 8'h00, 8'h00, 8'h01, 8'h01, 8'h00, 8'h63, 8'h0F,
+          8'h00, 8'h00, 8'h02, 8'h40},
+        '{8'h34, 8'h10, 8'h00, 8'h00, 8'h01, 8'h00, 8'h64, 8'h19,
+          8'h00, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00},
+        '{8'h30, 8'h30, 8'h00, 8'h00, 8'h01, 8'h00, 8'h65, 8'h31,
+          8'h00, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00}};
+      repeat (20) @(posedge clk);
+      a0 = acc_n; u0 = ur_n; p0 = up_n; m0 = malf_n; c0 = cpl_n; q0 = pme_n;
+      for (int i = 0; i < 4; i++) begin
+        wb.delete();
+        foreach (bad[i][b]) wb.push_back(bad[i][b]);
+        drive_wire();
+        repeat (60) @(posedge clk);
+      end
+      if ((malf_n != m0 + 4) || (acc_n != a0 + 4) || (ur_n != u0) || (up_n != p0) ||
+          (cpl_n != c0) || (pme_n != q0)) begin
+        $display("ERROR: undefined Fmt/Type and Messages off TC0: %0d Malformed (expected 4), %0d credit returns (4), %0d URs, %0d Completions, %0d PME_TO_Acks",
+                 malf_n - m0, acc_n - a0, (ur_n - u0) + (up_n - p0), cpl_n - c0, pme_n - q0);
+        errs++;
+      end
+      u0 = ur_n; m0 = malf_n;
+      wb.delete();
+      wb = '{8'h4C, 8'h00, 8'h00, 8'h01, 8'h01, 8'h00, 8'h66, 8'h0F,
+             8'h00, 8'h00, 8'h02, 8'h40, 8'h00, 8'h00, 8'h00, 8'h01};
+      drive_wire();
+      for (int c = 0; c < 400 && (ur_n == u0); c++) @(posedge clk);
+      if ((ur_n != u0 + 1) || (malf_n != m0)) begin
+        $display("ERROR: FetchAdd AtomicOp: %0d URs (expected 1), %0d Malformed (0)", ur_n - u0, malf_n - m0);
+        errs++;
+      end
     end
 
     // Debug page (DBG_EN=1).

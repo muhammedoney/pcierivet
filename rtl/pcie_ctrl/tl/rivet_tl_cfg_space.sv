@@ -352,11 +352,9 @@ module rivet_tl_cfg_space #(
     dev_now_c = sh_dev_q;
     if (init_done_q && aer_set_cor_i)      dev_now_c[16] = 1'b1;
     if (init_done_q && aer_set_nonfatal_i) dev_now_c[17] = 1'b1;
-    if (init_done_q && ur_detected_i) begin
-      dev_now_c[17] = 1'b1;
-      dev_now_c[19] = 1'b1;
-    end
-    if (init_done_q && poison_detected_i) dev_now_c[17] = 1'b1;
+    // UR Detected only: the controller sets the severity bit of each error
+    // through aer_set_nonfatal_i or cor_detected_i (6.2.3.2.4).
+    if (init_done_q && ur_detected_i)     dev_now_c[19] = 1'b1;
     if (init_done_q && fatal_detected_i)  dev_now_c[18] = 1'b1;
     if (init_done_q && cor_detected_i)    dev_now_c[16] = 1'b1;
 

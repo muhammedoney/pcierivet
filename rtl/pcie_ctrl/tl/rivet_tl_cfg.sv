@@ -98,6 +98,8 @@ module rivet_tl_cfg #(
   logic         fab_req_q;
   logic [15:0]  own_id_q;
   logic         ur_event_q;
+  logic [2:0]   cpl_tc_q;    // the config request's TC and Attr, for its Completion (2.2.9)
+  logic [2:0]   cpl_attr_q;
   logic         poison_q;
 
   logic is_cfgrd, is_cfgwr;
@@ -179,6 +181,8 @@ module rivet_tl_cfg #(
       is_wr_q       <= 1'b0;
       fab_req_q     <= 1'b0;
       ur_event_q    <= 1'b0;
+      cpl_tc_q      <= 3'd0;
+      cpl_attr_q    <= 3'd0;
       poison_q      <= 1'b0;
     end else begin
       fab_req_q  <= 1'b0;
@@ -254,6 +258,8 @@ module rivet_tl_cfg #(
                 tx_q[71:64] <= have_lo_q ? rx_q[39:32] : 8'h00;
                 tx_q[79:72] <= have_lo_q ? rx_q[47:40] : 8'h00;
                 tx_q[87:80] <= have_lo_q ? rx_q[55:48] : 8'h00;
+                cpl_tc_q    <= have_lo_q ? rx_q[14:12] : 3'd0;
+                cpl_attr_q  <= have_lo_q ? {rx_q[10], rx_q[21:20]} : 3'd0;
                 // EP/USP complete Type 0 to function 0, the only function this
                 // single-function device has (7.3.1: UR to the others, and a
                 // CfgWr there captures no ID). Downstream completes only its
@@ -280,8 +286,8 @@ module rivet_tl_cfg #(
                   tx_has_data_q <= 1'b0;
                   tx_len_q      <= 10'd0;
                   tx_q[7:0]     <= RIVET_TLP_B0_CPL;
-                  tx_q[15:8]    <= 8'h00;
-                  tx_q[23:16]   <= 8'h00;
+                  tx_q[15:8]    <= {1'b0, have_lo_q ? rx_q[14:12] : 3'd0, 1'b0, have_lo_q && rx_q[10], 2'b00};
+                  tx_q[23:16]   <= {2'b00, have_lo_q ? rx_q[21:20] : 2'b00, 4'h0};
                   tx_q[31:24]   <= 8'h00;
                   tx_q[39:32]   <= own_id_q[15:8];
                   tx_q[47:40]   <= own_id_q[7:0];
@@ -301,8 +307,8 @@ module rivet_tl_cfg #(
             tx_has_data_q <= !is_wr_q;
             tx_len_q      <= is_wr_q ? 10'd0 : 10'd1;
             tx_q[7:0]   <= is_wr_q ? RIVET_TLP_B0_CPL : RIVET_TLP_B0_CPLD;
-            tx_q[15:8]  <= 8'h00;
-            tx_q[23:16] <= 8'h00;
+            tx_q[15:8]  <= {1'b0, cpl_tc_q, 1'b0, cpl_attr_q[2], 2'b00};
+            tx_q[23:16] <= {2'b00, cpl_attr_q[1:0], 4'h0};
             tx_q[31:24] <= is_wr_q ? 8'h00 : 8'h01;
             tx_q[39:32] <= own_id_q[15:8]; // Completer ID: bus
             tx_q[47:40] <= own_id_q[7:0];  // device, function

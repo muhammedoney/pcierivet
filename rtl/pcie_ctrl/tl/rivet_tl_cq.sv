@@ -198,6 +198,17 @@ module rivet_tl_cq (
   assign ur_byte_cnt_o   = ur_fix ? 12'd4 : rivet_be_byte_count(len_q, fbe_q, lbe_q);
   assign ur_lower_addr_o = ur_fix ? 7'd0 : rivet_be_lower_addr(addr_lo_q[6:0], fbe_q);
 
+  // The input TLP still has beats to come: set by every beat taken without
+  // tlast. A TLP Digest (TD 1) past the payload is not checked (2.7.1) and is
+  // discarded in idle, not parsed as the next header (2.2.3).
+  logic in_tlp_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni)
+      in_tlp_q <= 1'b0;
+    else if (rx_tvalid_i && rx_tready_o)
+      in_tlp_q <= !rx_tlast_i;
+  end
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       st_q        <= ST_IDLE;
@@ -247,7 +258,7 @@ module rivet_tl_cq (
       malf_q <= 1'b0;
       unique case (st_q)
         ST_IDLE: begin
-          if (rx_tvalid_i && rx_tready_o) begin
+          if (rx_tvalid_i && rx_tready_o && !in_tlp_q) begin
             automatic logic [7:0] b0 = rx_tdata_i[7:0];
             automatic logic [10:0] ldw;
             ldw = rivet_tlp_has_data(b0) ? ((rivet_tlp_len_dw(rx_tdata_i[23:16], rx_tdata_i[31:24]) == 10'd0) ?
@@ -274,9 +285,11 @@ module rivet_tl_cq (
               RIVET_TLP_B0_MSG, RIVET_TLP_B0_MSGD:        req_type_q <= RIVET_CQ_REQ_MSG;
               default:                                    req_type_q <= RIVET_CQ_REQ_MEMRD;
             endcase
-            if (ldw > (11'd32 << mps_i)) begin
-              // More data than Max_Payload_Size: Malformed. Dropped without a
-              // completion; its credits are returned (2.2.2).
+            if ((ldw > (11'd32 << mps_i)) ||
+                rivet_tlp_rx_malformed(b0, rx_tdata_i[14:12], rx_tdata_i[63:56])) begin
+              // Malformed: more data than Max_Payload_Size (2.2.2), an undefined
+              // Fmt/Type, or a Message off TC0 (2.2.8). Dropped without a
+              // completion; its credits are returned.
               malf_q      <= 1'b1;
               poison_q    <= 1'b0;
               unk_q       <= 1'b1;

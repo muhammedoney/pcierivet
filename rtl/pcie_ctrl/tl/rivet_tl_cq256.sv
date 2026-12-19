@@ -92,6 +92,17 @@ module rivet_tl_cq256 (
                        ((len_q == 10'd0) ? 10'd1 : len_q) : 10'd0;
   assign rx_accept_o = (st_q == ST_BEAT) && m_axis_cq_tvalid && m_axis_cq_tready;
 
+  // The input TLP still has beats to come: set by every beat taken without
+  // tlast. A TLP Digest (TD 1) past the payload is not checked (2.7.1) and is
+  // discarded in idle, not parsed as the next header (2.2.3).
+  logic in_tlp_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni)
+      in_tlp_q <= 1'b0;
+    else if (rx_tvalid_i && rx_tready_o)
+      in_tlp_q <= !rx_tlast_i;
+  end
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       st_q        <= ST_IDLE;
@@ -118,7 +129,7 @@ module rivet_tl_cq256 (
 
       unique case (st_q)
         ST_IDLE: begin
-          if (rx_tvalid_i && rx_tready_o) begin
+          if (rx_tvalid_i && rx_tready_o && !in_tlp_q) begin
             automatic logic [7:0] b0 = rx_tdata_i[7:0];
             hdr0_q   <= b0;
             len_q    <= rivet_tlp_len_dw(rx_tdata_i[23:16], rx_tdata_i[31:24]);

@@ -236,6 +236,25 @@ module rivet_tl_cfg_tb;
       // BME may be off after reset; smoke only requires MSE path
     end
 
+    // A CfgRd sent with TC 1 and Attr 101 (Relaxed Ordering, ID-Based
+    // Ordering): its Completion copies TC and Attr from the request (2.2.9).
+    begin
+      beat0 = {8'h0F, 8'h13, 8'h00, 8'h01, 8'h00, 8'h10, 8'h14, RIVET_TLP_B0_CFGRD0};
+      beat1 = {32'h0, 8'h00, 8'h00, 8'h00, 8'h00};
+      repeat (20) @(posedge clk);
+      wait (rx_r);
+      drive_two(beat0, beat1, 8'h0F);
+      wait (tx_v);
+      if ((tx_d[14:12] !== 3'd1) || (tx_d[10] !== 1'b1) || (tx_d[21:20] !== 2'b01)) begin
+        $display("ERROR: Completion of a TC 1, Attr 101 CfgRd: header DW0 %08h, TC %0d Attr %b%b",
+                 tx_d[31:0], tx_d[14:12], tx_d[10], tx_d[21:20]);
+        $fatal(1);
+      end
+      @(posedge clk);
+      wait (tx_v && tx_l);
+      @(posedge clk);
+    end
+
     // --- Registers as a host finds them (PCIe Base 7.5.1.3, 7.8.4, 7.8.7, 7.8.19) ---
     begin
       automatic logic [31:0] d;
@@ -337,12 +356,13 @@ module rivet_tl_cfg_tb;
       end
     end
 
-    // The UR shows in Device Status: UR Detected and Non-Fatal Error Detected.
+    // The UR shows in Device Status as UR Detected. Its severity bit comes
+    // from the controller (Advisory or not, 6.2.3.2.4), not from the UR input.
     begin
       automatic logic [31:0] d;
       mgmt_read(10'd30, d);
-      if (d[19:16] !== 4'b1010) begin
-        $display("ERROR: Device Status %04h after a UR, expected UR Detected and Non-Fatal Error Detected", d[31:16]);
+      if (d[19:16] !== 4'b1000) begin
+        $display("ERROR: Device Status %04h after a UR, expected UR Detected alone", d[31:16]);
         $fatal(1);
       end
     end
@@ -375,8 +395,10 @@ module rivet_tl_cfg_tb;
         $fatal(1);
       end
       mgmt_read(10'd30, d);
-      if ((d[17] !== 1'b1) || (d[18] !== 1'b0)) begin
-        $display("ERROR: Device Status %04h after a poisoned request: Non-Fatal expected set, Fatal clear", d[31:16]);
+      // UR Detected here; Correctable (Advisory, a UR'd non-posted request) is
+      // set by the controller, so neither severity bit comes from this block.
+      if ((d[19:16] !== 4'b1000)) begin
+        $display("ERROR: Device Status %04h after a poisoned request: UR Detected alone expected", d[31:16]);
         $fatal(1);
       end
     end

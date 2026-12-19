@@ -434,11 +434,15 @@ module rivet_pcie_ctrl #(
     .msi_addr_o                   (msi_addr_p),
     .msi_data_o                   (msi_data_p),
     .aer_set_cor_i                (aer_set_cor),
-    .aer_set_nonfatal_i           (aer_set_nf || rc_unexp),  // Unexpected Completion: Non-Fatal
+    // Severity (6.2.3.2.4, Role-Based Error Reporting): a UR to a posted
+    // request and a poisoned posted write are Non-Fatal. A UR to a
+    // non-posted request (a poisoned one included) and a poisoned or
+    // Unexpected Completion are Advisory Non-Fatal: Correctable.
+    .aer_set_nonfatal_i           (aer_set_nf || poison_cq || ur_posted),
     .ur_detected_i                (ur_event | ur_posted),
     .poison_detected_i            (poison_cfg | poison_cq | rc_poison),
     .fatal_detected_i             (malformed_cq),
-    .cor_detected_i               (cor_detected),
+    .cor_detected_i               (cor_detected || rc_unexp || rc_poison || ur_event || poison_cfg),
     .slot_pwr_valid_i             (slot_pwr_valid),
     .slot_pwr_value_i             (slot_pwr_value),
     .slot_pwr_scale_i             (slot_pwr_scale),

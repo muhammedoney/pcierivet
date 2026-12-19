@@ -113,8 +113,9 @@ class rivet_tlp_rq_rc_vseq extends uvm_sequence;
       one.a  = 10'd30;
       one.start(p_sequencer.cfg_sqr);
       `uvm_info(get_type_name(), $sformatf("Device Status 0x%04h", one.rd[31:16]), UVM_LOW)
-      if (!one.rd[17])
-        `uvm_error(get_type_name(), $sformatf("Device Status 0x%04h after an Unexpected Completion: Non-Fatal Error Detected not set", one.rd[31:16]))
+      // Advisory Non-Fatal with Role-Based Error Reporting (6.2.3.2.4).
+      if (!one.rd[16] || one.rd[17])
+        `uvm_error(get_type_name(), $sformatf("Device Status 0x%04h after an Unexpected Completion: Correctable expected, not Non-Fatal", one.rd[31:16]))
     end
 
     `uvm_info(get_type_name(), "RQ-RC vseq complete", UVM_LOW)

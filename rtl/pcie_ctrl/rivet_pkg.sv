@@ -656,6 +656,24 @@ package rivet_pkg;
     return b0[4:0];
   endfunction
 
+  // A received TLP whose Fmt/Type this spec does not define (deprecated
+  // TCfgRd/TCfgWr and TLP Prefixes included), or a Message other than
+  // Vendor_Defined on a TC other than 0: Malformed (2.2.1, 2.2.8, 2.3).
+  function automatic logic rivet_tlp_rx_malformed(input logic [7:0] b0, input logic [2:0] tc,
+                                                  input logic [7:0] code);
+    logic msg, defined;
+    msg = ((b0[7:5] == 3'b001) || (b0[7:5] == 3'b011)) && (b0[4:3] == 2'b10);
+    case (b0)
+      8'h00, 8'h20, 8'h01, 8'h21, 8'h40, 8'h60, 8'h02, 8'h42,   // MRd, MRdLk, MWr, IO
+      8'h04, 8'h44, 8'h05, 8'h45,                               // Configuration
+      8'h0A, 8'h4A, 8'h0B, 8'h4B,                               // Completions
+      8'h4C, 8'h4D, 8'h4E, 8'h6C, 8'h6D, 8'h6E:                // AtomicOps
+        defined = 1'b1;
+      default: defined = msg;
+    endcase
+    return !defined || (msg && (tc != 3'd0) && (code != 8'h7E) && (code != 8'h7F));
+  endfunction
+
   function automatic logic rivet_tlp_has_data(input logic [7:0] b0);
     return b0[6];
   endfunction

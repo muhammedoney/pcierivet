@@ -100,6 +100,10 @@ class rivet_ur_seq extends rivet_cfg_walk_seq;
     // The function works on, with the same captured ID.
     expect_dw("Vendor/Device ID after the URs", 10'd0, 32'hFFFF_FFFF, 32'hA5E0_10EE);
     expect_dw("Command after the URs", 10'd1, 32'h0000_0007, 32'h0000_0006);
+    // Device Status: every UR above answered a non-posted request, so with
+    // Role-Based Error Reporting each is Advisory Non-Fatal: UR Detected and
+    // Correctable Error Detected, not Non-Fatal or Fatal (6.2.3.2.4).
+    expect_dw("Device Status after the URs", 10'd30, 32'h000F_0000, 32'h0009_0000);
     ur_done = 1'b1;
   endtask
 
