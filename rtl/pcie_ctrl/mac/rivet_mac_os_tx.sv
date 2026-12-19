@@ -286,6 +286,10 @@ module rivet_mac_os_tx #(
   logic                   tlp_em_done;
   // Flow: STP is already on the wire while later beats of this TLP are accepted.
   logic                   tlp_flow_q, tlp_flow_d;
+  // Leaving L0 inside a packet abandons it (tx_abort). Between packets the
+  // head of the input must start one; a TLP beat that does not (the rest of
+  // an abandoned TLP) is dropped (in_drop).
+  logic                   tx_abort, in_drop;
   // Closed: the EOP beat has been accepted.
   // Gen2 END is at tlp_len+1. Gen3 has no END; the frame is STP + length + tlp_len.
   logic                   tlp_closed_q, tlp_closed_d;
@@ -371,7 +375,9 @@ module rivet_mac_os_tx #(
   assign take_dllp      = want_pkt;
   assign take_tlp_start = want_tlp;
   assign take_tlp_col   = (mode_q == ST_TLP_COL) && tlp_ok;
-  assign in_pop         = take_dllp || take_tlp_start || take_tlp_col;
+  assign tx_abort       = !pkt_en_loc_q && (mode_q != ST_OS);
+  assign in_drop        = (mode_q == ST_OS) && in_v_q[0] && !in_sop_q[0];
+  assign in_pop         = take_dllp || take_tlp_start || take_tlp_col || in_drop;
   assign dll_tx_ready_o = !in_v_q[1];
   assign in_push        = dll_tx_valid_i && !in_v_q[1];
 
@@ -1079,6 +1085,34 @@ module rivet_mac_os_tx #(
         tlp_follow_q <= 1'b1;
       else if ((mode_q == ST_OS) && (word_q == 2'd0) && !take_tlp_start)
         tlp_follow_q <= 1'b0;
+
+      // The LTSSM left L0 inside a packet: the rest of it is never sent. The
+      // receiver sees an ordered set where the packet should continue and
+      // discards it; the DLL still holds the TLP and replays it after L0.
+      if (tx_abort) begin
+        mode_q          <= ST_OS;
+        pkt_ptr_q       <= '0;
+        emit_buf_q      <= '0;
+        emit_cnt_q      <= '0;
+        tlp_wr_slot_q   <= '0;
+        tlp_rd_slot_q   <= '0;
+        for (int unsigned b = 0; b < 4; b++)
+          tlp_ridx_q[b] <= '0;
+        tlp_ram_occ_q   <= '0;
+        tlp_pos_q       <= '0;
+        tlp_rem_q       <= '0;
+        pos_z_q         <= 1'b1;
+        slot_b_q        <= 6'd0;
+        emit_cnt_sub_q  <= 7'd0;
+        emit_ge_slot_q  <= 1'b1;
+        last_beat_g3_q  <= 1'b0;
+        tlp_em_done_q   <= 1'b0;
+        tlp_flow_q      <= 1'b0;
+        tlp_closed_q    <= 1'b0;
+        tlp_follow_q    <= 1'b0;
+        cur_q           <= RIVET_MAC_OS_NONE;
+        ptr_q           <= '0;
+      end
 
       if (!pkt_en_loc_q || skp_finishing) begin
         skp_sym_q <= '0;
