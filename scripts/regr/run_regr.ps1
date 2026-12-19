@@ -75,7 +75,7 @@ function Add-Test([string]$Name, [int]$G, [int]$L, [int]$M, [string]$Grp, [strin
 # --- Gen2 EP (MODE=0, 16-bit PIPE) -----------------------------------------
 foreach ($n in @(
     "smoke_dllp_fc_gen2_x4", "smoke_tlp_rq_memwr_gen2_x4", "smoke_tlp_cq_cc_gen2_x4",
-    "smoke_tlp_rq_rc_gen2_x4", "smoke_tlp_cq_cc_mem64_gen2_x4", "smoke_cfg_mgmt_gen2_x4",
+    "smoke_tlp_rq_rc_gen2_x4", "smoke_tlp_cpl_unexp_gen2_x4", "smoke_tlp_cq_cc_mem64_gen2_x4", "smoke_cfg_mgmt_gen2_x4",
     "smoke_msi_gen2_x4", "smoke_msix_gen2_x4", "smoke_aer_gen2_x4",
     "smoke_companion_gen2_x4", "ltssm_l0_gen2_x4", "smoke_gen2_x4",
     "smoke_recovery_l0_gen2_x4", "smoke_recovery_ts_gen2_x4", "smoke_recovery_speed_gen2_x4",

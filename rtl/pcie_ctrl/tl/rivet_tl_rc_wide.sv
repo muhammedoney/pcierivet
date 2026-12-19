@@ -30,7 +30,16 @@ module rivet_tl_rc_wide #(
   output logic        rx_accept_o,
   output logic [7:0]  rx_hdr0_o,
   output logic [9:0]  rx_len_dw_o,
-  output logic        tag_free_o
+  output logic        tag_free_o,
+  // Tags with a request outstanding. A completion for any other tag is an
+  // Unexpected Completion: dropped, credits returned, unexp_o (2.3.2).
+  input  logic [255:0] tag_pend_i = '1,
+  output logic        unexp_o,
+  // The last completion of a request was taken: its tag is free again.
+  output logic        cpl_done_o,
+  output logic [7:0]  cpl_tag_o,
+  // A poisoned completion was taken (2.7.2.2).
+  output logic        poison_o
 );
 
   import rivet_pkg::*;
@@ -58,10 +67,12 @@ module rivet_tl_rc_wide #(
     return r;
   endfunction
 
+  logic unexp;
+  assign unexp = !tag_pend_i[desc[71:64]];
   assign rx_tready_o = (st_q == ST_IDLE) || (st_q == ST_DROP) ||
                        ((st_q == ST_MORE) && m_axis_rc_tready);
 
-  assign m_axis_rc_tvalid = (st_q == ST_FIRST) || ((st_q == ST_MORE) && rx_tvalid_i);
+  assign m_axis_rc_tvalid = ((st_q == ST_FIRST) && !unexp) || ((st_q == ST_MORE) && rx_tvalid_i);
   assign m_axis_rc_tdata  = (st_q == ST_MORE) ? rx_tdata_i :
                             {b0_q[DATA_W-1:96], desc};
   assign m_axis_rc_tkeep  = (st_q == ST_MORE) ? dw_keep(rx_tkeep_i) :
@@ -74,8 +85,15 @@ module rivet_tl_rc_wide #(
   assign rx_hdr0_o   = b0_q[7:0];
   assign rx_len_dw_o = (b0_q[7:0] == RIVET_TLP_B0_CPLD) ?
                        ((desc[41:32] == 10'd0) ? 10'd1 : desc[41:32]) : 10'd0;
-  assign rx_accept_o = (st_q == ST_FIRST) && m_axis_rc_tvalid && m_axis_rc_tready;
-  assign tag_free_o  = rx_accept_o;
+  logic taken;
+  assign taken       = (st_q == ST_FIRST) && m_axis_rc_tvalid && m_axis_rc_tready;
+  assign unexp_o     = (st_q == ST_FIRST) && unexp;
+  assign rx_accept_o = taken || unexp_o;
+  // desc DW0 bit 30: Request Completed; DW1 bit 14: Poisoned.
+  assign cpl_done_o  = taken && desc[30];
+  assign cpl_tag_o   = desc[71:64];
+  assign tag_free_o  = cpl_done_o;
+  assign poison_o    = taken && desc[46];
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -100,7 +118,9 @@ module rivet_tl_rc_wide #(
           end
         end
         ST_FIRST: begin
-          if (m_axis_rc_tvalid && m_axis_rc_tready)
+          if (unexp)
+            st_q <= l0_q ? ST_IDLE : ST_DROP;
+          else if (m_axis_rc_tvalid && m_axis_rc_tready)
             st_q <= l0_q ? ST_IDLE : ST_MORE;
         end
         ST_MORE: begin

@@ -290,6 +290,41 @@ module rivet_pcie_ctrl #(
   logic [9:0]  rq_tag_p;
   logic [3:0]  rq_tag_av_p;
   logic        rq_tag_free_p;
+  // Outstanding non-posted requests by tag, for Unexpected Completions
+  // (2.3.2): set when a request leaves for the DLL, cleared by its last
+  // completion, all cleared while the link is down.
+  logic [255:0] tag_pend_q;
+  logic         tl_tx_sop_q;
+  logic         rc_unexp, rc_cpl_done, rc_poison;
+  logic [7:0]   rc_cpl_tag;
+  function automatic logic tlp_np_req(input logic [7:0] b0);
+    unique case (b0)
+      RIVET_TLP_B0_MEMRD32, RIVET_TLP_B0_MEMRD64,
+      RIVET_TLP_B0_MRDLK32, RIVET_TLP_B0_MRDLK64,
+      RIVET_TLP_B0_IORD, RIVET_TLP_B0_IOWR,
+      8'h04, 8'h05, 8'h44, 8'h45,                // CfgRd0/1, CfgWr0/1
+      8'h4C, 8'h4D, 8'h4E, 8'h6C, 8'h6D, 8'h6E: // AtomicOps
+        return 1'b1;
+      default: return 1'b0;
+    endcase
+  endfunction
+  always_ff @(posedge pclk or negedge pclk_rst_sync_n) begin
+    if (!pclk_rst_sync_n) begin
+      tag_pend_q  <= '0;
+      tl_tx_sop_q <= 1'b1;
+    end else begin
+      if (tl_tx_tvalid && tl_tx_tready)
+        tl_tx_sop_q <= tl_tx_tlast;
+      if (!link_up)
+        tag_pend_q <= '0;
+      else begin
+        if (rc_cpl_done)
+          tag_pend_q[rc_cpl_tag] <= 1'b0;
+        if (tl_tx_tvalid && tl_tx_tready && tl_tx_sop_q && tlp_np_req(tl_tx_tdata[7:0]))
+          tag_pend_q[tl_tx_tdata[55:48]] <= 1'b1;
+      end
+    end
+  end
 
   logic        fab_req, fab_write, fab_ack, fab_busy;
   logic [9:0]  fab_addr;
@@ -394,9 +429,9 @@ module rivet_pcie_ctrl #(
     .msi_addr_o                   (msi_addr_p),
     .msi_data_o                   (msi_data_p),
     .aer_set_cor_i                (aer_set_cor),
-    .aer_set_nonfatal_i           (aer_set_nf),
+    .aer_set_nonfatal_i           (aer_set_nf || rc_unexp),  // Unexpected Completion: Non-Fatal
     .ur_detected_i                (ur_event | ur_posted),
-    .poison_detected_i            (poison_cfg | poison_cq),
+    .poison_detected_i            (poison_cfg | poison_cq | rc_poison),
     .fatal_detected_i             (malformed_cq),
     .cor_detected_i               (cor_detected),
     .slot_pwr_valid_i             (slot_pwr_valid),
@@ -915,7 +950,12 @@ module rivet_pcie_ctrl #(
         .rx_accept_o      (cr_rx_acc_rc),
         .rx_hdr0_o        (cr_rx_h0_rc),
         .rx_len_dw_o      (cr_rx_len_rc),
-        .tag_free_o       (rq_tag_free_p)
+        .tag_free_o       (rq_tag_free_p),
+        .tag_pend_i       (tag_pend_q),
+        .unexp_o          (rc_unexp),
+        .cpl_done_o       (rc_cpl_done),
+        .cpl_tag_o        (rc_cpl_tag),
+        .poison_o         (rc_poison)
       );
     end else if (AXI_DATA_WIDTH == 128) begin : g_rc128
       rivet_tl_rc_wide #(.DATA_W(AXI_DATA_WIDTH)) u_tl_rc (
@@ -936,7 +976,12 @@ module rivet_pcie_ctrl #(
         .rx_accept_o      (cr_rx_acc_rc),
         .rx_hdr0_o        (cr_rx_h0_rc),
         .rx_len_dw_o      (cr_rx_len_rc),
-        .tag_free_o       (rq_tag_free_p)
+        .tag_free_o       (rq_tag_free_p),
+        .tag_pend_i       (tag_pend_q),
+        .unexp_o          (rc_unexp),
+        .cpl_done_o       (rc_cpl_done),
+        .cpl_tag_o        (rc_cpl_tag),
+        .poison_o         (rc_poison)
       );
     end else begin : g_rc64
       rivet_tl_rc #(.DATA_W(AXI_DATA_WIDTH)) u_tl_rc (
@@ -957,7 +1002,12 @@ module rivet_pcie_ctrl #(
         .rx_hdr0_o        (cr_rx_h0_rc),
         .rx_len_dw_o      (cr_rx_len_rc),
         .tag_free_o       (rq_tag_free_p),
-        .rx_abort_i       (tl_rx_abort)
+        .rx_abort_i       (tl_rx_abort),
+        .tag_pend_i       (tag_pend_q),
+        .unexp_o          (rc_unexp),
+        .cpl_done_o       (rc_cpl_done),
+        .cpl_tag_o        (rc_cpl_tag),
+        .poison_o         (rc_poison)
       );
     end
   endgenerate

@@ -14,6 +14,10 @@ class rivet_tlp_rq_rc_vseq extends uvm_sequence;
   bit [7:0]  tag = 8'h11;
   bit [15:0] requester_id = 16'h0100;
   bit [31:0] addr = 32'h0000_1000;
+  // unexp: no request; the peer sends a CplD for a tag never used. It must
+  // not reach the RC port (the scoreboard flags an unmatched one) and Device
+  // Status shows a Non-Fatal error (2.3.2, 6.2.3.2.4.5).
+  bit        unexp = 0;
 
   rivet_link_status_vif status_vif;
 
@@ -77,7 +81,18 @@ class rivet_tlp_rq_rc_vseq extends uvm_sequence;
       comp_grant.start(p_sequencer.comp_sqr);
       begin
         cfg_rw.start(p_sequencer.cfg_sqr);
-        rq_rd.start(p_sequencer.rq_sqr);
+        if (unexp) begin
+          // A posted write: traffic for the scoreboard, no tag outstanding.
+          rivet_axi_rq_memwr_seq rq_wr;
+          rq_wr = rivet_axi_rq_memwr_seq::type_id::create("rq_wr");
+          rq_wr.addr       = addr;
+          rq_wr.payload_dw = 1;
+          rq_wr.n_pkt      = 1;
+          rq_wr.tag        = 8'h77;
+          rq_wr.start(p_sequencer.rq_sqr);
+          uvm_config_db#(bit [7:0])::set(null, "*", "peer_cpld_tag", 8'h77);
+        end else
+          rq_rd.start(p_sequencer.rq_sqr);
         repeat (200) @(posedge status_vif.pclk);
         uvm_config_db#(bit)::set(null, "*", "peer_cpld_go", 1'b1);
         peer_done = 1'b0;
@@ -91,6 +106,16 @@ class rivet_tlp_rq_rc_vseq extends uvm_sequence;
         repeat (post_cycles) @(posedge status_vif.pclk);
       end
     join
+    if (unexp) begin
+      rivet_cfg_mgmt_one_seq one;
+      one = rivet_cfg_mgmt_one_seq::type_id::create("dev_sts");
+      one.wr = 1'b0;
+      one.a  = 10'd30;
+      one.start(p_sequencer.cfg_sqr);
+      `uvm_info(get_type_name(), $sformatf("Device Status 0x%04h", one.rd[31:16]), UVM_LOW)
+      if (!one.rd[17])
+        `uvm_error(get_type_name(), $sformatf("Device Status 0x%04h after an Unexpected Completion: Non-Fatal Error Detected not set", one.rd[31:16]))
+    end
 
     `uvm_info(get_type_name(), "RQ-RC vseq complete", UVM_LOW)
   endtask
