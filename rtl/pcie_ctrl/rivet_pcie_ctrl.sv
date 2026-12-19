@@ -275,6 +275,11 @@ module rivet_pcie_ctrl #(
   logic        aer_set_cor, aer_set_nf;
   logic        ur_event, ur_posted;   // Unsupported Request seen (Device Status)
   logic        poison_cfg, poison_cq; // poisoned request seen (Status, Device Status)
+  logic        malformed_cq;          // a Malformed request dropped (Device Status Fatal)
+  // Correctable errors (6.2.7) for Device Status: the DLL's, and a Receiver
+  // Error while the link is in L0.
+  logic        dll_cor_err, mac_rx_err, cor_detected;
+  assign cor_detected = dll_cor_err || (mac_rx_err && (ltssm_state == RIVET_LTSSM_L0));
   logic        pme_to_req, pme_to_ack; // PME_Turn_Off seen, PME_TO_Ack built
   logic        ur_lock;
   logic        slot_pwr_valid;
@@ -392,6 +397,8 @@ module rivet_pcie_ctrl #(
     .aer_set_nonfatal_i           (aer_set_nf),
     .ur_detected_i                (ur_event | ur_posted),
     .poison_detected_i            (poison_cfg | poison_cq),
+    .fatal_detected_i             (malformed_cq),
+    .cor_detected_i               (cor_detected),
     .slot_pwr_valid_i             (slot_pwr_valid),
     .slot_pwr_value_i             (slot_pwr_value),
     .slot_pwr_scale_i             (slot_pwr_scale),
@@ -535,6 +542,7 @@ module rivet_pcie_ctrl #(
       assign slot_pwr_value = '0;
       assign slot_pwr_scale = '0;
       assign poison_cq      = 1'b0;
+      assign malformed_cq   = 1'b0;
       assign pme_to_req     = 1'b0;
     end else begin : g_cq64
       rivet_tl_cq u_tl_cq (
@@ -568,6 +576,8 @@ module rivet_pcie_ctrl #(
         .slot_pwr_value_o   (slot_pwr_value),
         .slot_pwr_scale_o   (slot_pwr_scale),
         .poison_o           (poison_cq),
+        .mps_i              (max_payload),
+        .malformed_o        (malformed_cq),
         .pme_to_req_o       (pme_to_req),
         .pme_to_ack_i       (pme_to_ack),
         .rx_accept_o        (cr_rx_acc_cq),
@@ -1261,7 +1271,8 @@ module rivet_pcie_ctrl #(
     .tl_rx_tready_i (tl_rx_tready),
     .tl_rx_seq_o    (),
     .tl_rx_abort_o  (tl_rx_abort),
-    .dbg_event_o    (dbg_dl_event_o)
+    .dbg_event_o    (dbg_dl_event_o),
+    .cor_err_o      (dll_cor_err)
   );
 
   // PG213 tfc / cfg_fc on pclk, then sync to user_clk
@@ -1411,7 +1422,8 @@ module rivet_pcie_ctrl #(
     .pipe_as_mac_in_detect_o (pipe_as_mac_in_detect),
     .pipe_as_cdr_hold_req_o  (pipe_as_cdr_hold_req),
     .pipe_as_mac_in_L0_o     (pipe_as_mac_in_L0),
-    .pipe_cfg_rx_pm_state_o  (pipe_cfg_rx_pm_state)
+    .pipe_cfg_rx_pm_state_o  (pipe_cfg_rx_pm_state),
+    .rx_err_o                (mac_rx_err)
   );
 
   assign cfg_ltssm_state = ltssm_state;

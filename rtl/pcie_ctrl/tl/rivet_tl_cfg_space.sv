@@ -57,6 +57,8 @@ module rivet_tl_cfg_space #(
   // A poisoned TLP was received: Status Detected Parity Error, and
   // Non-Fatal Error Detected (Poisoned TLP Received is non-fatal by default).
   input  logic        poison_detected_i = 1'b0,
+  input  logic        fatal_detected_i = 1'b0,  // an uncorrectable Fatal error (Malformed TLP)
+  input  logic        cor_detected_i = 1'b0,    // a Correctable error (Receiver Error, Bad TLP, ...)
   // Set_Slot_Power_Limit received: Device Capabilities Captured Slot Power
   // Limit Value [25:18] and Scale [27:26] (7.8.3).
   input  logic        slot_pwr_valid_i = 1'b0,
@@ -347,6 +349,8 @@ module rivet_tl_cfg_space #(
       dev_now_c[19] = 1'b1;
     end
     if (init_done_q && poison_detected_i) dev_now_c[17] = 1'b1;
+    if (init_done_q && fatal_detected_i)  dev_now_c[18] = 1'b1;
+    if (init_done_q && cor_detected_i)    dev_now_c[16] = 1'b1;
 
     mem_we    = 1'b0;
     mem_waddr = init_q;

@@ -71,7 +71,9 @@ module rivet_mac #(
   output logic                             pipe_as_mac_in_detect_o,
   output logic                             pipe_as_cdr_hold_req_o,
   output logic                             pipe_as_mac_in_L0_o,
-  output logic [1:0]                       pipe_cfg_rx_pm_state_o
+  output logic [1:0]                       pipe_cfg_rx_pm_state_o,
+  // An RxStatus Receiver Error on an enabled Lane this cycle
+  output logic                             rx_err_o
 );
 
   import rivet_pkg::*;
@@ -159,6 +161,7 @@ module rivet_mac #(
   logic [LANES-1:0]   polarity_inverted;
   logic               deskew_done;
   logic               rx_err;
+  assign rx_err_o = rx_err;
 
   logic [2:0]         negotiated_width;
   logic [1:0]         negotiated_speed;

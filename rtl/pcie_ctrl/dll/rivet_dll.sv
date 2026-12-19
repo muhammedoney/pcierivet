@@ -62,7 +62,10 @@ module rivet_dll #(
   // One-pclk event pulses for debug counters: [0] received TLP failed LCRC,
   // [1] NAK scheduled, [2] NAK received, [3] replay started, [4] REPLAY_NUM
   // rollover (retrain request). Observation only.
-  output logic [4:0]                        dbg_event_o
+  output logic [4:0]                        dbg_event_o,
+  // A Correctable error this cycle (6.2.7): Bad TLP (LCRC or sequence,
+  // a Nak sent), Bad DLLP, Replay Timer timeout, REPLAY_NUM rollover.
+  output logic                              cor_err_o
 );
 
   import rivet_pkg::*;
@@ -862,6 +865,8 @@ module rivet_dll #(
   assign dbg_event_o[2] = nak_pulse;
   assign dbg_event_o[3] = rep_start;
   assign dbg_event_o[4] = nak_storm_q && !nak_storm_d_q;
+  assign cor_err_o = lcrc_err || dbg_event_o[1] || (dec_valid && !dec.crc_ok) ||
+                     timer_exp_q || dbg_event_o[4];
 
   logic _unused;
   assign _unused = |PIPE_DATA_WIDTH | (|next_tx_seq) | (|last_good) |

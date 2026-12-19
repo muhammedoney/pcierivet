@@ -235,6 +235,21 @@ class rivet_dl_fault_vseq extends uvm_sequence;
     join_any
     disable fork;
 
+    // Device Status: Bad TLP, a Replay Timer timeout and REPLAY_NUM rollover
+    // are Correctable errors (6.2.7); none of these faults is uncorrectable.
+    begin
+      rivet_cfg_mgmt_one_seq one;
+      one = rivet_cfg_mgmt_one_seq::type_id::create("dev_sts");
+      one.wr = 1'b0;
+      one.a  = 10'd30;
+      one.start(p_sequencer.cfg_sqr);
+      `uvm_info(get_type_name(), $sformatf("Device Status 0x%04h", one.rd[31:16]), UVM_LOW)
+      if (((fault == F_LCRC) || (fault == F_ACK_LOST) || (fault == F_REPLAY_ROLL)) && !one.rd[16])
+        `uvm_error(get_type_name(), $sformatf("Device Status 0x%04h after %s: Correctable Error Detected not set", one.rd[31:16], fault.name()))
+      if (one.rd[19:17] != 3'b000)
+        `uvm_error(get_type_name(), $sformatf("Device Status 0x%04h after %s: an uncorrectable error bit set", one.rd[31:16], fault.name()))
+    end
+
     `uvm_info(get_type_name(),
       $sformatf("%s done: recovery_entries=%0d nak_rx=%0d nak_tx=%0d resent=%0d dut_dup=%0d acks_dropped=%0d accepted=%0d",
                 fault.name(), recovery_entries, peer_stat("peer_stat_nak_rx"),
