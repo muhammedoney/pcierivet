@@ -160,7 +160,10 @@ module rivet_tl_cfg #(
                 tx_q[87:80] <= have_lo_q ? rx_q[55:48] : 8'h00;
                 // EP/USP complete every Type 0. Downstream completes only its primary bus.
                 if (!IS_DOWNSTREAM || (rx_tdata_i[7:0] == primary_bus_i)) begin
-                  reg_dw_q  <= {4'h0, rx_tdata_i[31:26]};
+                  // Byte 10 [3:0] is the Extended Register Number, byte 11
+                  // [7:2] the Register Number: 0x100-0xFFF must not alias
+                  // into the first 256 bytes.
+                  reg_dw_q  <= {rx_tdata_i[19:16], rx_tdata_i[31:26]};
                   fbe_q     <= have_lo_q ? rx_q[59:56] : 4'hF;
                   wdata_q   <= rx_tdata_i[63:32];
                   is_wr_q   <= is_cfg_wr_b0(b0);
