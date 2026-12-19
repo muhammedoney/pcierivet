@@ -192,6 +192,32 @@ module rivet_mac #(
   logic [PIPE_DATA_WIDTH*LANES-1:0] map_tx_data;
   logic [2*LANES-1:0]               map_tx_datak;
   logic                             map_tx_valid;
+  // Loopback slave: the raw received symbols (before deskew and descramble)
+  // go back out unchanged (4.2.6.10.2). The select stays on through the TX
+  // Electrical Idle delay, so the echo runs until the transmitter idles.
+  logic                             lb_active, lb_d1, lb_d2, lb_d3, lb_sel;
+  logic [PIPE_DATA_WIDTH*LANES-1:0] lb_tx_data, pipe_sym_tx_data;
+  logic [2*LANES-1:0]               lb_tx_datak, pipe_sym_tx_datak;
+  logic                             pipe_sym_tx_valid;
+  always_ff @(posedge pclk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      lb_d1       <= 1'b0;
+      lb_d2       <= 1'b0;
+      lb_d3       <= 1'b0;
+      lb_tx_data  <= '0;
+      lb_tx_datak <= '0;
+    end else begin
+      lb_d1       <= lb_active;
+      lb_d2       <= lb_d1;
+      lb_d3       <= lb_d2;
+      lb_tx_data  <= sym_rx_data_raw;
+      lb_tx_datak <= sym_rx_datak_raw;
+    end
+  end
+  assign lb_sel            = lb_d1 || lb_d2 || lb_d3;
+  assign pipe_sym_tx_data  = lb_sel ? lb_tx_data  : map_tx_data;
+  assign pipe_sym_tx_datak = lb_sel ? lb_tx_datak : map_tx_datak;
+  assign pipe_sym_tx_valid = lb_sel ? 1'b1        : map_tx_valid;
   logic [PIPE_DATA_WIDTH*LANES-1:0] map_rx_data;
   logic [2*LANES-1:0]               map_rx_datak;
   logic [LANES-1:0]                 map_rx_valid;
@@ -303,6 +329,7 @@ module rivet_mac #(
     .lane_en_o            (lane_en),
     .txdetectrx_o         (txdetectrx),
     .txelecidle_o         (txelecidle),
+    .loopback_o           (lb_active),
     .rxpolarity_o         (rxpolarity),
     .powerdown_o          (powerdown),
     .rate_o               (rate),
@@ -557,9 +584,9 @@ module rivet_mac #(
   ) u_pipe_adapter (
     .pclk_i                  (pclk_i),
     .rst_ni                  (rst_ni),
-    .sym_tx_data_i           (map_tx_data),
-    .sym_tx_datak_i          (map_tx_datak),
-    .sym_tx_valid_i          (map_tx_valid),
+    .sym_tx_data_i           (pipe_sym_tx_data),
+    .sym_tx_datak_i          (pipe_sym_tx_datak),
+    .sym_tx_valid_i          (pipe_sym_tx_valid),
     .sym_tx_os_i             (scr_tx_os),
     .sym_tx_start_i          (scr_tx_blk_start),
     .txdetectrx_i            (txdetectrx_pipe),

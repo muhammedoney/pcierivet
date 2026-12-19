@@ -106,6 +106,9 @@ module rivet_ltssm #(
   // PIPE command / assist (toward pipe adapter)
   output logic                    txdetectrx_o,
   output logic [LANES-1:0]        txelecidle_o,
+  // Loopback slave, Loopback.Active: the MAC retransmits the received
+  // symbols as they arrive (4.2.6.10.2).
+  output logic                    loopback_o,
   output logic [LANES-1:0]        rxpolarity_o,
   output logic [1:0]              powerdown_o,
   output logic [2:0]              rate_o,
@@ -200,6 +203,7 @@ module rivet_ltssm #(
   logic             spd_same_q, spd_same_d;  // Recovery.Speed kept the rate: no PhyStatus
   logic             dis_rx_ei_q, dis_rx_ei_d;  // Disabled: the receiver went electrically idle
   logic             dis_ts_q, dis_ts_d;        // Disabled: the TS1s with Disable Link are sent
+  logic [1:0]       lb_rx_q, lb_rx_d;          // TS1s in a row with the Loopback bit
   logic [7:0]       eq_preset_q;
   logic             l0s_exit_q,    l0s_exit_d;   // Tx_L0s exit (FTS) sub-phase
   logic             tx_hot_reset_q, tx_hot_reset_d; // Downstream is sending Hot Reset
@@ -343,6 +347,7 @@ module rivet_ltssm #(
                     ts1_lane_any_i || ts2_cfg_any_i;
   wire rx_hot_reset = saw_any_ts && rx_train_ctrl_i[RIVET_TS_TC_HOT_RESET];
   wire rx_disable   = saw_any_ts && rx_train_ctrl_i[RIVET_TS_TC_DISABLE];
+  wire ts1_any      = ts1_pad_any_i || ts1_link_any_i || ts1_lane_any_i;
 
   // ---------------------------------------------------------------------------
   // Next state and outputs
@@ -375,6 +380,12 @@ module rivet_ltssm #(
     spd_same_d       = spd_same_q;
     dis_rx_ei_d      = (state_q == RIVET_LTSSM_DISABLED) && dis_rx_ei_q;
     dis_ts_d         = (state_q == RIVET_LTSSM_DISABLED) && dis_ts_q;
+    // Two TS1s in a row with the Loopback bit make this side the slave.
+    lb_rx_d          = lb_rx_q;
+    if (ts1_any && rx_train_ctrl_i[RIVET_TS_TC_LOOPBACK])
+      lb_rx_d = (lb_rx_q == 2'd2) ? 2'd2 : (lb_rx_q + 2'd1);
+    else if (saw_any_ts)
+      lb_rx_d = 2'd0;
     l0s_exit_d      = l0s_exit_q;
     tx_hot_reset_d  = tx_hot_reset_q;
     tx_disable_d    = tx_disable_q;
@@ -521,6 +532,9 @@ module rivet_ltssm #(
             state_d = RIVET_LTSSM_DETECT_QUIET;
           end
         end
+        // Two TS1s in a row with the Loopback bit: Loopback slave.
+        if (lb_rx_d == 2'd2)
+          state_d = RIVET_LTSSM_LOOPBACK_ENTRY;
       end
 
       RIVET_LTSSM_CFG_LINKWIDTH_ACCEPT: begin
@@ -826,6 +840,8 @@ module rivet_ltssm #(
           state_d = RIVET_LTSSM_HOT_RESET;
         else if (!IS_DOWNSTREAM && rx_disable)
           state_d = RIVET_LTSSM_DISABLED;
+        else if (lb_rx_d == 2'd2)
+          state_d = RIVET_LTSSM_LOOPBACK_ENTRY;
         else if (idle_rx_ok_q && rx_seen_q &&
             (os_sent_cnt_i >= 12'(RIVET_N_TS_AFTER_RX)))
           state_d = RIVET_LTSSM_L0;
@@ -965,6 +981,32 @@ module rivet_ltssm #(
           state_d = RIVET_LTSSM_DETECT_QUIET;
       end
 
+      // Loopback slave (4.2.6.10), from Recovery.Idle or
+      // Configuration.Linkwidth.Start on two TS1s in a row with the Loopback
+      // bit. At 8b/10b the slave goes straight to Loopback.Active, which
+      // retransmits the received symbols (loopback_o). The master's EIOS, then
+      // its Electrical Idle, ends it: Loopback.Exit keeps the transmitter
+      // idle for 2 ms, then Detect.
+      RIVET_LTSSM_LOOPBACK_ENTRY: begin
+        os_req_o  = RIVET_MAC_OS_IDLE;
+        link_up_d = 1'b0;
+        state_d   = RIVET_LTSSM_LOOPBACK_ACTIVE;
+      end
+
+      RIVET_LTSSM_LOOPBACK_ACTIVE: begin
+        os_req_o  = RIVET_MAC_OS_IDLE;
+        link_up_d = 1'b0;
+        if ((rxelecidle_i & lane_en_q) == lane_en_q)
+          state_d = RIVET_LTSSM_LOOPBACK_EXIT;
+      end
+
+      RIVET_LTSSM_LOOPBACK_EXIT: begin
+        os_req_o  = RIVET_MAC_OS_NONE;
+        link_up_d = 1'b0;
+        if (timer_expired)
+          state_d = RIVET_LTSSM_DETECT_QUIET;
+      end
+
       default: state_d = RIVET_LTSSM_DETECT_QUIET;
     endcase
 
@@ -1023,6 +1065,7 @@ module rivet_ltssm #(
       RIVET_LTSSM_RCVRY_EQ3:             timer_limit = T_SPEED_CYC;
       RIVET_LTSSM_HOT_RESET:             timer_limit = T_HOT_RESET_CYC;
       RIVET_LTSSM_DISABLED:              timer_limit = T_DISABLED_CYC;
+      RIVET_LTSSM_LOOPBACK_EXIT:         timer_limit = T_DISABLED_CYC;
       default:                           timer_limit = T_DETECT_QUIET_CYC;
     endcase
   end
@@ -1081,6 +1124,7 @@ module rivet_ltssm #(
       spd_same_q       <= 1'b0;
       dis_rx_ei_q      <= 1'b0;
       dis_ts_q         <= 1'b0;
+      lb_rx_q          <= 2'd0;
       eq_preset_q     <= 8'h00;
       l0s_exit_q      <= 1'b0;
       tx_hot_reset_q  <= 1'b0;
@@ -1115,6 +1159,7 @@ module rivet_ltssm #(
       spd_same_q       <= spd_same_d;
       dis_rx_ei_q      <= dis_rx_ei_d;
       dis_ts_q         <= dis_ts_d;
+      lb_rx_q          <= lb_rx_d;
       if ((rx_eq_data_i != 8'h00) &&
           ((state_q == RIVET_LTSSM_RCVRY_EQ0) ||
            (state_q == RIVET_LTSSM_RCVRY_EQ1) ||
@@ -1143,8 +1188,9 @@ module rivet_ltssm #(
 
   // Transmitter is in Electrical Idle through Detect, unused Lanes, and
   // Recovery.Speed after EIOS (PIPE rate-change window).
-  assign txelecidle_o = in_detect ? {LANES{1'b1}}
+  assign txelecidle_o = (in_detect || (state_q == RIVET_LTSSM_LOOPBACK_EXIT)) ? {LANES{1'b1}}
                       : (speed_ei_q ? {LANES{1'b1}} : ~lane_en_q);
+  assign loopback_o   = (state_q == RIVET_LTSSM_LOOPBACK_ACTIVE);
   assign rxpolarity_o = rxpolarity_q;
 
   assign rate_o             = rate_q;
