@@ -27,23 +27,30 @@ Primary verified width: **×4** through Gen4 for EP, RC, USP, and DSP. Default e
 The Gen2 x4 endpoint also runs against the root-complex model of [openPCIE_BFM](https://github.com/chili-chips/openPCIE_BFM), on Verilator under WSL or Linux. The model enumerates the endpoint, moves traffic and injects faults, and its checker tests each Rivet response against a PCIe rule.
 
 ```bash
-bash scripts/sim_openpcie_bfm.sh --pipe-scramble RUN_US=6000
+bash scripts/sim_openpcie_bfm.sh --pipe-scramble RUN_US=9000
 ```
 
 `scripts/bfm_openpcie/fetch.sh` clones the BFM at commit `e38f4cc8829700c186deb464cb13fe9311be24ee` into `build/openpcie_bfm/` and builds it. The BFM is GPL-3.0-or-later and BSD-3-Clause licensed, so none of its files are committed here. Rivet's bench (`tb/openpcie/`) and scripts are Apache-2.0 and reference the BFM only by path. The log is `build/openpcie_rivet/run.scr.log`.
 
-**Status: the run does not pass yet.** The model stops at its loopback stage (about 3.6 ms), because Rivet has no Loopback slave. Before that stage, the checker reports these findings (profile `full`):
+**Status: the run passes.** The model runs to its end (about 6 ms of simulated time) and reports `RC MODEL RESULT: PASS`, with 0 violations of the 114 rules in profile `full`.
 
-| Rule group | Findings | Cause |
+The run found these Rivet bugs, all now fixed:
+
+| Rule | Spec | What was wrong |
 |---|---|---|
-| Power management (PM.L23, PM.L1-ENTRY) | 2 | L2/L3 Ready and L1 entry in D3hot are not implemented |
-| Error messages (TL.ERR-MSG) | 5 | ERR_COR, ERR_NONFATAL and ERR_FATAL Messages are not sent; Device Status records the errors |
-| Error status (CFG.ERR-STATUS) | 1 | UR Detected is set with no Unsupported Request since it was cleared |
-| Completions (TL.CPL-MATCH) | 1 | A completion with tag 0 and Requester ID 0 that the model does not expect |
-| Digest receive (TL.DIGEST-RX) | 1 | Credit return for posted writes that carry a digest |
-| Physical layer (PL.TS-SHORT) | 1 | Recovery.RcvrCfg counts the partner's TS2s across a TS that was cut short |
+| PL.LOOPBACK | 4.2.6.10 | No Loopback slave: the run stopped at its loopback stage |
+| TL.ERR-MSG | 6.2.5 | ERR_COR, ERR_NONFATAL and ERR_FATAL Messages were not sent |
+| CFG.ERR-STATUS | 6.2.3.2.4 | Device Status did not follow each error's severity under Role-Based Error Reporting |
+| TL.CPL-MATCH | 2.2.8 | The example app completed Messages, and a MsgD wrote its payload to memory |
+| TL.DIGEST-RX | 2.2.3 | A TLP Digest in a beat of its own was parsed as the next header |
+| TL.CPL-TC-ATTR | 2.2.9 | A configuration Completion did not copy the request's TC and Attr |
+| TL.MALFORMED | 2.2.1, 2.2.8 | Undefined types, Messages on a TC other than 0, and a Length or TD that disagrees with the received TLP were not Malformed |
+| PL.TS-SHORT | 4.2.6.4.1 | Recovery.RcvrLock moved on after 2 TSs, not 8 consecutive on every lane |
+| PL.FRAMING | 4.2.2 | Leaving L0 cut off the TLP on the wire, with no END |
+| PM.L1-ENTRY, PM.L23 | 5.3.2.1, 5.3.2.3 | L1 in D3hot and L2/L3 Ready after a PME_TO_Ack were not implemented |
+| FC.INIT-ORDER | 3.3.1 | An UpdateFC from before L2/L3 Ready went out ahead of InitFC1 on the next link |
 
-All other rule groups report no findings up to the loopback stage. These include DLLP and Ack/Nak rules, replay, flow control, configuration, Hot Reset, Disabled, framing errors, nullified TLPs, Malformed and poisoned requests, and Unexpected Completions. Each Rivet bug the run found has a UVM test in the regression.
+PM and the Loopback slave have no UVM test, because the UVM link partner has no PM or Loopback master; this run is their test. Each other fix has a UVM or unit test in the regression.
 
 ---
 
@@ -97,7 +104,7 @@ Annotated tag: **`mvp-gen2-ep-x4`**.
 | Recovery.Speed | `.\scripts\sim_questa.ps1 smoke_recovery_speed_gen2_x4 4` | Gen1→Gen2 via mutual TS bit 7 |
 | Recovery.Speed downshift | `.\scripts\sim_questa.ps1 smoke_recovery_downshift_gen2_x4 4` | Gen1→Gen2, then second Recovery (peer bit 7) → L0 @ Gen1 |
 | ASPM Tx_L0s | `.\scripts\sim_questa.ps1 smoke_aspm_l0s_gen2_x4 4` | Forced `aspm_l0s_req`: L0 → `0x15` (EI, P0s) → FTS → L0 |
-| ASPM L1 | `.\scripts\sim_questa.ps1 smoke_aspm_l1_gen2_x4 4` | Forced `aspm_l1_req`: L0 → `0x17` → `0x18` (P1) → Detect → L0 |
+| ASPM L1 | `.\scripts\sim_questa.ps1 smoke_aspm_l1_gen2_x4 4` | Forced `aspm_l1_req`: L0 → `0x17` → `0x18` (P1) → Detect → L0 (an L1 entered for PM in D3hot exits through Recovery instead) |
 | RxStatus error | `.\scripts\sim_questa.ps1 smoke_rxstatus_err_gen2_x4 4` | Peer RxStatus `3'b100` with RxValid high → Recovery → L0 |
 | RQ MemWr ×2 | `.\scripts\sim_questa.ps1 smoke_tlp_rq_memwr_gen2_x2 2` | `RIVET_TB_LANES=2` |
 | CQ↔CC ×2 | `.\scripts\sim_questa.ps1 smoke_tlp_cq_cc_gen2_x2 2` | `RIVET_TB_LANES=2` |

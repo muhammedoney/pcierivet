@@ -107,7 +107,29 @@ in `rivet_mac`. No ASPM capability / Link Control register policy, no latency ac
 | `L1.Idle` | `!aspm_l1_req` | `Detect.Quiet` (full retrain, not `Recovery`) |
 
 RX errors / `RxValid` loss are not monitored inside `Tx_L0s` / L1. The UVM peer keeps its trained
-state while the DUT is in P0s and restarts training on any other full-EI.
+state while the DUT is in P0s, resumes numbered TS1s after a transmitter idle in P0 (Recovery.Speed),
+and restarts training on any other full-EI.
+
+**PM-initiated L1 and L2/L3 Ready.** `rivet_dll` runs the power-management handshake (5.3.2). In
+D3hot it takes the link to L1, once per D3hot visit; after the PME_TO_Ack TLP has gone out it takes
+the link to L2/L3 Ready. It waits until the TL has been quiet for 64 cycles and every TLP is Acked,
+then blocks new TLPs and repeats PM_Enter_L1 or PM_Enter_L23 until the partner's PM_Request_Ack.
+`pm_enter_l1` / `pm_enter_l23` then take the LTSSM from L0 to `L1.Entry`:
+
+| From | Condition | Sequence |
+|------|-----------|----------|
+| L0 | `pm_enter_l1` | EIOS → `L1.Entry` (`0x17`) → `L1.Idle` (`0x18`, EI, P1) |
+| L0 | `pm_enter_l23` | EIOS → `L1.Entry` (`0x17`) → `L2.Idle` (`0x19`, EI, P1) |
+| `L1.Idle` (PM) | all lanes idle, then any lane leaves Electrical Idle | `Recovery.RcvrLock` |
+| `L2.Idle` | all lanes idle, then any lane leaves Electrical Idle | `Detect.Quiet` |
+
+PCLK keeps running and P2 is not used. LinkUp holds in `L2.Idle`. On LinkUp 0, `rivet_dllp_tx`
+and the MAC input buffer drop any DLLP held from the old link, so InitFC1 comes first on the next
+one (3.3.1).
+
+**Leaving L0 between packets.** A Recovery trigger or an L1 request in L0 is held (`rec_pend`).
+`tx_pkt_hold` stops new packet starts, and the LTSSM leaves L0 once the MAC is no longer inside a
+packet (`tx_pkt_busy`), so every TLP ends with END (4.2.2).
 
 ---
 

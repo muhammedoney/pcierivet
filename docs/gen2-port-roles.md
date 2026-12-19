@@ -236,8 +236,8 @@ Goal: prove the two aliases are the two ports, not two new stacks.
 - DSP does not grow an RQ config master. A CfgWr1 descriptor on a DSP
   build produces no TLP (ready stays low). RC is the only mode that
   emits config requests in this design.
-- No crosslink, no loopback states (`6'h21`–`6'h26`), no peer-to-peer
-  bridge forward.
+- No crosslink and no peer-to-peer bridge forward. Loopback is a slave
+  only, at 8b/10b (`6'h21`–`6'h23`); no port mode acts as a Loopback master.
 
 ## Out of scope for this Gen2 design
 
