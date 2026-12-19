@@ -42,14 +42,31 @@ module rivet_tl_cq_cc_tb;
     .rx_accept_o(rx_acc), .rx_hdr0_o(rx_h0), .rx_len_dw_o(rx_ln)
   );
 
-  rivet_tl_pio_app u_pio (
+  logic        dbg_req, dbg_valid, dbg_clr;
+  logic [5:0]  dbg_addr;
+  logic [31:0] dbg_data;
+  logic [4:0]  dl_event;
+
+  rivet_tl_pio_app #(.DBG_EN(1'b1)) u_pio (
     .clk_i(clk), .rst_ni(rst_n),
     .m_axis_cq_tdata(cq_tdata), .m_axis_cq_tkeep(cq_tkeep),
     .m_axis_cq_tlast(cq_tlast), .m_axis_cq_tvalid(cq_tvalid),
     .m_axis_cq_tready(cq_tready), .m_axis_cq_tuser(cq_tuser),
     .s_axis_cc_tdata(cc_tdata), .s_axis_cc_tkeep(cc_tkeep),
     .s_axis_cc_tlast(cc_tlast), .s_axis_cc_tvalid(cc_tvalid),
-    .s_axis_cc_tready(cc_tready), .s_axis_cc_tuser(cc_tuser)
+    .s_axis_cc_tready(cc_tready), .s_axis_cc_tuser(cc_tuser),
+    .dbg_rd_req_o(dbg_req), .dbg_rd_addr_o(dbg_addr), .dbg_rd_data_i(dbg_data),
+    .dbg_rd_valid_i(dbg_valid), .dbg_clr_o(dbg_clr)
+  );
+
+  // BAR0 0x8000-0x80FF: the debug page, on the same clock as the PIO app.
+  rivet_dbg_regs #(.BUILD_ID(32'h0), .BUILD_DATE(32'h0)) u_dbg (
+    .pclk_i(clk), .prst_ni(rst_n),
+    .ltssm_i(6'h10), .link_up_i(1'b1), .rate_i(3'd1),
+    .rxstatus_i('0), .rxvalid_i('0), .dl_event_i(dl_event),
+    .uclk_i(clk), .urst_ni(rst_n),
+    .rd_addr_i(dbg_addr), .rd_req_i(dbg_req), .rd_data_o(dbg_data), .rd_valid_o(dbg_valid),
+    .clr_i(dbg_clr)
   );
 
   rivet_tl_cc u_cc (
@@ -140,6 +157,26 @@ module rivet_tl_cq_cc_tb;
   end
 
   int unsigned errs;
+  // One-DW MemRd; d is the completion data.
+  task automatic read1(input logic [31:0] addr, input logic [7:0] tag, output logic [31:0] d);
+    repeat (8) @(posedge clk);
+    cpl.delete();
+    cpl_done = 1'b0;
+    mem32(1'b0, 1, addr, tag);
+    for (int c = 0; c < 2000 && !cpl_done; c++) @(posedge clk);
+    d = (cpl.size() == 16) ? {cpl[15], cpl[14], cpl[13], cpl[12]} : 32'hxxxx_xxxx;
+  endtask
+
+  task automatic expect_rd(input string what, input logic [31:0] addr, input logic [7:0] tag,
+                           input logic [31:0] exp);
+    logic [31:0] d;
+    read1(addr, tag, d);
+    if (d !== exp) begin
+      $display("ERROR: %s: MemRd 0x%08h returned 0x%08h, expected 0x%08h", what, addr, d, exp);
+      errs++;
+    end
+  endtask
+
   task automatic expect8(input string what, input logic [7:0] got, input logic [7:0] exp);
     if (got !== exp) begin
       $display("ERROR: %s = %02h, expected %02h", what, got, exp);
@@ -151,6 +188,7 @@ module rivet_tl_cq_cc_tb;
     rst_n = 1'b0;
     rx_v = 1'b0; rx_l = 1'b0; rx_d = '0; rx_k = '0;
     cq_beat = 0; cpl_done = 1'b0; errs = 0;
+    dl_event = '0;
     repeat (4) @(posedge clk);
     rst_n = 1'b1;
     // The PIO app clears its RAM after reset.
@@ -202,6 +240,20 @@ module rivet_tl_cq_cc_tb;
       for (int b = 0; b < 4; b++)
         expect8($sformatf("Mem64 data DW%0d byte %0d", d, b), cpl[12 + 4*d + b], v[8*b +: 8]);
     end
+
+    // Debug page (DBG_EN=1).
+    expect_rd("debug ID", 32'h0000_8000, 8'h30, 32'h5249_5654);
+    mem32(1'b1, 1, 32'h0000_0000, 8'h31, 1'b0, 32'hCAFE_0001);
+    mem32(1'b1, 1, 32'h0000_8000, 8'h32, 1'b0, 32'hFFFF_FFFF);
+    expect_rd("RAM below the debug page", 32'h0000_0000, 8'h33, 32'hCAFE_0001);
+    repeat (3) begin
+      @(posedge clk); dl_event[0] <= 1'b1;
+      @(posedge clk); dl_event[0] <= 1'b0;
+    end
+    expect_rd("CNT_LCRC_ERR", 32'h0000_8020, 8'h34, 32'd3);
+    mem32(1'b1, 1, 32'h0000_803C, 8'h35, 1'b0, 32'h0000_0001);
+    repeat (20) @(posedge clk);
+    expect_rd("CNT_LCRC_ERR after CLEAR", 32'h0000_8020, 8'h36, 32'd0);
 
     if (errs != 0) begin
       $display("FAIL: rivet_tl_cq_cc_tb, %0d errors", errs);

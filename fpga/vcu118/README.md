@@ -29,6 +29,7 @@ To build on another machine without cloning, `pack_transfer.cmd` (or `pack_trans
 | PHY | PG239 (`pcie_phy_0`), x4, 5.0 GT/s (Gen2) or 16.0 GT/s (Gen4), 100 MHz reference clock, lane 0 at `GTYE4_CHANNEL_X1Y35` (quad 227) |
 | `rivet_pcie_ctrl` | `MODE=EP`, `LANES=4`, `GEN=2` or `4`, speed change enabled |
 | `rivet_tl_pio_app` | BAR0 Mem32 memory; configuration requests are answered inside the controller |
+| `rivet_dbg_regs` | Gen2 only: debug page at BAR0 `0x8000`–`0x80FF` (below) |
 | RQ / RC | Tied idle (the design does not start its own requests) |
 
 ## LEDs and reset
@@ -41,6 +42,29 @@ To build on another machine without cloning, `pack_transfer.cmd` (or `pack_trans
 | 7:3 | DS34–DS30 | LTSSM state, bits 4:0. L0 is `0x10`, so LED 7 alone means L0 |
 
 The design is held in reset while slot PERST# (AM17) is low or CPU_RESET (SW9) is pressed.
+The debug page is reset only by CPU_RESET, so its counters survive PERST# and host reboots.
+
+## Debug page
+
+In the Gen2 image, BAR0 byte offsets `0x8000`–`0x80FF` read link status and error counters instead of the memory. All registers are 32-bit and read-only, except CLEAR. Counters saturate at `0xFFFF_FFFF`. Use 32-bit reads: a longer read returns the first register followed by zeros.
+
+| Offset | Name | Contents |
+|---|---|---|
+| `0x8000` | ID | `0x5249_5654` ("RIVT") |
+| `0x8004` | BUILD_ID | First 8 hex digits of the commit the image was built from |
+| `0x8008` | BUILD_DATE | Build date, BCD `YYYYMMDD` |
+| `0x800C` | LINK | `[5:0]` LTSSM state, `[8]` link up, `[11:9]` PIPE rate |
+| `0x8010` | LTSSM_HIST0 | Last four distinct LTSSM states, newest in `[7:0]` |
+| `0x8014` | LTSSM_HIST1 | The four before those |
+| `0x8018` | CNT_RECOVERY | Entries into Recovery.RcvrLock |
+| `0x801C` | CNT_RXERR | PIPE cycles with RxStatus `100`–`111` on any lane |
+| `0x8020` | CNT_LCRC_ERR | Received TLPs that failed LCRC |
+| `0x8024` | CNT_NAK_TX | NAKs sent |
+| `0x8028` | CNT_NAK_RX | NAKs received |
+| `0x802C` | CNT_REPLAY | Replays started |
+| `0x8030` | CNT_REPLAY_ROLL | REPLAY_NUM rollovers (each one retrains the link) |
+| `0x8034` | CNT_LINK_DOWN | Times link up fell |
+| `0x803C` | CLEAR | Write any value: clear the counters and history |
 
 ## Bring-up
 

@@ -57,7 +57,11 @@ module rivet_dll #(
   output logic                              tl_rx_tvalid_o,
   input  logic                              tl_rx_tready_i,
   output logic [11:0]                       tl_rx_seq_o,
-  output logic                              tl_rx_abort_o
+  output logic                              tl_rx_abort_o,
+  // One-pclk event pulses for debug counters: [0] received TLP failed LCRC,
+  // [1] NAK scheduled, [2] NAK received, [3] replay started, [4] REPLAY_NUM
+  // rollover (retrain request). Observation only.
+  output logic [4:0]                        dbg_event_o
 );
 
   import rivet_pkg::*;
@@ -811,8 +815,19 @@ module rivet_dll #(
     end
   endgenerate
 
+  logic nak_storm_d_q;
+  always_ff @(posedge pclk_i or negedge rst_ni) begin
+    if (!rst_ni) nak_storm_d_q <= 1'b0;
+    else         nak_storm_d_q <= nak_storm_q;
+  end
+  assign dbg_event_o[0] = lcrc_err;
+  assign dbg_event_o[1] = dllp_req_valid && dllp_req_ready && (dllp_req.kind == RIVET_DLLP_KIND_NAK);
+  assign dbg_event_o[2] = nak_pulse;
+  assign dbg_event_o[3] = rep_start;
+  assign dbg_event_o[4] = nak_storm_q && !nak_storm_d_q;
+
   logic _unused;
-  assign _unused = |PIPE_DATA_WIDTH | (|next_tx_seq) | (|last_good) | lcrc_err |
+  assign _unused = |PIPE_DATA_WIDTH | (|next_tx_seq) | (|last_good) |
                    replay_en | rep_full | (|rep_occ);
 
 endmodule : rivet_dll

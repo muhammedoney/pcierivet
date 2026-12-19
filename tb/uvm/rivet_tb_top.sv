@@ -254,7 +254,8 @@ module rivet_tb_top;
     .pipe_as_mac_in_L0(pipe_if.as_mac_in_L0),
     .pipe_cfg_rx_pm_state(pipe_if.cfg_rx_pm_state),
     .cfg_ltssm_state(cfg_ltssm_state),
-    .link_up(link_up)
+    .link_up(link_up),
+    .dbg_dl_event_o(status_if.dl_event)
   );
 
   assign status_if.link_up         = link_up;

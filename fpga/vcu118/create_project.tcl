@@ -143,6 +143,7 @@ if {$bfm_funcsim} {
 add_files -norecurse [file normalize [file join $repo_root rtl phy rivet_pipe_pg239_pad.sv]]
 add_files -norecurse [file normalize [file join $repo_root rtl phy rivet_pcie_phy_wrap.sv]]
 add_files -norecurse [file normalize [file join $repo_root fpga common rivet_fpga_pio256.sv]]
+add_files -norecurse [file normalize [file join $repo_root fpga common rivet_dbg_regs.sv]]
 
 foreach f [get_files -of_objects [current_fileset]] {
   set name [get_property NAME $f]
@@ -212,15 +213,30 @@ if {$bfm_funcsim} {
 } else {
   set_property top rivet_vcu118_ep [current_fileset]
 }
+# BAR0 debug page: BUILD_ID is the first 8 hex digits of the commit, BUILD_DATE
+# the build date as BCD YYYYMMDD. Without git, BUILD_ID is 0.
+set build_id 00000000
+if {![catch {exec git -C $repo_root rev-parse --short=8 HEAD} rev]} {
+  set build_id [string range [string trim $rev] 0 7]
+}
+set build_date [clock format [clock seconds] -format %Y%m%d]
+puts "BUILD_ID=$build_id BUILD_DATE=$build_date"
+set generics [list]
+if {!$bfm_funcsim} {
+  lappend generics "BUILD_ID=32'h$build_id" "BUILD_DATE=32'h$build_date"
+}
 if {$gen4} {
   if {$ratew eq "2:0"} {
-    set_property generic {GEN=4 PHY_RATE_W=3} [current_fileset]
+    lappend generics GEN=4 PHY_RATE_W=3
   } elseif {$ratew eq "1:0"} {
     puts "PG239 phy_rate is \[1:0\] at 16.0 GT/s; PHY_RATE_W=2"
-    set_property generic {GEN=4 PHY_RATE_W=2} [current_fileset]
+    lappend generics GEN=4 PHY_RATE_W=2
   } else {
     error "phy_rate width is \[$ratew\], expected \[2:0\] or \[1:0\]"
   }
+}
+if {[llength $generics] > 0} {
+  set_property generic $generics [current_fileset]
 }
 update_compile_order -fileset sources_1
 

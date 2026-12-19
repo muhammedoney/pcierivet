@@ -155,7 +155,11 @@ module rivet_pcie_ctrl #(
 
   // Link status (PG213-style)
   output logic [5:0] cfg_ltssm_state,
-  output logic       link_up
+  output logic       link_up,
+
+  // Data link event pulses (pclk) for an external debug block; see
+  // rivet_dll dbg_event_o. Leave unconnected when unused.
+  output logic [4:0] dbg_dl_event_o
 );
 
   import rivet_pkg::*;
@@ -1195,7 +1199,8 @@ module rivet_pcie_ctrl #(
     .tl_rx_tvalid_o (tl_rx_tvalid),
     .tl_rx_tready_i (tl_rx_tready),
     .tl_rx_seq_o    (),
-    .tl_rx_abort_o  (tl_rx_abort)
+    .tl_rx_abort_o  (tl_rx_abort),
+    .dbg_event_o    (dbg_dl_event_o)
   );
 
   // PG213 tfc / cfg_fc on pclk, then sync to user_clk

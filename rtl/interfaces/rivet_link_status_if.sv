@@ -11,6 +11,8 @@ interface rivet_link_status_if (
   logic [5:0] cfg_ltssm_state;
   logic [2:0] pipe_rate;
   logic [2:0] negotiated_width;
+  // rivet_pcie_ctrl dbg_dl_event_o: one-pclk data link event pulses.
+  logic [4:0] dl_event;
   // TB-driven requests; rivet_tb_top forces them onto the MAC (default 0).
   logic       aspm_l0s_req;
   logic       aspm_l1_req;

@@ -12,7 +12,10 @@ module rivet_vcu118_ep #(
   parameter int unsigned PHY_RATE_W        = 2,
   parameter bit          SPEED_CHANGE_EN   = 1'b1,
   parameter int unsigned LTSSM_TIMER_SCALE = 1,
-  parameter int unsigned N_TS1_POLLING     = 1024
+  parameter int unsigned N_TS1_POLLING     = 1024,
+  // BAR0 debug page identification (create_project.tcl sets both).
+  parameter logic [31:0] BUILD_ID          = 32'h0,
+  parameter logic [31:0] BUILD_DATE        = 32'h0
 ) (
   input  logic        sys_clk_p,
   input  logic        sys_clk_n,
@@ -43,6 +46,10 @@ module rivet_vcu118_ep #(
   logic [5:0] cfg_ltssm_state;
   logic [LANES-1:0] gt_gtpowergood;
   logic [23:0] hb_q;
+  logic [4:0]  dl_event;
+  logic        dbg_rd_req, dbg_rd_valid, dbg_clr;
+  logic [5:0]  dbg_rd_addr;
+  logic [31:0] dbg_rd_data;
 
   logic [LANES-1:0]                phy_txdata_valid;
   logic [LANES-1:0]                phy_txstart_block;
@@ -190,6 +197,10 @@ module rivet_vcu118_ep #(
 
   generate
     if (GEN == 4) begin : g_pio256
+      // The 256-bit PIO has no debug page.
+      assign dbg_rd_req  = 1'b0;
+      assign dbg_rd_addr = '0;
+      assign dbg_clr     = 1'b0;
       rivet_fpga_pio256 u_pio (
         .clk_i            (user_clk),
         .rst_ni           (pio_rst_n),
@@ -207,7 +218,7 @@ module rivet_vcu118_ep #(
         .s_axis_cc_tuser  (cc_tuser)
       );
     end else begin : g_pio64
-      rivet_tl_pio_app u_pio (
+      rivet_tl_pio_app #(.DBG_EN(1'b1)) u_pio (
         .clk_i            (user_clk),
         .rst_ni           (pio_rst_n),
         .m_axis_cq_tdata  (cq_tdata),
@@ -221,10 +232,46 @@ module rivet_vcu118_ep #(
         .s_axis_cc_tlast  (cc_tlast),
         .s_axis_cc_tvalid (cc_tvalid),
         .s_axis_cc_tready (cc_tready),
-        .s_axis_cc_tuser  (cc_tuser)
+        .s_axis_cc_tuser  (cc_tuser),
+        .dbg_rd_req_o     (dbg_rd_req),
+        .dbg_rd_addr_o    (dbg_rd_addr),
+        .dbg_rd_data_i    (dbg_rd_data),
+        .dbg_rd_valid_i   (dbg_rd_valid),
+        .dbg_clr_o        (dbg_clr)
       );
     end
   endgenerate
+
+  // BAR0 0x8000-0x80FF debug page (64-bit PIO only). Its reset is the board
+  // CPU_RESET button alone, so the counters and LTSSM history survive
+  // PERST# and host reboots.
+  (* ASYNC_REG = "TRUE" *) logic [3:0] dbg_prst_q, dbg_urst_q;
+  always_ff @(posedge pipe_clk or posedge cpu_reset) begin
+    if (cpu_reset) dbg_prst_q <= 4'b0000;
+    else           dbg_prst_q <= {dbg_prst_q[2:0], 1'b1};
+  end
+  always_ff @(posedge user_clk or posedge cpu_reset) begin
+    if (cpu_reset) dbg_urst_q <= 4'b0000;
+    else           dbg_urst_q <= {dbg_urst_q[2:0], 1'b1};
+  end
+
+  rivet_dbg_regs #(.BUILD_ID(BUILD_ID), .BUILD_DATE(BUILD_DATE)) u_dbg (
+    .pclk_i     (pipe_clk),
+    .prst_ni    (dbg_prst_q[3]),
+    .ltssm_i    (cfg_ltssm_state),
+    .link_up_i  (link_up),
+    .rate_i     (3'(phy_rate_mac)),
+    .rxstatus_i (phy_rxstatus),
+    .rxvalid_i  (phy_rxvalid),
+    .dl_event_i (dl_event),
+    .uclk_i     (user_clk),
+    .urst_ni    (dbg_urst_q[3]),
+    .rd_addr_i  (dbg_rd_addr),
+    .rd_req_i   (dbg_rd_req),
+    .rd_data_o  (dbg_rd_data),
+    .rd_valid_o (dbg_rd_valid),
+    .clr_i      (dbg_clr)
+  );
 
   rivet_pcie_ctrl #(
     .MODE              (0),
@@ -355,7 +402,8 @@ module rivet_vcu118_ep #(
     .pipe_cfg_rx_pm_state  (),
 
     .cfg_ltssm_state (cfg_ltssm_state),
-    .link_up         (link_up)
+    .link_up         (link_up),
+    .dbg_dl_event_o  (dl_event)
   );
 
   always_ff @(posedge pipe_clk or negedge sys_rst_n) begin
