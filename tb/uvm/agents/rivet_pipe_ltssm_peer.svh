@@ -60,7 +60,12 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   //   peer_lcrc_bad_go  next small TLP carries an inverted LCRC; the good
   //                     copy is resent after the DUT NAKs it
   //   peer_seq_dup_go   resend the last small TLP unchanged (a duplicate)
-  //   peer_cfgwr_go     send one Type 0 CfgWr to peer_cfgwr_bdf (bit [15:0])
+  //   peer_cfgwr_go     send one Type 0 configuration request to
+  //                     peer_cfgwr_bdf (bit [15:0]). By default a CfgWr of
+  //                     0x0B to Interrupt Line, tag 0x7E; peer_cfg_rd (bit),
+  //                     peer_cfg_reg (bit [9:0], DW number), peer_cfg_be
+  //                     (bit [3:0]), peer_cfg_data (bit [31:0]) and
+  //                     peer_cfg_tag (bit [7:0]) override that
   //   peer_nak_go       answer the next DUT TLP with a NAK instead of an ACK
   //   peer_ack_drop_n   withhold the next N ACKs (int unsigned)
   //   peer_ack_drop_until_dup  withhold ACKs until the DUT replays a TLP
@@ -1246,15 +1251,27 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           uvm_config_db#(bit)::set(null, "*", "peer_cpld_go", 1'b0);
           uvm_config_db#(bit)::set(null, "*", "peer_tlp_cpld_done", 1'b0);
         end else if (cfgwr_go_now) begin
-          // One Type 0 CfgWr to Interrupt Line (DW 0x0F, byte 0), tag 0x7E,
-          // from the partner's ID 0x0100. The target bus and device are
-          // what the endpoint captures as its own ID.
+          // One Type 0 configuration request from the partner's ID 0x0100.
+          // By default a CfgWr to Interrupt Line (DW 0x0F, byte 0), tag 0x7E.
+          // The target bus and device are what the endpoint captures as its
+          // own ID.
+          bit        c_rd;
+          bit [9:0]  c_reg;
+          bit [3:0]  c_be;
+          bit [31:0] c_data;
+          bit [7:0]  c_tag;
+          c_rd = 1'b0; c_reg = 10'h00F; c_be = 4'h1; c_data = 32'h0000_000B; c_tag = 8'h7E;
           void'(uvm_config_db#(bit [15:0])::get(null, "*", "peer_cfgwr_bdf", cfgwr_bdf));
+          void'(uvm_config_db#(bit)::get(null, "*", "peer_cfg_rd", c_rd));
+          void'(uvm_config_db#(bit [9:0])::get(null, "*", "peer_cfg_reg", c_reg));
+          void'(uvm_config_db#(bit [3:0])::get(null, "*", "peer_cfg_be", c_be));
+          void'(uvm_config_db#(bit [31:0])::get(null, "*", "peer_cfg_data", c_data));
+          void'(uvm_config_db#(bit [7:0])::get(null, "*", "peer_cfg_tag", c_tag));
           rivet_axi_tlp_util::pack_cfgwr0_tl_beats(
-              cfgwr_bdf, 10'h00F, 4'h1, 32'h0000_000B, 16'h0100, 8'h7E,
-              tlp_b0, tlp_b1);
+              cfgwr_bdf, c_reg, c_be, c_data, 16'h0100, c_tag, tlp_b0, tlp_b1);
+          if (c_rd) tlp_b0[7:0] = rivet_pkg::RIVET_TLP_B0_CFGRD0;
           rivet_axi_tlp_util::pack_dll_tlp_frame(
-              tlp_seq[11:0], tlp_b0, tlp_b1, 16, tlp_frame, tlp_nbytes);
+              tlp_seq[11:0], tlp_b0, tlp_b1, c_rd ? 12 : 16, tlp_frame, tlp_nbytes);
           post_pack_frame(tlp_frame, tlp_nbytes);
           tlp_seq++;
           tlp_sym = 0; tlp_sending = 1'b1; tlp_large = 1'b0;
