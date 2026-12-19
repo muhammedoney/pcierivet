@@ -59,6 +59,7 @@ module rivet_ltssm #(
   input  logic             idle_all_i,
   input  logic             idle_any_i,
   input  logic             idle_sym_any_i, // one descrambled Idle Symbol (not 8-consec)
+  input  logic             ts_rx_any_i,    // one whole TS1 or TS2 on any enabled Lane
   input  logic [LANES-1:0] ts1_link_lanes_i,
   input  logic [LANES-1:0] ts1_lane_lanes_i,
   input  logic [7:0]       rx_link_num_i,
@@ -295,6 +296,40 @@ module rivet_ltssm #(
                           rx_rate_id_i[RIVET_TS_RATE_SPEED_CHANGE_BIT];
   // FTS count when leaving Tx_L0s: partner's advertised N_FTS, at least 4.
   wire [11:0] l0s_fts_count = (remote_nfts_q < 8'd4) ? 12'd4 : {4'h0, remote_nfts_q};
+  // TS2s to send before Recovery.Speed, counted from the first TS2 received.
+  wire [11:0] n_ts2_speed = rivet_pkg::rivet_pipe_block_rate(rate_q)
+                            ? 12'(RIVET_N_TS2_SPEED_128B) : 12'(RIVET_N_TS2_SPEED_8B);
+
+  // Recovery.Speed (Base 4.2.6.4.2): Electrical Idle until the Receiver Lanes
+  // are idle, then at least 800 ns more. Idle: RxElecIdle on every enabled
+  // Lane, or no TS1/TS2 for 1280 UI (Table 4-11; 64 PCLK at two symbols a
+  // PCLK, longer at wider PIPE). 400 PCLK is 800 ns at up to 500 MHz.
+  localparam int unsigned T_SPEED_QUIET_CYC = 64;
+  localparam int unsigned T_SPEED_EI_CYC    = 400;
+  logic [6:0] spd_quiet_q;
+  logic       spd_rx_ei_q;
+  logic [8:0] spd_ei_cnt_q;
+  wire spd_rx_ei_now = ((rxelecidle_i & lane_en_q) == lane_en_q) ||
+                       (spd_quiet_q >= 7'(T_SPEED_QUIET_CYC));
+  wire spd_ei_done   = spd_rx_ei_q && (spd_ei_cnt_q >= 9'(T_SPEED_EI_CYC));
+
+  always_ff @(posedge pclk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      spd_quiet_q  <= '0;
+      spd_rx_ei_q  <= 1'b0;
+      spd_ei_cnt_q <= '0;
+    end else if ((state_q != RIVET_LTSSM_RECOVERY_SPEED) || !speed_ei_q) begin
+      spd_quiet_q  <= '0;
+      spd_rx_ei_q  <= 1'b0;
+      spd_ei_cnt_q <= '0;
+    end else begin
+      if (ts_rx_any_i)               spd_quiet_q <= '0;
+      else if (spd_quiet_q != 7'h7F) spd_quiet_q <= spd_quiet_q + 7'd1;
+      if (spd_rx_ei_now)             spd_rx_ei_q <= 1'b1;
+      if (spd_rx_ei_q && !spd_ei_done) spd_ei_cnt_q <= spd_ei_cnt_q + 9'd1;
+    end
+  end
+
   wire saw_any_ts = ts1_pad_any_i || ts2_pad_any_i || ts1_link_any_i ||
                     ts1_lane_any_i || ts2_cfg_any_i;
   wire rx_hot_reset = saw_any_ts && rx_train_ctrl_i[RIVET_TS_TC_HOT_RESET];
@@ -610,7 +645,9 @@ module rivet_ltssm #(
         speed_ei_d       = 1'b0;
         l0s_exit_d       = 1'b0;
 
-        if (rx_err_i || rxvalid_lost || nak_storm_i)
+        // A TS1 or TS2 on any configured Lane: the partner is in Recovery
+        // (retrain, speed change, Hot Reset, Disable; Base 4.2.6.5).
+        if (rx_err_i || rxvalid_lost || nak_storm_i || ts_rx_any_i)
           state_d = RIVET_LTSSM_RECOVERY_RCVRLOCK;
         else if (aspm_l1_req_i)
           state_d = RIVET_LTSSM_L1_ENTRY;
@@ -708,9 +745,10 @@ module rivet_ltssm #(
             state_d = RIVET_LTSSM_HOT_RESET;
           else if (IS_DOWNSTREAM && tx_disable_q)
             state_d = RIVET_LTSSM_DISABLED;
-          else if (mutual_speed_chg)
-            state_d = RIVET_LTSSM_RECOVERY_SPEED;
-          else
+          else if (mutual_speed_chg) begin
+            if (os_sent_cnt_i >= n_ts2_speed)
+              state_d = RIVET_LTSSM_RECOVERY_SPEED;
+          end else
             state_d = RIVET_LTSSM_RECOVERY_IDLE;
         end else if (timer_expired)
           state_d = RIVET_LTSSM_DETECT_QUIET;
@@ -738,7 +776,7 @@ module rivet_ltssm #(
         end else begin
           os_req_o  = RIVET_MAC_OS_NONE;
           phy_ack_d = phy_ack_q | (phystatus_i & lane_en_q);
-          if ((phy_ack_d & lane_en_q) == lane_en_q)
+          if (((phy_ack_d & lane_en_q) == lane_en_q) && spd_ei_done)
             state_d = ((rate_q == RIVET_PIPE_RATE_GEN3) ||
                        (rate_q == RIVET_PIPE_RATE_GEN4)) ? RIVET_LTSSM_RCVRY_EQ0
                                                         : RIVET_LTSSM_RECOVERY_RCVRLOCK;

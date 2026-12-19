@@ -309,6 +309,9 @@ module rivet_mac_os_tx #(
   (* equivalent_register_removal = "no" *) logic [5:0]       sym_step_q;
   (* equivalent_register_removal = "no" *) logic             sym_step_gt16_q;
   (* equivalent_register_removal = "no" *) logic             pkt_en_loc_q;
+  // SKP scheduling (Base 4.2.7.3): L0, and at 8b/10b also the training sets
+  // (TS1, TS2) and the Idle data of Configuration.Idle and Recovery.Idle.
+  logic             skp_en_q;
   (* equivalent_register_removal = "no" *) logic             l0_idle_ok_q;
   logic [2:0]             n_en_next;
   logic [5:0]             sym_step_next;
@@ -342,10 +345,12 @@ module rivet_mac_os_tx #(
   assign at_boundary  = (ptr_q == 5'd0) && (mode_q == ST_OS);
   assign transmitting = os_req_valid_i && (os_req_i != RIVET_MAC_OS_NONE);
   // L0: SKP preempts Idle/DLLP/TLP at OS boundaries (never mid-packet / mid-OS).
-  assign skp_due  = pkt_en_loc_q && skp_due_q;
-  // Gen3 SKP is one 16-byte block and starts only on a block boundary.
+  assign skp_due  = skp_en_q && skp_due_q;
+  // Gen3 SKP is one 16-byte block and starts only on a block boundary. At
+  // 8b/10b every build sends SKP, wide-PIPE builds too while they train
+  // (Base 4.2.7.3), though they carry no packets there.
   assign want_skp = skp_due && at_boundary &&
-                    (PKT_OK || ((gen3_pkt) && (word_q == 2'd0)));
+                    (!gen3_pkt || (word_q == 2'd0));
   assign cur = at_boundary
       ? (want_skp ? RIVET_MAC_OS_SKP
                   : (transmitting ? os_req_i : RIVET_MAC_OS_NONE))
@@ -848,6 +853,7 @@ module rivet_mac_os_tx #(
       lane_en_loc_q   <= '0;
       gen3_pkt_q      <= 1'b0;
       pkt_en_loc_q    <= 1'b0;
+      skp_en_q        <= 1'b0;
       l0_idle_ok_q    <= 1'b0;
       n_en_q          <= 3'(LANES);
       os_step_q       <= 5'd2;
@@ -909,6 +915,10 @@ module rivet_mac_os_tx #(
       lane_en_loc_q   <= lane_en_i;
       gen3_pkt_q      <= rivet_pkg::rivet_pipe_block_rate(rate_i);
       pkt_en_loc_q    <= pkt_en_i;
+      skp_en_q        <= pkt_en_i ||
+                         (os_req_valid_i && !rivet_pkg::rivet_pipe_block_rate(rate_i) &&
+                          ((os_req_i == RIVET_MAC_OS_TS1) || (os_req_i == RIVET_MAC_OS_TS2) ||
+                           (os_req_i == RIVET_MAC_OS_IDLE)));
       l0_idle_ok_q    <= pkt_en_i && os_req_valid_i && (os_req_i == RIVET_MAC_OS_IDLE);
       n_en_q          <= n_en_next;
       os_step_q       <= 5'(rivet_pkg::rivet_pipe_nsym(rate_i));
@@ -1065,8 +1075,9 @@ module rivet_mac_os_tx #(
         sent_q <= '0;
       end else if ((mode_q == ST_OS) && !in_pkt_emit && (cur == RIVET_MAC_OS_IDLE)) begin
         if (sent_q < (CNT_MAX - CNT_W'(os_step))) sent_q <= sent_q + CNT_W'(os_step);
+      // A SKP set is neither counted nor an interruption (Base 4.2.7.3).
       end else if ((mode_q == ST_OS) && !in_pkt_emit && set_done &&
-                   (cur != RIVET_MAC_OS_NONE)) begin
+                   (cur != RIVET_MAC_OS_NONE) && (cur != RIVET_MAC_OS_SKP)) begin
         if (sent_q != CNT_MAX) sent_q <= sent_q + 1'b1;
       end
 
@@ -1114,7 +1125,7 @@ module rivet_mac_os_tx #(
         ptr_q           <= '0;
       end
 
-      if (!pkt_en_loc_q || skp_finishing) begin
+      if (!skp_en_q || skp_finishing) begin
         skp_sym_q <= '0;
         skp_due_q <= 1'b0;
       end else if (skp_sym_q < SKP_CNT_W'(SKP_INTERVAL_SYM)) begin

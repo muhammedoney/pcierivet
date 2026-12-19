@@ -47,6 +47,7 @@ module rivet_mac_os_rx #(
   // Combinational: any enabled Lane saw descrambled 00h D this cycle (Base:
   // "16 Idle Symbols sent after receiving one" — one Symbol, not eight).
   output logic idle_sym_any_o,
+  output logic ts_rx_any_o,     // one whole TS1 or TS2 on an enabled lane this cycle
 
   // Per-lane TS shape (threshold met). Used to narrow lane_en when the partner
   // configures fewer Lanes than our port width (docs/mac.md §7.1).
@@ -443,6 +444,7 @@ module rivet_mac_os_rx #(
     ts2_cfg_any_o  = 1'b0;
     idle_any_o     = 1'b0;
     idle_sym_any_o = 1'b0;
+    ts_rx_any_o    = 1'b0;
 
     for (int unsigned l = 0; l < LANES; l++) begin
       if (lane_en_rx_q[l]) begin
@@ -460,6 +462,7 @@ module rivet_mac_os_rx #(
         ts2_cfg_any_o  |= (c_ts2_cfg_q[l]  >= TH_TS);
         idle_any_o     |= (c_idle_q[l]     >= TH_IDLE);
         idle_sym_any_o |= hit_idle[l];
+        ts_rx_any_o    |= hit_any_ts[l];
       end
     end
 

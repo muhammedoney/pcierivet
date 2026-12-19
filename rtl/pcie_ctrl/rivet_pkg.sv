@@ -161,6 +161,10 @@ package rivet_pkg;
   localparam int unsigned RIVET_N_TS_NUM_CONSEC = 2;    // consecutive TS carrying numbers
   localparam int unsigned RIVET_N_IDLE_CONSEC   = 8;    // consecutive Idle symbol times
   localparam int unsigned RIVET_N_TS_AFTER_RX   = 16;   // TS sent after first TS received
+  // Recovery.RcvrCfg -> Recovery.Speed: TS2s sent with speed_change after one
+  // received with it (Base 4.2.6.4.3): 32 at 8b/10b, 128 at 128b/130b.
+  localparam int unsigned RIVET_N_TS2_SPEED_8B   = 32;
+  localparam int unsigned RIVET_N_TS2_SPEED_128B = 128;
   localparam int unsigned RIVET_N_IDLE_TX       = 16;   // Idle symbols sent after first RX
   localparam int unsigned RIVET_N_TS1_POLLING   = 1024; // TS1 sent before Polling.Config
 
