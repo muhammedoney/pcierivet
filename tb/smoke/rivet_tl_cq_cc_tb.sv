@@ -29,6 +29,8 @@ module rivet_tl_cq_cc_tb;
   logic [9:0]  rx_ln, tx_ln;
   logic [5:0]  np_cnt;
   logic        ur_req, ur_ack, ur_posted, ur_lock, sp_v;
+  logic        malf;
+  int unsigned malf_n;
   logic [7:0]  sp_val;
   logic [1:0]  sp_sc;
   logic [9:0]  sp_last;
@@ -57,6 +59,7 @@ module rivet_tl_cq_cc_tb;
     .ur_posted_o(ur_posted), .ur_lock_o(ur_lock),
     .slot_pwr_valid_o(sp_v), .slot_pwr_value_o(sp_val), .slot_pwr_scale_o(sp_sc),
     .poison_o(poison),
+    .mps_i(3'd0), .malformed_o(malf),
     .pme_to_req_o(pme_req), .pme_to_ack_i(pme_ack),
     .rx_accept_o(rx_acc), .rx_hdr0_o(rx_h0), .rx_len_dw_o(rx_ln)
   );
@@ -74,6 +77,7 @@ module rivet_tl_cq_cc_tb;
       if (ur_posted) up_n <= up_n + 1;
       if (sp_v) begin sp_n <= sp_n + 1; sp_last <= {sp_sc, sp_val}; end
       if (poison) poison_n <= poison_n + 1;
+      if (malf) malf_n <= malf_n + 1;
       // PME_TO_Ack sender stand-in: takes the request after 3 cycles.
       pme_ack <= 1'b0;
       if (pme_req && !pme_ack) begin
@@ -489,6 +493,23 @@ module rivet_tl_cq_cc_tb;
         errs++;
       end
       expect_rd("BAR0 read after the URs", 32'h0000_0060, 8'h58, 32'h11BB_CC44);
+    end
+
+    // A write over Max_Payload_Size (128 bytes here) is Malformed: dropped,
+    // reported once, its credits returned, no UR (2.2.2, 2.3).
+    begin
+      automatic int unsigned a0, u0, p0;
+      mem32(1'b1, 1, 32'h0000_0100, 8'h40, 1'b0, 32'h0BAD_0001);
+      repeat (20) @(posedge clk);
+      a0 = acc_n; u0 = ur_n; p0 = up_n;
+      mem32(1'b1, 33, 32'h0000_0100, 8'h41, 1'b0, 32'h7777_0001);
+      repeat (40) @(posedge clk);
+      if ((malf_n != 1) || (acc_n != a0 + 1) || (ur_n != u0) || (up_n != p0)) begin
+        $display("ERROR: 33-DW MemWr over MPS 128: %0d Malformed reports (expected 1), %0d credit returns, %0d URs",
+                 malf_n, acc_n - a0, (ur_n - u0) + (up_n - p0));
+        errs++;
+      end
+      expect_rd("BAR0 after a Malformed write", 32'h0000_0100, 8'h42, 32'h0BAD_0001);
     end
 
     // Debug page (DBG_EN=1).

@@ -53,6 +53,10 @@ module rivet_tl_cq (
   output logic [1:0]  slot_pwr_scale_o,
   // A poisoned request arrived (2.7.2); the CQ still delivers its data.
   output logic        poison_o,
+  // Max_Payload_Size from Device Control (128 << mps_i bytes). A request
+  // with more data is Malformed: dropped, malformed_o pulses (2.2.2).
+  input  logic [2:0]  mps_i = 3'd5,
+  output logic        malformed_o,
   // PME_Turn_Off received: held until the PME_TO_Ack is built (5.3.3.2.1).
   output logic        pme_to_req_o,
   input  logic        pme_to_ack_i = 1'b0,
@@ -86,6 +90,7 @@ module rivet_tl_cq (
   logic [2:0]   tc_q;       // Traffic Class, echoed in the Completion
   logic [2:0]   attr_q;     // {IDO, RO, NS}
   logic         poison_q;
+  logic         malf_q;     // one cycle: a Malformed request was dropped
   logic         pme_to_q;   // PME_Turn_Off seen, PME_TO_Ack not yet built
   logic [3:0]   fbe_q, lbe_q;
   logic         is_wr_q;
@@ -183,6 +188,7 @@ module rivet_tl_cq (
   assign slot_pwr_value_o = slot_pwr_q[7:0];
   assign slot_pwr_scale_o = slot_pwr_q[9:8];
   assign poison_o = poison_q;
+  assign malformed_o = malf_q;
   assign pme_to_req_o = pme_to_q;
   assign ur_req_o        = (st_q == ST_UR);
   assign ur_req_id_o     = req_id_q;
@@ -216,6 +222,7 @@ module rivet_tl_cq (
       ur_q        <= 1'b0;
       drop_acc_q  <= 1'b0;
       poison_q    <= 1'b0;
+      malf_q      <= 1'b0;
       pme_to_q    <= 1'b0;
       lk_q        <= 1'b0;
       unk_q       <= 1'b0;
@@ -237,10 +244,14 @@ module rivet_tl_cq (
           (np_cnt_q != 6'd0))
         np_cnt_q <= np_cnt_q - 6'd1;
 
+      malf_q <= 1'b0;
       unique case (st_q)
         ST_IDLE: begin
           if (rx_tvalid_i && rx_tready_o) begin
             automatic logic [7:0] b0 = rx_tdata_i[7:0];
+            automatic logic [10:0] ldw;
+            ldw = rivet_tlp_has_data(b0) ? ((rivet_tlp_len_dw(rx_tdata_i[23:16], rx_tdata_i[31:24]) == 10'd0) ?
+                                            11'd1024 : {1'b0, rivet_tlp_len_dw(rx_tdata_i[23:16], rx_tdata_i[31:24])}) : 11'd0;
             // EP (header byte 2 bit 6) on a TLP with data: Poisoned TLP Received.
             poison_q <= rx_tdata_i[22] && rivet_tlp_has_data(b0);
             hdr0_q   <= b0;
@@ -263,7 +274,23 @@ module rivet_tl_cq (
               RIVET_TLP_B0_MSG, RIVET_TLP_B0_MSGD:        req_type_q <= RIVET_CQ_REQ_MSG;
               default:                                    req_type_q <= RIVET_CQ_REQ_MEMRD;
             endcase
-            if ((b0 == RIVET_TLP_B0_MEMRD32) || (b0 == RIVET_TLP_B0_MEMWR32) ||
+            if (ldw > (11'd32 << mps_i)) begin
+              // More data than Max_Payload_Size: Malformed. Dropped without a
+              // completion; its credits are returned (2.2.2).
+              malf_q      <= 1'b1;
+              poison_q    <= 1'b0;
+              unk_q       <= 1'b1;
+              ur_q        <= 1'b0;
+              ur_posted_q <= 1'b0;
+              sspl_q      <= 1'b0;
+              drop_n_q    <= 1'b0;
+              if (!rx_tlast_i)
+                st_q <= ST_DROP;
+              else begin
+                drop_acc_q <= 1'b1;
+                st_q       <= ST_IDLE;
+              end
+            end else             if ((b0 == RIVET_TLP_B0_MEMRD32) || (b0 == RIVET_TLP_B0_MEMWR32) ||
                 (b0 == RIVET_TLP_B0_MEMRD64) || (b0 == RIVET_TLP_B0_MEMWR64) ||
                 (b0 == RIVET_TLP_B0_IORD) || (b0 == RIVET_TLP_B0_IOWR) ||
                 (b0 == RIVET_TLP_B0_MSG) || (b0 == RIVET_TLP_B0_MSGD) ||
