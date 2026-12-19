@@ -80,6 +80,8 @@ module rivet_mac_sdp_loop_tb;
     .sym_datak_o     (sym_datak),
     .sym_os_d_o      (sym_os_d),
     .sym_valid_o     (sym_valid),
+    .sym_blk_start_o (),
+    .pkt_busy_o      (),
     .os_sent_cnt_o   (os_sent_cnt)
   );
 
@@ -109,6 +111,10 @@ module rivet_mac_sdp_loop_tb;
     .ts2_cfg_any_o         (ts2_cfg_any),
     .idle_all_o            (idle_all),
     .idle_any_o            (idle_any),
+    .rx_eq_ctrl_o          (),
+    .rx_eq_data_o          (),
+    .ts_lock_all_o         (),
+    .ts_rx_any_o           (),
     .idle_sym_any_o        (),
     .rx_link_num_o         (rx_link_num),
     .rx_lane_num_o         (rx_lane_num),

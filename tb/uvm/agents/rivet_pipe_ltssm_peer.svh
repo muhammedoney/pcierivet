@@ -69,6 +69,9 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   //                     peer_cfg_b0 (bit [8:0]): bit 8 set replaces header
   //                     byte 0 with bits [7:0] (an IO or memory request
   //                     then reads bdf and reg as its address bytes 8-11)
+  //                     peer_cfg_len (bit [10:0]): bit 10 set replaces the
+  //                     Length field with bits [9:0]; peer_cfg_td (bit) sets
+  //                     TD with no digest added (both make it Malformed)
   //   peer_nak_go       answer the next DUT TLP with a NAK instead of an ACK
   //   peer_ack_drop_n   withhold the next N ACKs (int unsigned)
   //   peer_ack_drop_until_dup  withhold ACKs until the DUT replays a TLP
@@ -836,6 +839,9 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     logic [3:0]  detect_cnt;
     logic        detect_ack;
     logic        txdetectrx_d;
+    // The link has trained since the last receiver detection: a DUT
+    // transmitter idle in P0 (Recovery.Speed) then resumes numbered TS1s.
+    bit          peer_trained;
     logic        peer_active;
     logic [15:0] peer_lfsr[];
     logic        dut_tx_ts1, dut_tx_ts2, dut_tx_k, dut_tx_com, dut_tx_data_only;
@@ -975,6 +981,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     detect_ack   = 1'b0;
     txdetectrx_d = 1'b0;
     peer_active  = 1'b0;
+    peer_trained = 1'b0;
     fc_idx = 0; fc_sym = 0; fc_gap_left = 0; fc_wire = '0; fc_sending = 1'b0;
     tlp_sending = 1'b0; tlp_memrd_done = 1'b0; tlp_cpld_done = 1'b0;
     tlp_seq = 0;
@@ -1269,6 +1276,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         end
       end
       txdetectrx_d = vif.txdetectrx;
+      if (vif.txdetectrx)     peer_trained = 1'b0;
+      else if (phase_q == P_IDLE) peer_trained = 1'b1;
 
       if (detect_ack) begin
         peer_active    = 1'b1;
@@ -1647,6 +1656,20 @@ class rivet_pipe_ltssm_peer extends uvm_component;
               cfgwr_bdf, c_reg, c_be, c_data, 16'h0100, c_tag, tlp_b0, tlp_b1);
           if (c_rd) tlp_b0[7:0] = rivet_pkg::RIVET_TLP_B0_CFGRD0;
           if (c_b0[8]) tlp_b0[7:0] = c_b0[7:0];
+          begin
+            bit [10:0] c_len;
+            bit        c_td;
+            c_len = '0;
+            c_td  = 1'b0;
+            void'(uvm_config_db#(bit [10:0])::get(null, "*", "peer_cfg_len", c_len));
+            void'(uvm_config_db#(bit)::get(null, "*", "peer_cfg_td", c_td));
+            // Byte 2 [1:0] and byte 3 are the Length, byte 2 bit 7 is TD.
+            if (c_len[10]) begin
+              tlp_b0[17:16] = c_len[9:8];
+              tlp_b0[31:24] = c_len[7:0];
+            end
+            if (c_td) tlp_b0[23] = 1'b1;
+          end
           rivet_axi_tlp_util::pack_dll_tlp_frame(
               tlp_seq[11:0], tlp_b0, tlp_b1, c_rd ? 12 : 16, tlp_frame, tlp_nbytes);
           post_pack_frame(tlp_frame, tlp_nbytes);
@@ -1664,7 +1687,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
               rivet_axi_tlp_util::pack_memrd32_tl_beats(
                   tlp_memrd_addr, tlp_memrd_tag, tlp_memrd_rid, 4'hF, tlp_b0, tlp_b1);
             rivet_axi_tlp_util::pack_dll_tlp_frame(
-                tlp_seq[11:0], tlp_b0, tlp_b1, 16, tlp_frame, tlp_nbytes);
+                tlp_seq[11:0], tlp_b0, tlp_b1, tlp_memrd64_enable ? 16 : 12, tlp_frame, tlp_nbytes);
             post_pack_frame(tlp_frame, tlp_nbytes);
             tlp_seq++;
             tlp_sym = 0; tlp_sending = 1'b1; tlp_memrd_done = 1'b1; tlp_large = 1'b0;
@@ -1885,7 +1908,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       // DUT TX in EI restarts training, except Tx_L0s (P0s): the link stays
       // trained and the peer keeps sending Idle.
       if ((vif.txelecidle == '1) && (vif.powerdown != 2'b01)) begin
-        phase_q    = P_TS1_PAD;
+        // Recovery.Speed keeps the Link and Lane numbers (4.2.6.4.1).
+        phase_q    = (peer_trained && (vif.powerdown == 2'b00)) ? P_TS1_LANE : P_TS1_PAD;
         phase_sets = '0;
         peer_ptr   = '0;
         idle_seen  = '0;

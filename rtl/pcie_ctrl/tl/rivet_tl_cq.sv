@@ -57,6 +57,7 @@ module rivet_tl_cq (
   // with more data is Malformed: dropped, malformed_o pulses (2.2.2).
   input  logic [2:0]  mps_i = 3'd5,
   output logic        malformed_o,
+  input  logic        rx_malf_i = 1'b0,  // with the header beat: Malformed by its length
   // PME_Turn_Off received: held until the PME_TO_Ack is built (5.3.3.2.1).
   output logic        pme_to_req_o,
   input  logic        pme_to_ack_i = 1'b0,
@@ -285,7 +286,7 @@ module rivet_tl_cq (
               RIVET_TLP_B0_MSG, RIVET_TLP_B0_MSGD:        req_type_q <= RIVET_CQ_REQ_MSG;
               default:                                    req_type_q <= RIVET_CQ_REQ_MEMRD;
             endcase
-            if ((ldw > (11'd32 << mps_i)) ||
+            if ((ldw > (11'd32 << mps_i)) || rx_malf_i ||
                 rivet_tlp_rx_malformed(b0, rx_tdata_i[14:12], rx_tdata_i[63:56])) begin
               // Malformed: more data than Max_Payload_Size (2.2.2), an undefined
               // Fmt/Type, or a Message off TC0 (2.2.8). Dropped without a

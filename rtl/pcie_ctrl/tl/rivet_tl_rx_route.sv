@@ -16,6 +16,7 @@ module rivet_tl_rx_route #(
   input  logic                s_tlast_i,
   input  logic                s_tvalid_i,
   input  logic                s_abort_i,
+  input  logic                s_malf_i = 1'b0,  // at SOP: a Malformed request, to CQ
   output logic                s_tready_o,
 
   output logic [63:0] cfg_tdata_o,
@@ -29,6 +30,7 @@ module rivet_tl_rx_route #(
   output logic        cq_tlast_o,
   output logic        cq_tvalid_o,
   input  logic        cq_tready_i,
+  output logic        cq_malf_o,
 
   output logic [DATA_W-1:0]   rc_tdata_o,
   output logic [DATA_W/8-1:0] rc_tkeep_o,
@@ -52,15 +54,17 @@ module rivet_tl_rx_route #(
       st_e st_q;
 
       logic is_cfg, is_mem, is_cpl;
-      assign is_cfg = (s_tdata_i[7:0] == RIVET_TLP_B0_CFGRD0) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_CFGWR0) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_CFGRD1) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_CFGWR1);
+      assign is_cfg = ((s_tdata_i[7:0] == RIVET_TLP_B0_CFGRD0) ||
+                       (s_tdata_i[7:0] == RIVET_TLP_B0_CFGWR0) ||
+                       (s_tdata_i[7:0] == RIVET_TLP_B0_CFGRD1) ||
+                       (s_tdata_i[7:0] == RIVET_TLP_B0_CFGWR1)) && !s_malf_i;
       // Every other request goes to CQ, which forwards, URs or drops it and
       // returns its credits.
       assign is_mem = !is_cfg && !is_cpl;
-      assign is_cpl = (s_tdata_i[7:0] == RIVET_TLP_B0_CPL) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_CPLD);
+      assign is_cpl = ((s_tdata_i[7:0] == RIVET_TLP_B0_CPL) ||
+                       (s_tdata_i[7:0] == RIVET_TLP_B0_CPLD)) && !s_malf_i;
+      // A Malformed request goes to CQ, which drops it and returns its credits.
+      assign cq_malf_o = s_malf_i;
 
       assign cfg_tdata_o  = s_tdata_i;
       assign cfg_tkeep_o  = s_tkeep_i;
@@ -135,6 +139,8 @@ module rivet_tl_rx_route #(
         end
       end
     end else begin : g_w128
+      assign cq_malf_o = 1'b0;
+      wire unused_malf = s_malf_i;
       typedef enum logic [2:0] {
         ST_SOP  = 3'd0,
         ST_CFG  = 3'd1,

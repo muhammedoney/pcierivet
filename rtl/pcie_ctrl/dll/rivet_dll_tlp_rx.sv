@@ -35,6 +35,9 @@ module rivet_dll_tlp_rx #(
   output logic        lcrc_err_o,
   // One cycle after a cut-through frame fails LCRC and some TLP bytes
   // were already handed to TL.
+  // With the TLP's beats: its received length disagrees with its header
+  // (Length, TD), so it is Malformed (2.2.2, 2.2.3). Requests only.
+  output logic        tl_malf_o,
   output logic        tl_abort_o
 );
 
@@ -81,6 +84,14 @@ module rivet_dll_tlp_rx #(
   logic              phy_err_beat;
   logic              nak_pend_q;
   logic [12:0]       play_len_q;
+  // Requests are stored whole before they play, so their length is checked
+  // first; completions still play as they arrive. cap_exp_q: the TLP bytes
+  // the header implies (header, payload, digest).
+  logic              cap_req_q;
+  logic [13:0]       cap_exp_q;
+  logic              bank_malf_q [2];
+  logic              play_malf_q;
+  logic              tl_malf_q;
 
   (* ram_style = "block" *) logic [63:0] word_ram [0:RAM_N-1];
   logic              ram_we;
@@ -130,6 +141,19 @@ module rivet_dll_tlp_rx #(
   assign last_good_seq_o = last_good_q;
   assign lcrc_err_o      = lcrc_err_q;
   assign tl_abort_o      = tl_abort_q;
+  assign tl_malf_o       = tl_malf_q;
+
+  function automatic logic tlp_is_cpl(input logic [7:0] b0);
+    return (b0 == RIVET_TLP_B0_CPL) || (b0 == RIVET_TLP_B0_CPLD);
+  endfunction
+  function automatic logic [13:0] tlp_exp_bytes(input logic [7:0] b0, input logic td,
+                                                input logic [9:0] len);
+    logic [13:0] n;
+    n = b0[5] ? 14'd16 : 14'd12;
+    if (b0[6]) n = n + ((len == 10'd0) ? 14'd4096 : {2'b00, len, 2'b00});
+    if (td)    n = n + 14'd4;
+    return n;
+  endfunction
 
   // A live frame keeps accepting beats into the bank it is already playing.
   assign bank_blocked = bank_ready_q[cap_bank_q] ||
@@ -244,6 +268,12 @@ module rivet_dll_tlp_rx #(
       lcrc_err_q     <= 1'b0;
       nak_pend_q     <= 1'b0;
       play_len_q     <= '0;
+      cap_req_q      <= 1'b0;
+      cap_exp_q      <= '0;
+      bank_malf_q[0] <= 1'b0;
+      bank_malf_q[1] <= 1'b0;
+      play_malf_q    <= 1'b0;
+      tl_malf_q      <= 1'b0;
       rd_addr_q      <= '0;
       acc_q          <= '0;
       acc_n_q        <= '0;
@@ -282,6 +312,7 @@ module rivet_dll_tlp_rx #(
       logic [13:0]       pld_delta;
       logic [13:0]       pld_len;
       logic [13:0]       left_add;
+      logic              bmalf0, bmalf1;
 
       ready_b0 = bank_ready_q[0];
       ready_b1 = bank_ready_q[1];
@@ -291,6 +322,8 @@ module rivet_dll_tlp_rx #(
       bseq1    = bank_seq_q[1];
       bpld0    = bank_pld_q[0];
       bpld1    = bank_pld_q[1];
+      bmalf0   = bank_malf_q[0];
+      bmalf1   = bank_malf_q[1];
       finish   = 1'b0;
       launch   = 1'b0;
       launch_b = 1'b0;
@@ -330,13 +363,17 @@ module rivet_dll_tlp_rx #(
         wr_idx_q  <= beat_i.sop ? IDX_W'(1) : (wr_idx_q + IDX_W'(1));
         if (beat_i.sop) begin
           cap_seq_q <= {beat_i.data[3:0], beat_i.data[15:8]};
+          cap_req_q <= !tlp_is_cpl(beat_i.data[23:16]);
+          cap_exp_q <= tlp_exp_bytes(beat_i.data[23:16], beat_i.data[39],
+                                     {beat_i.data[33:32], beat_i.data[47:40]});
           cap_st_q  <= CAP_RUN;
         end
         if (int'(len_next) > SLOT_BYTES)
           cap_ovf_q <= 1'b1;
         // One full TL beat (8 bytes) is enough to start. The tail stays held.
         if (!beat_i.eop && !play_open_q && (play_st_q == PLAY_IDLE) &&
-            (pld_vis >= 14'd8) && !bank_ready_q[0] && !bank_ready_q[1])
+            (pld_vis >= 14'd8) && !bank_ready_q[0] && !bank_ready_q[1] &&
+            !(beat_i.sop ? !tlp_is_cpl(beat_i.data[23:16]) : cap_req_q))
           launch_live = 1'b1;
       end
 
@@ -381,6 +418,9 @@ module rivet_dll_tlp_rx #(
               bank_seq_q[cap_bank_q]   <= cap_seq_q;
               bank_pld_q[cap_bank_q]   <= pld_len;
               bank_ready_q[cap_bank_q] <= 1'b1;
+              bank_malf_q[cap_bank_q]  <= cap_req_q && (pld_len != cap_exp_q);
+              if (cap_bank_q == 1'b0) bmalf0 = cap_req_q && (pld_len != cap_exp_q);
+              else                    bmalf1 = cap_req_q && (pld_len != cap_exp_q);
               if (cap_bank_q == 1'b0) begin
                 ready_b0 = 1'b1;
                 blen0    = cap_len_q;
@@ -467,6 +507,7 @@ module rivet_dll_tlp_rx #(
           logic [3:0] emit_n;
           emit_n = (n_t >= 5'd8) ? 4'd8 : n_t[3:0];
           tl_data_q <= acc_t[63:0];
+          tl_malf_q <= play_malf_q;
           tl_keep_q <= (emit_n == 4'd8) ? 8'hFF : (8'hFF >> (8 - emit_n));
           tl_v_q    <= 1'b1;
           tl_last_q <= (left_t == 14'd0) && (5'(emit_n) == n_t) && !play_open_q;
@@ -512,6 +553,7 @@ module rivet_dll_tlp_rx #(
         play_len_q  <= launch_b ? blen1 : blen0;
         pld_left_q  <= launch_b ? bpld1 : bpld0;
         seq_q       <= launch_b ? bseq1 : bseq0;
+        play_malf_q <= launch_b ? bmalf1 : bmalf0;
         bank_ready_q[launch_b] <= 1'b0;
         acc_q       <= '0;
         acc_n_q     <= '0;
@@ -532,6 +574,7 @@ module rivet_dll_tlp_rx #(
         pld_left_q  <= pld_vis;
         pld_seen_q  <= pld_vis;
         seq_q       <= cap_seq_q;
+        play_malf_q <= 1'b0;
         acc_q       <= '0;
         acc_n_q     <= '0;
         word_idx_q  <= '0;

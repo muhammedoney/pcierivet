@@ -19,6 +19,7 @@ module rivet_mac_os_tx #(
 ) (
   input  logic pclk_i,
   input  logic rst_ni,
+  input  logic flush_i = 1'b0,  // LinkUp 0: drop the packets waiting at the input
   input  logic [2:0] rate_i = rivet_pkg::RIVET_PIPE_RATE_GEN2,
 
   input  rivet_pkg::rivet_mac_os_type_e os_req_i,
@@ -26,6 +27,10 @@ module rivet_mac_os_tx #(
   input  logic                          os_cnt_clr_i,
   input  logic [LANES-1:0]              lane_en_i,
   input  logic                          pkt_en_i, // typically accept_dll_tlp (L0)
+  // A packet is on the wire or starts this cycle: the LTSSM leaves L0 only
+  // between packets, so every TLP ends with END (4.2.2).
+  output logic                          pkt_busy_o,
+  input  logic                          pkt_hold_i = 1'b0, // the LTSSM leaves L0 next
 
   // TS payload fields (Base 2.1 Tables 4-2/4-3)
   input  logic [7:0]                    tx_link_num_i,
@@ -374,13 +379,14 @@ module rivet_mac_os_tx #(
                      ((gen3_pkt) && (word_q == 2'd0));
   wire tlp_rate_ok = pkt_rate_ok ||
                      ((gen3_pkt) && tlp_follow_q);
-  assign want_pkt = pkt_rate_ok && l0_idle_ok_q && at_boundary && !want_skp && dllp_ok;
-  assign want_tlp = tlp_rate_ok && l0_idle_ok_q && at_boundary && !want_skp &&
+  assign want_pkt = pkt_en_i && !pkt_hold_i && pkt_rate_ok && l0_idle_ok_q && at_boundary && !want_skp && dllp_ok;
+  assign want_tlp = pkt_en_i && !pkt_hold_i && tlp_rate_ok && l0_idle_ok_q && at_boundary && !want_skp &&
                     tlp_ok && in_sop_q[0] && !dllp_ok;
   assign take_dllp      = want_pkt;
   assign take_tlp_start = want_tlp;
   assign take_tlp_col   = (mode_q == ST_TLP_COL) && tlp_ok;
   assign tx_abort       = !pkt_en_loc_q && (mode_q != ST_OS);
+  assign pkt_busy_o     = (mode_q != ST_OS) || take_dllp || take_tlp_start;
   assign in_drop        = (mode_q == ST_OS) && in_v_q[0] && !in_sop_q[0];
   assign in_pop         = take_dllp || take_tlp_start || take_tlp_col || in_drop;
   assign dll_tx_ready_o = !in_v_q[1];
@@ -1099,6 +1105,9 @@ module rivet_mac_os_tx #(
         tlp_follow_q <= 1'b1;
       else if ((mode_q == ST_OS) && (word_q == 2'd0) && !take_tlp_start)
         tlp_follow_q <= 1'b0;
+
+      // LinkUp 0: what waits at the input belongs to the old link.
+      if (flush_i) in_v_q <= 2'b00;
 
       // The LTSSM left L0 inside a packet: the rest of it is never sent. The
       // receiver sees an ordered set where the packet should continue and

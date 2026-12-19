@@ -41,6 +41,7 @@ module rivet_mac_os_rx #(
   output logic ts1_lane_all_o,  // TS1, Link and Lane non-PAD
   output logic ts1_lane_any_o,
   output logic ts2_cfg_all_o,   // TS2, Link and Lane non-PAD
+  output logic ts_lock_all_o,   // every lane: 8 consecutive TS1 or TS2 with numbers (4.2.6.4.1)
   output logic ts2_cfg_any_o,
   output logic idle_all_o,      // 8 consecutive Idle Symbol Times (all/any lanes)
   output logic idle_any_o,
@@ -184,6 +185,7 @@ module rivet_mac_os_rx #(
   logic [LANES-1:0] hit_ts1_lane;
   logic [LANES-1:0] hit_ts2_cfg;
   logic [LANES-1:0] hit_any_ts;
+  logic [LANES-1:0] hit_ts_cut;    // a TS cut short: COM again at its symbol 15
   logic [LANES-1:0] hit_inverted;
   logic [LANES-1:0] hit_idle;
   logic [LANES-1:0] hit_k;
@@ -203,6 +205,7 @@ module rivet_mac_os_rx #(
     hit_ts1_lane = '0;
     hit_ts2_cfg  = '0;
     hit_any_ts   = '0;
+    hit_ts_cut   = '0;
     hit_inverted = '0;
     hit_idle     = '0;
     hit_k        = '0;
@@ -263,6 +266,7 @@ module rivet_mac_os_rx #(
         logic id_ts1, id_ts2, id_ts1_inv, id_ts2_inv;
         logic com_ok, link_pad, lane_pad;
         logic is_ts1, is_ts2;
+        logic id_cut;
 
         all_valid  = 1'b1;
         id_ts1     = 1'b1;
@@ -270,6 +274,7 @@ module rivet_mac_os_rx #(
         id_ts1_inv = 1'b1;
         id_ts2_inv = 1'b1;
         is_ts1     = 1'b0;
+        id_cut     = 1'b1;
         is_ts2     = 1'b0;
         if (a >= rivet_pkg::rivet_pipe_nsym(rate_i))
           continue;
@@ -296,6 +301,21 @@ module rivet_mac_os_rx #(
             if (win_q[l][a + RIVET_TS_LEN - 1 - j][7:0] != RIVET_SYM_TS2_ID_INV) id_ts2_inv = 1'b0;
           end
         end
+
+        // Symbols 6..14 a TS identifier and symbol 15 a K symbol: the TS was
+        // cut short (15 symbols) by the next ordered set. It is no TS, and it
+        // ends the run of consecutive TSs (4.2.4.1).
+        for (int unsigned j = 6; j < RIVET_TS_LEN - 1; j++) begin
+          if (win_q[l][a + RIVET_TS_LEN - 1 - j][8] ||
+              ((win_q[l][a + RIVET_TS_LEN - 1 - j][7:0] != RIVET_SYM_TS1_ID) &&
+               (win_q[l][a + RIVET_TS_LEN - 1 - j][7:0] != RIVET_SYM_TS2_ID) &&
+               (win_q[l][a + RIVET_TS_LEN - 1 - j][7:0] != RIVET_SYM_TS1_ID_INV) &&
+               (win_q[l][a + RIVET_TS_LEN - 1 - j][7:0] != RIVET_SYM_TS2_ID_INV)))
+            id_cut = 1'b0;
+        end
+        if (!rivet_pkg::rivet_pipe_block_rate(rate_i) && all_valid && com_ok && id_cut &&
+            win_q[l][a][8])
+          hit_ts_cut[l] = 1'b1;
 
         if (!rivet_pkg::rivet_pipe_block_rate(rate_i) && all_valid && com_ok) begin
           is_ts1 = id_ts1 || id_ts1_inv;
@@ -392,6 +412,13 @@ module rivet_mac_os_rx #(
       if (ts_all_lanes) deskew_q <= 1'b1;
 
       for (int unsigned l = 0; l < LANES; l++) begin
+        if (hit_ts_cut[l] && !hit_any_ts[l]) begin
+          c_ts1_pad_q[l]  <= 4'd0;
+          c_ts2_pad_q[l]  <= 4'd0;
+          c_ts1_link_q[l] <= 4'd0;
+          c_ts1_lane_q[l] <= 4'd0;
+          c_ts2_cfg_q[l]  <= 4'd0;
+        end
         // A TS of one shape breaks the run of every other shape.
         if (hit_any_ts[l]) begin
           c_ts1_pad_q[l]  <= hit_ts1_pad[l]  ? ((c_ts1_pad_q[l]  == CNT_MAX) ? CNT_MAX : c_ts1_pad_q[l]  + 4'd1) : 4'd0;
@@ -436,6 +463,7 @@ module rivet_mac_os_rx #(
     ts1_link_all_o = 1'b1;
     ts1_lane_all_o = 1'b1;
     ts2_cfg_all_o  = 1'b1;
+    ts_lock_all_o  = 1'b1;
     idle_all_o     = 1'b1;
     ts1_pad_any_o  = 1'b0;
     ts2_pad_any_o  = 1'b0;
@@ -453,6 +481,7 @@ module rivet_mac_os_rx #(
         ts1_link_all_o &= (c_ts1_link_q[l] >= TH_NUM);
         ts1_lane_all_o &= (c_ts1_lane_q[l] >= TH_NUM);
         ts2_cfg_all_o  &= (c_ts2_cfg_q[l]  >= TH_TS);
+        ts_lock_all_o  &= (c_ts1_lane_q[l] >= TH_TS) || (c_ts2_cfg_q[l] >= TH_TS);
         idle_all_o     &= (c_idle_q[l]     >= TH_IDLE);
 
         ts1_pad_any_o  |= (c_ts1_pad_q[l]  >= TH_TS);
@@ -467,6 +496,7 @@ module rivet_mac_os_rx #(
     end
 
     if (lane_en_rx_q == '0) begin
+      ts_lock_all_o  = 1'b0;
       ts1_pad_all_o  = 1'b0;
       ts2_pad_all_o  = 1'b0;
       ts1_link_all_o = 1'b0;

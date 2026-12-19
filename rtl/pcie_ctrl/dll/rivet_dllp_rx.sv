@@ -48,6 +48,11 @@ module rivet_dllp_rx (
         dec_comb.kind    = RIVET_DLLP_KIND_NAK;
         dec_comb.ack_seq = {beat_i.data[19:16], beat_i.data[31:24]};
       end
+      RIVET_DLLP_TYPE_PM_ENTER_L1, RIVET_DLLP_TYPE_PM_ENTER_L23,
+      RIVET_DLLP_TYPE_PM_AS_REQ_L1, RIVET_DLLP_TYPE_PM_REQ_ACK: begin
+        dec_comb.kind   = RIVET_DLLP_KIND_PM;
+        dec_comb.hdr_fc = type_b;
+      end
       default: begin
         // FC family if high nibble matches known kinds.
         unique case (type_b[7:4])

@@ -70,6 +70,9 @@ module rivet_mac #(
   input  logic [LANES-1:0]                 pipe_rxeq_done_i,
   // Link Control Extended Synch: 1024 TS1s in Recovery.RcvrLock (4.2.6.4.1).
   input  logic                             ext_synch_i = 1'b0,
+  // The DLL's PM handshake is done: enter L1 or L2/L3 Ready (5.3.2).
+  input  logic                             pm_enter_l1_i = 1'b0,
+  input  logic                             pm_enter_l23_i = 1'b0,
   output logic                             pipe_as_mac_in_detect_o,
   output logic                             pipe_as_cdr_hold_req_o,
   output logic                             pipe_as_mac_in_L0_o,
@@ -145,6 +148,7 @@ module rivet_mac #(
   logic               ts1_link_all, ts1_link_any;
   logic               ts1_lane_all, ts1_lane_any;
   logic               ts2_cfg_all,  ts2_cfg_any;
+  logic               ts_lock_all;
   logic               idle_all,     idle_any, idle_sym_any;
   logic               ts_rx_any;
   logic [LANES-1:0]   ts1_link_lanes, ts1_lane_lanes;
@@ -168,6 +172,8 @@ module rivet_mac #(
   logic [2:0]         negotiated_width;
   logic [1:0]         negotiated_speed;
   logic               accept_dll_tlp;
+  logic               tx_pkt_busy;
+  logic               tx_pkt_hold;
   logic [7:0]         remote_rate_id;
   logic [7:0]         remote_n_fts;
   logic               lane_reversed;
@@ -288,6 +294,7 @@ module rivet_mac #(
     .ts1_lane_all_i       (ts1_lane_all),
     .ts1_lane_any_i       (ts1_lane_any),
     .ts2_cfg_all_i        (ts2_cfg_all),
+    .ts_lock_all_i        (ts_lock_all),
     .ts2_cfg_any_i        (ts2_cfg_any),
     .idle_all_i           (idle_all),
     .idle_any_i           (idle_any),
@@ -309,6 +316,8 @@ module rivet_mac #(
     .aspm_l0s_req_i       (aspm_l0s_req),
     .aspm_l1_req_i        (aspm_l1_req),
     .ext_synch_i          (ext_synch_i),
+    .pm_enter_l1_i        (pm_enter_l1_i),
+    .pm_enter_l23_i       (pm_enter_l23_i),
     .hot_reset_req_i      (hot_reset_req),
     .link_disable_req_i   (link_disable_req),
     .eq_search_i          (eq_search),
@@ -343,6 +352,8 @@ module rivet_mac #(
     .negotiated_width_o   (negotiated_width),
     .negotiated_speed_o   (negotiated_speed),
     .accept_dll_tlp_o     (accept_dll_tlp),
+    .tx_pkt_busy_i        (tx_pkt_busy),
+    .tx_pkt_hold_o        (tx_pkt_hold),
     .remote_rate_id_o     (remote_rate_id),
     .remote_n_fts_o       (remote_n_fts),
     .lane_reversed_o      (lane_reversed)
@@ -354,11 +365,14 @@ module rivet_mac #(
   ) u_os_tx (
     .pclk_i          (pclk_i),
     .rst_ni          (rst_ni),
+    .flush_i         (!link_up_o),
     .os_req_i        (os_req),
     .os_req_valid_i  (os_req_valid),
     .os_cnt_clr_i    (os_cnt_clr),
     .lane_en_i       (lane_en),
     .pkt_en_i        (accept_dll_tlp),
+    .pkt_busy_o      (tx_pkt_busy),
+    .pkt_hold_i      (tx_pkt_hold),
     .tx_link_num_i   (tx_link_num),
     .tx_lane_num_i   (tx_lane_num),
     .tx_link_pad_i   (tx_link_pad),
@@ -555,6 +569,7 @@ module rivet_mac #(
     .ts1_lane_all_o        (ts1_lane_all),
     .ts1_lane_any_o        (ts1_lane_any),
     .ts2_cfg_all_o         (ts2_cfg_all),
+    .ts_lock_all_o         (ts_lock_all),
     .ts2_cfg_any_o         (ts2_cfg_any),
     .idle_all_o            (idle_all),
     .idle_any_o            (idle_any),

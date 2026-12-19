@@ -137,6 +137,7 @@ module rivet_ltssm_smoke_tb;
     .N_TS1_POLLING     (N_TS1_POLLING)
   ) dut (
     .user_clk                 (user_clk),
+    .dbg_dl_event_o           (),
     .user_resetn              (user_resetn),
     .pclk                     (pclk),
     .preset_n                 (preset_n),

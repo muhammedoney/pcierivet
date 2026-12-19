@@ -40,6 +40,14 @@ module rivet_dll #(
   input  rivet_pkg::rivet_mac_dll_sb_t      mac_to_dll_sb_i,
   // Device Control Max_Payload_Size (encoding), for the replay timer limit.
   input  logic [2:0]                        mps_i = 3'd0,
+  // Power management: in D3hot the endpoint takes the link to L1, once per
+  // D3hot visit; after a PME_TO_Ack (pulse) to L2/L3 Ready. When the TL has
+  // been quiet and every TLP is Acked, new TLPs stop and PM_Enter_L1 or
+  // PM_Enter_L23 repeats until the PM_Request_Ack; then the LTSSM enters.
+  input  logic                              pm_d3hot_i = 1'b0,
+  input  logic                              pm_l23_req_i = 1'b0,
+  output logic                              pm_enter_l1_o,
+  output logic                              pm_enter_l23_o,
   output rivet_pkg::rivet_dll_mac_sb_t      dll_to_mac_sb_o,
 
   input  rivet_pkg::rivet_tl_dll_fc_sb_t    tl_to_dll_fc_i,
@@ -59,6 +67,7 @@ module rivet_dll #(
   input  logic                              tl_rx_tready_i,
   output logic [11:0]                       tl_rx_seq_o,
   output logic                              tl_rx_abort_o,
+  output logic                              tl_rx_malf_o,   // with the beat: a Malformed request (length)
   // One-pclk event pulses for debug counters: [0] received TLP failed LCRC,
   // [1] NAK scheduled, [2] NAK received, [3] replay started, [4] REPLAY_NUM
   // rollover (retrain request). Observation only.
@@ -178,6 +187,9 @@ module rivet_dll #(
   logic [TL_KEEP_W-1:0]  tl_rx_u_tkeep;
   logic                  tl_rx_u_tlast, tl_rx_u_tvalid, tl_rx_u_tready;
   logic [11:0]           tl_rx_u_seq;
+  logic                  tl_rx_u_malf;
+  logic                  pm_block;      // PM handshake: no new TLP from the TL
+  logic                  sf_s_tready;
 
   // The data link goes down only with the physical link (Detect, Hot Reset,
   // Disabled). Then (DL_Inactive, PCIe Base 3.2.1) the replay buffer is
@@ -377,8 +389,8 @@ module rivet_dll #(
     .s_tdata_i  (tl_tx_tdata_i),
     .s_tkeep_i  (tl_tx_tkeep_i),
     .s_tlast_i  (tl_tx_tlast_i),
-    .s_tvalid_i (tl_tx_tvalid_i),
-    .s_tready_o (tl_tx_tready_o),
+    .s_tvalid_i (tl_tx_tvalid_i && !pm_block),
+    .s_tready_o (sf_s_tready),
     .m_tdata_o  (sf_tdata),
     .m_tkeep_o  (sf_tkeep),
     .m_tlast_o  (sf_tlast),
@@ -458,6 +470,7 @@ module rivet_dll #(
     logic [TL_KEEP_W-1:0] keep;
     logic                 last;
     logic [11:0]          seq;
+    logic                 malf;
   } tl_rx_beat_t;
 
   tl_rx_beat_t tl_rx_d0_q, tl_rx_d1_q;
@@ -469,6 +482,7 @@ module rivet_dll #(
   assign tl_rx_tkeep_o  = tl_rx_d0_q.keep;
   assign tl_rx_tlast_o  = tl_rx_d0_q.last;
   assign tl_rx_seq_o    = tl_rx_d0_q.seq;
+  assign tl_rx_malf_o   = tl_rx_d0_q.malf;
 
   always_ff @(posedge pclk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -480,7 +494,7 @@ module rivet_dll #(
       automatic logic        push = tl_rx_u_tvalid && !tl_rx_v1_q;
       automatic logic        pop  = tl_rx_v0_q && tl_rx_tready_i;
       automatic tl_rx_beat_t din  = {tl_rx_u_tdata, tl_rx_u_tkeep,
-                                     tl_rx_u_tlast, tl_rx_u_seq};
+                                     tl_rx_u_tlast, tl_rx_u_seq, tl_rx_u_malf};
       unique case ({push, pop})
         2'b10: begin
           if (!tl_rx_v0_q) begin
@@ -549,13 +563,130 @@ module rivet_dll #(
     .ack_all_o       (rep_ack_all)
   );
 
-  // DLLP req mux: ACK/NAK > TLP/replay silence > FC
+  // ---------------------------------------------------------------------------
+  // PM handshake
+  // ---------------------------------------------------------------------------
+  typedef enum logic [2:0] {
+    PM_IDLE  = 3'd0,
+    PM_QUIET = 3'd1,   // wait: TL quiet, every TLP Acked
+    PM_SEND  = 3'd2,   // PM_Enter_* until PM_Request_Ack
+    PM_LINK  = 3'd3,   // the LTSSM enters L1 or L2/L3 Ready
+    PM_BACK  = 3'd4    // L1: wait for L0 again
+  } pm_st_e;
+  pm_st_e     pm_st_q;
+  logic       pm_l23_q;      // this handshake is for L2/L3 Ready
+  logic       pm_l23_arm_q;  // a PME_Turn_Off was taken: its PME_TO_Ack is coming
+  logic       pm_tl_in_q;    // the TL is inside a TLP
+  logic       pm_ack_out;    // the PME_TO_Ack (Msg to the RC, 35h, code 1Bh) enters the DLL
+  logic       pm_l23_pend_q; // a PME_TO_Ack was built: L2/L3 Ready next
+  logic       pm_l1_done_q;  // L1 taken in this D3hot visit
+  logic [5:0] pm_cnt_q;
+  logic       pm_dllp_v, pm_dllp_r;
+  logic       pm_ack_rx;
+  logic       pm_l0;
+  assign pm_block       = (pm_st_q == PM_SEND) || (pm_st_q == PM_LINK) || (pm_st_q == PM_BACK);
+  assign tl_tx_tready_o = sf_s_tready && !pm_block;
+  assign pm_dllp_v      = (pm_st_q == PM_SEND) && (pm_cnt_q == 6'd0);
+  assign pm_ack_rx      = dec_valid && dec.crc_ok && (dec.kind == RIVET_DLLP_KIND_PM) &&
+                          (dec.hdr_fc == RIVET_DLLP_TYPE_PM_REQ_ACK);
+  assign pm_l0          = (mac_to_dll_sb_i.ltssm_state == RIVET_LTSSM_L0);
+  assign pm_ack_out     = tl_tx_tvalid_i && tl_tx_tready_o && !pm_tl_in_q &&
+                          (tl_tx_tdata_i[7:0] == 8'h35) && (tl_tx_tdata_i[63:56] == 8'h1B);
+  assign pm_enter_l1_o  = (pm_st_q == PM_LINK) && !pm_l23_q;
+  assign pm_enter_l23_o = (pm_st_q == PM_LINK) && pm_l23_q;
+
+  always_ff @(posedge pclk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      pm_st_q       <= PM_IDLE;
+      pm_l23_arm_q  <= 1'b0;
+      pm_tl_in_q    <= 1'b0;
+      pm_l23_q      <= 1'b0;
+      pm_l23_pend_q <= 1'b0;
+      pm_l1_done_q  <= 1'b0;
+      pm_cnt_q      <= '0;
+    end else if (clear_replay) begin
+      // LinkUp 0 (from L2/L3 Ready too): everything starts over.
+      pm_st_q       <= PM_IDLE;
+      pm_l23_arm_q  <= 1'b0;
+      pm_tl_in_q    <= 1'b0;
+      pm_l23_q      <= 1'b0;
+      pm_l23_pend_q <= 1'b0;
+      pm_l1_done_q  <= 1'b0;
+      pm_cnt_q      <= '0;
+    end else begin
+      if (tl_tx_tvalid_i && tl_tx_tready_o) pm_tl_in_q <= !tl_tx_tlast_i;
+      if (pm_l23_req_i) pm_l23_arm_q <= 1'b1;
+      if (pm_l23_arm_q && pm_ack_out) begin
+        pm_l23_arm_q  <= 1'b0;
+        pm_l23_pend_q <= 1'b1;
+      end
+      if (!pm_d3hot_i)  pm_l1_done_q  <= 1'b0;
+      unique case (pm_st_q)
+        PM_IDLE: begin
+          pm_cnt_q <= '0;
+          if (dl_up && pm_l0 && (pm_l23_pend_q || (pm_d3hot_i && !pm_l1_done_q))) begin
+            pm_l23_q <= pm_l23_pend_q;
+            pm_st_q  <= PM_QUIET;
+          end
+        end
+        PM_QUIET: begin
+          // 63 quiet cycles: the Completion of the PMCSR write (or the
+          // PME_TO_Ack) has left the TL and is Acked (5.3.2.1).
+          if (!pm_l23_pend_q && !pm_d3hot_i)
+            pm_st_q <= PM_IDLE;
+          else if (tl_tx_tvalid_i || !rep_empty || tlp_v || tlp_in_pkt_q || sf_tvalid ||
+                   tl_tx_v0_q || tl_tx_v1_q || !pm_l0)
+            pm_cnt_q <= '0;
+          else if (pm_cnt_q == 6'd63) begin
+            pm_cnt_q <= '0;
+            pm_st_q  <= PM_SEND;
+          end else
+            pm_cnt_q <= pm_cnt_q + 6'd1;
+        end
+        PM_SEND: begin
+          // One PM_Enter_* every 8 cycles, well inside 32 Symbol Times.
+          if (pm_dllp_v && pm_dllp_r)
+            pm_cnt_q <= 6'd7;
+          else if (pm_cnt_q != 6'd0)
+            pm_cnt_q <= pm_cnt_q - 6'd1;
+          if (pm_ack_rx)
+            pm_st_q <= PM_LINK;
+        end
+        PM_LINK: begin
+          // The LTSSM has left L0 (EIOS sent).
+          if (!pm_l0) begin
+            pm_l23_pend_q <= 1'b0;
+            pm_st_q       <= PM_BACK;
+          end
+        end
+        PM_BACK: begin
+          // L1 exits through Recovery to L0. L2/L3 Ready ends with LinkUp 0.
+          if (pm_l0 && !pm_l23_q) begin
+            pm_l1_done_q <= 1'b1;
+            pm_st_q      <= PM_IDLE;
+          end
+        end
+        default: pm_st_q <= PM_IDLE;
+      endcase
+    end
+  end
+
+  // DLLP req mux: ACK/NAK > PM > TLP/replay silence > FC
   always_comb begin
+    pm_dllp_r = 1'b0;
     if (ack_valid) begin
       dllp_req       = ack_req;
       dllp_req_valid = 1'b1;
       ack_ready      = dllp_req_ready;
       fc_req_ready   = 1'b0;
+    end else if (pm_dllp_v) begin
+      dllp_req        = '0;
+      dllp_req.kind   = RIVET_DLLP_KIND_PM;
+      dllp_req.hdr_fc = pm_l23_q ? RIVET_DLLP_TYPE_PM_ENTER_L23 : RIVET_DLLP_TYPE_PM_ENTER_L1;
+      dllp_req_valid  = 1'b1;
+      pm_dllp_r       = dllp_req_ready;
+      ack_ready       = 1'b0;
+      fc_req_ready    = 1'b0;
     end else if (tlp_v || rep_active || replay_en) begin
       dllp_req       = '0;
       dllp_req_valid = 1'b0;
@@ -598,6 +729,7 @@ module rivet_dll #(
   rivet_dllp_tx u_dllp_tx (
     .clk_i        (pclk_i),
     .rst_ni       (rst_ni),
+    .flush_i      (clear_replay),
     .req_i        (dllp_req),
     .req_valid_i  (dllp_req_valid),
     .req_ready_o  (dllp_req_ready),
@@ -830,6 +962,7 @@ module rivet_dll #(
         .lcrc_err_o      (lcrc_err),
         .tl_abort_o      (tl_rx_abort_o)
       );
+      assign tl_rx_u_malf = 1'b0;   // Gen3/Gen4 receive path: no length check yet
     end else begin : g_rx8
       rivet_dll_tlp_rx #(.SLOT_BYTES(RX_SLOT_BYTES)) u_tlp_rx (
         .clk_i           (pclk_i),
@@ -850,6 +983,7 @@ module rivet_dll #(
         .ack_ready_i     (ack_ready),
         .last_good_seq_o (last_good),
         .lcrc_err_o      (lcrc_err),
+        .tl_malf_o       (tl_rx_u_malf),
         .tl_abort_o      (tl_rx_abort_o)
       );
     end

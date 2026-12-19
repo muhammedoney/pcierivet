@@ -248,6 +248,7 @@ module rivet_pcie_ctrl #(
   logic        tl_rx_tvalid, tl_tx_tvalid;
   logic        tl_rx_tready, tl_tx_tready;
   logic        tl_rx_abort;
+  logic        tl_rx_malf, cq_rx_malf;  // a Malformed request (length), to CQ
   // TX mux output, before the credit gate.
   logic [TL_W-1:0] tlm_tx_tdata;
   logic [TL_K-1:0] tlm_tx_tkeep;
@@ -399,6 +400,8 @@ module rivet_pcie_ctrl #(
 
   logic [2:0] max_payload;  // Device Control Max_Payload_Size, for the replay timer
   logic       ext_synch;    // Link Control Extended Synch, for the LTSSM
+  logic       pm_d3hot;     // PMCSR PowerState D3hot
+  logic       pm_enter_l1, pm_enter_l23;  // DLL PM handshake done, to the LTSSM
   logic [4:0] err_en;       // {SERR#, UR, Fatal, Non-Fatal, Correctable Reporting Enable}
   logic [2:0] err_msg_pend_q, err_msg_ack;  // {ERR_FATAL, ERR_NONFATAL, ERR_COR}
   rivet_tl_cfg_space #(.MODE(MODE)) u_cfg_space (
@@ -428,6 +431,7 @@ module rivet_pcie_ctrl #(
     .bus_master_en_o              (bus_master_en),
     .max_payload_o                (max_payload),
     .ext_synch_o                  (ext_synch),
+    .d3hot_o                      (pm_d3hot),
     .err_en_o                     (err_en),
     .primary_bus_o                (primary_bus),
     .msi_enable_o                 (msi_enable_p),
@@ -460,6 +464,7 @@ module rivet_pcie_ctrl #(
     .s_tlast_i   (tl_rx_tlast),
     .s_tvalid_i  (tl_rx_tvalid),
     .s_abort_i   (tl_rx_abort),
+    .s_malf_i    (tl_rx_malf),
     .s_tready_o  (tl_rx_tready),
     .cfg_tdata_o (cfg_rx_d),
     .cfg_tkeep_o (cfg_rx_k),
@@ -471,6 +476,7 @@ module rivet_pcie_ctrl #(
     .cq_tlast_o  (cq_rx_l),
     .cq_tvalid_o (cq_rx_v),
     .cq_tready_i (cq_rx_r),
+    .cq_malf_o   (cq_rx_malf),
     .rc_tdata_o  (rc_rx_d),
     .rc_tkeep_o  (rc_rx_k),
     .rc_tlast_o  (rc_rx_l),
@@ -624,6 +630,7 @@ module rivet_pcie_ctrl #(
         .poison_o           (poison_cq),
         .mps_i              (max_payload),
         .malformed_o        (malformed_cq),
+        .rx_malf_i          (cq_rx_malf),
         .pme_to_req_o       (pme_to_req),
         .pme_to_ack_i       (pme_to_ack),
         .rx_accept_o        (cr_rx_acc_cq),
@@ -1317,6 +1324,10 @@ module rivet_pcie_ctrl #(
     .dll_rx_ready_o (dll_rx_ready),
     .mac_to_dll_sb_i (mac_to_dll_sb),
     .mps_i          (max_payload),
+    .pm_d3hot_i     (pm_d3hot),
+    .pm_l23_req_i   (pme_to_ack),
+    .pm_enter_l1_o  (pm_enter_l1),
+    .pm_enter_l23_o (pm_enter_l23),
     .dll_to_mac_sb_o (dll_to_mac_sb),
     .tl_to_dll_fc_i (tl_to_dll_fc),
     .dll_to_tl_fc_o (dll_to_tl_fc),
@@ -1332,6 +1343,7 @@ module rivet_pcie_ctrl #(
     .tl_rx_tready_i (tl_rx_tready),
     .tl_rx_seq_o    (),
     .tl_rx_abort_o  (tl_rx_abort),
+    .tl_rx_malf_o   (tl_rx_malf),
     .dbg_event_o    (dbg_dl_event_o),
     .cor_err_o      (dll_cor_err)
   );
@@ -1442,6 +1454,8 @@ module rivet_pcie_ctrl #(
     .mac_to_dll_sb_o         (mac_to_dll_sb),
     .dll_to_mac_sb_i         (dll_to_mac_sb),
     .ext_synch_i             (ext_synch),
+    .pm_enter_l1_i           (pm_enter_l1),
+    .pm_enter_l23_i          (pm_enter_l23),
     .ltssm_state_o           (ltssm_state),
     .link_up_o               (link_up),
     .pipe_txdata_o           (pipe_txdata),

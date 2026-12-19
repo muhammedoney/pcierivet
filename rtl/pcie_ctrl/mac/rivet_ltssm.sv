@@ -55,6 +55,9 @@ module rivet_ltssm #(
   input  logic             ts1_lane_all_i,
   input  logic             ts1_lane_any_i,
   input  logic             ts2_cfg_all_i,
+  // Every configured lane: eight consecutive TS1 or TS2 with Link and Lane
+  // numbers (Recovery.RcvrLock exit, 4.2.6.4.1).
+  input  logic             ts_lock_all_i = 1'b0,
   input  logic             ts2_cfg_any_i,
   input  logic             idle_all_i,
   input  logic             idle_any_i,
@@ -80,6 +83,10 @@ module rivet_ltssm #(
   // Link Control Extended Synch: N_TS1_POLLING (1024, as Polling.Active)
   // TS1s in Recovery.RcvrLock before RcvrCfg (4.2.6.4.1).
   input  logic             ext_synch_i = 1'b0,
+  input  logic             tx_pkt_busy_i = 1'b0,  // the MAC is inside a packet
+  output logic             tx_pkt_hold_o,           // L0 exit due: start no new packet
+  input  logic             pm_enter_l1_i = 1'b0,   // PM handshake done: L1 (5.3.2.1)
+  input  logic             pm_enter_l23_i = 1'b0,  // ... L2/L3 Ready (5.3.2.3)
   // Downstream only. Level requests; Upstream ignores them.
   input  logic             hot_reset_req_i,
   input  logic             link_disable_req_i,
@@ -206,6 +213,10 @@ module rivet_ltssm #(
   logic [1:0]       lb_rx_q, lb_rx_d;          // TS1s in a row with the Loopback bit
   logic [7:0]       eq_preset_q;
   logic             l0s_exit_q,    l0s_exit_d;   // Tx_L0s exit (FTS) sub-phase
+  logic             l23_q,         l23_d;        // L1_ENTRY leads to L2/L3 Ready
+  logic             l1_rx_ei_q,    l1_rx_ei_d;   // L1/L2: the partner went idle too
+  logic             l1_pm_q,       l1_pm_d;      // this L1 came from the PM handshake
+  logic             rec_pend_q,    rec_pend_d;   // L0: Recovery due once the packet ends
   logic             tx_hot_reset_q, tx_hot_reset_d; // Downstream is sending Hot Reset
   logic             tx_disable_q,   tx_disable_d;   // Downstream is sending Disable Link
   logic             accept_dll_tlp_q;
@@ -387,6 +398,10 @@ module rivet_ltssm #(
     else if (saw_any_ts)
       lb_rx_d = 2'd0;
     l0s_exit_d      = l0s_exit_q;
+    l23_d           = l23_q;
+    l1_pm_d         = l1_pm_q;
+    rec_pend_d      = rec_pend_q;
+    l1_rx_ei_d      = l1_rx_ei_q;
     tx_hot_reset_d  = tx_hot_reset_q;
     tx_disable_d    = tx_disable_q;
 
@@ -674,10 +689,19 @@ module rivet_ltssm #(
 
         // A TS1 or TS2 on any configured Lane: the partner is in Recovery
         // (retrain, speed change, Hot Reset, Disable; Base 4.2.6.5).
-        if (rx_err_i || rxvalid_lost || nak_storm_i || ts_rx_any_i)
-          state_d = RIVET_LTSSM_RECOVERY_RCVRLOCK;
-        else if (aspm_l1_req_i)
-          state_d = RIVET_LTSSM_L1_ENTRY;
+        // A packet on the wire is finished first: leaving L0 inside one would
+        // end a TLP with no END or EDB (4.2.2). The trigger is held meanwhile.
+        if (rx_err_i || rxvalid_lost || nak_storm_i || ts_rx_any_i || rec_pend_q) begin
+          rec_pend_d = 1'b1;
+          if (!tx_pkt_busy_i)
+            state_d = RIVET_LTSSM_RECOVERY_RCVRLOCK;
+        end else if (aspm_l1_req_i || pm_enter_l1_i || pm_enter_l23_i) begin
+          if (!tx_pkt_busy_i) begin
+            l23_d   = pm_enter_l23_i;
+            l1_pm_d = pm_enter_l1_i || pm_enter_l23_i;
+            state_d = RIVET_LTSSM_L1_ENTRY;
+          end
+        end
         else if (aspm_l0s_req_i)
           state_d = RIVET_LTSSM_TX_L0S;
         else if (IS_DOWNSTREAM && hot_reset_req_i) begin
@@ -716,21 +740,34 @@ module rivet_ltssm #(
         end
       end
 
-      // L1 (minimal ASPM): EIOS, then L1.Idle in P1 until the request drops;
-      // release retrains through Detect.Quiet.
+      // L1 and L2/L3 Ready: EIOS, then Electrical Idle in P1 (4.2.6.7, 4.2.6.8).
+      // Once the partner has gone idle too, its exit from Electrical Idle
+      // ends the state: L1 to Recovery, L2/L3 Ready to Detect (the platform
+      // powered back on). PCLK keeps running: P2 is not used.
       RIVET_LTSSM_L1_ENTRY: begin
-        os_req_o = RIVET_MAC_OS_EIOS;
+        os_req_o   = RIVET_MAC_OS_EIOS;
+        l1_rx_ei_d = 1'b0;
         if (os_sent_cnt_i >= 12'd2) begin
           speed_ei_d = 1'b1;
-          state_d    = RIVET_LTSSM_L1_IDLE;
+          state_d    = l23_q ? RIVET_LTSSM_L2_IDLE : RIVET_LTSSM_L1_IDLE;
         end
       end
 
-      RIVET_LTSSM_L1_IDLE: begin
+      RIVET_LTSSM_L1_IDLE, RIVET_LTSSM_L2_IDLE: begin
         os_req_o    = RIVET_MAC_OS_NONE;
         powerdown_o = RIVET_PIPE_P1;
-        if (!aspm_l1_req_i)
+        // ASPM L1 (bench only: the request is tied off in the MAC) ends when
+        // the request drops, retraining through Detect.
+        if (!l1_pm_q && !aspm_l1_req_i)
           state_d = RIVET_LTSSM_DETECT_QUIET;
+        else if ((rxelecidle_i & lane_en_q) == lane_en_q)
+          l1_rx_ei_d = 1'b1;
+        else if (l1_rx_ei_q) begin
+          l23_d   = 1'b0;
+          l1_pm_d = 1'b0;
+          state_d = (state_q == RIVET_LTSSM_L2_IDLE) ? RIVET_LTSSM_DETECT_QUIET
+                                                     : RIVET_LTSSM_RECOVERY_RCVRLOCK;
+        end
       end
 
       // Recovery ladder: RcvrLock → RcvrCfg → (optional Speed) → Idle → L0.
@@ -756,7 +793,9 @@ module rivet_ltssm #(
           state_d = RIVET_LTSSM_HOT_RESET;
         else if (!IS_DOWNSTREAM && rx_disable)
           state_d = RIVET_LTSSM_DISABLED;
-        else if (rx_seen_q && (os_sent_cnt_i >= 12'(RIVET_N_TS_AFTER_RX)) &&
+        // Eight consecutive TS1 or TS2 on every configured lane: a TS cut short
+        // ends the run (4.2.4.1).
+        else if (rx_seen_q && ts_lock_all_i && (os_sent_cnt_i >= 12'(RIVET_N_TS_AFTER_RX)) &&
                  (!ext_synch_i || (os_sent_cnt_i >= 12'(N_TS1_POLLING))))
           state_d = RIVET_LTSSM_RECOVERY_RCVRCFG;
         else if (timer_expired)
@@ -1127,6 +1166,10 @@ module rivet_ltssm #(
       lb_rx_q          <= 2'd0;
       eq_preset_q     <= 8'h00;
       l0s_exit_q      <= 1'b0;
+      l23_q           <= 1'b0;
+      l1_pm_q         <= 1'b0;
+      rec_pend_q      <= 1'b0;
+      l1_rx_ei_q      <= 1'b0;
       tx_hot_reset_q  <= 1'b0;
       tx_disable_q    <= 1'b0;
       accept_dll_tlp_q <= 1'b0;
@@ -1166,6 +1209,10 @@ module rivet_ltssm #(
            (state_q == RIVET_LTSSM_RCVRY_EQ2)))
         eq_preset_q <= rx_eq_data_i;
       l0s_exit_q      <= l0s_exit_d;
+      l23_q           <= l23_d;
+      l1_pm_q         <= l1_pm_d;
+      rec_pend_q      <= (state_d == RIVET_LTSSM_L0) && rec_pend_d;
+      l1_rx_ei_q      <= l1_rx_ei_d;
       tx_hot_reset_q  <= tx_hot_reset_d;
       tx_disable_q    <= tx_disable_d;
       accept_dll_tlp_q <= (state_d == RIVET_LTSSM_L0);
@@ -1180,6 +1227,9 @@ module rivet_ltssm #(
   logic in_detect;
   assign in_detect        = in_detect_q;
   assign accept_dll_tlp_o = accept_dll_tlp_q;
+  // From registers only: tx_pkt_busy_i depends on it through the MAC.
+  assign tx_pkt_hold_o    = (state_q == RIVET_LTSSM_L0) &&
+                            (rec_pend_q || aspm_l1_req_i || pm_enter_l1_i || pm_enter_l23_i);
 
   assign ltssm_state_o  = state_q;
   assign link_up_o      = link_up_q;

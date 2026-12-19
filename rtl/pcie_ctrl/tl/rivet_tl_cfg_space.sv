@@ -44,6 +44,7 @@ module rivet_tl_cfg_space #(
   // Error Message enables (6.2.5): {Command SERR# Enable, Device Control
   // UR, Fatal, Non-Fatal, Correctable Error Reporting Enable}.
   output logic [4:0]  err_en_o,
+  output logic        d3hot_o,         // PMCSR PowerState is D3hot
   // Type 1 primary bus. Type 0 stays 0.
   output logic [7:0]  primary_bus_o,
 
@@ -94,6 +95,7 @@ module rivet_tl_cfg_space #(
   logic        init_done_q;
   logic        srst_pend_q;  // soft reset waiting for the access in flight
   logic        srst_func_q;  // it is a Function reset (D3hot to D0): the link stays up
+  logic        d3hot_q;      // PMCSR PowerState D3hot (the copy in RAM is the register)
   logic        fab_pend_q;   // fabric request that arrived while busy
   logic [31:0] sh_cmd_q;
   logic [31:0] sh_bar0_q;
@@ -292,6 +294,7 @@ module rivet_tl_cfg_space #(
   assign max_payload_o   = sh_dev_q[7:5];
   assign ext_synch_o     = sh_link_q[7];
   assign err_en_o        = {sh_cmd_q[8], sh_dev_q[3:0]};
+  assign d3hot_o         = d3hot_q;
   assign primary_bus_o   = sh_pri_q;
   assign msi_enable_o    = sh_msi_ctrl_q[16]; // Message Control.MSI Enable
   assign msi_addr_o      = sh_msi_addr_q;
@@ -412,6 +415,7 @@ module rivet_tl_cfg_space #(
       sh_dev_q      <= cfg_reset_dw(10'd30);
       sh_link_q     <= '0;
       sh_slot_q     <= '0;
+      d3hot_q       <= 1'b0;
       sh_pri_q      <= 8'h00;
       link_up_q     <= 1'b0;
       link_speed_q  <= 4'h1;
@@ -475,6 +479,7 @@ module rivet_tl_cfg_space #(
               sh_msi_data_q <= '0;
               sh_dev_q      <= cfg_reset_dw(10'd30);
               sh_link_q     <= '0;
+              d3hot_q       <= 1'b0;
               // A Function reset keeps the captured Slot Power Limit: the link
               // stays up, so no new Set_Slot_Power_Limit follows.
               if (!srst_func_q)
@@ -506,6 +511,7 @@ module rivet_tl_cfg_space #(
                 if (addr_q == 10'd23) sh_msi_data_q <= nxt;
                 if (addr_q == 10'd30) sh_dev_q      <= nxt;
                 if (addr_q == 10'd32) sh_link_q     <= nxt;
+                if (addr_q == 10'd17) d3hot_q       <= (nxt[1:0] == 2'b11);
                 // D3hot to D0 with No_Soft_Reset 0: an internal reset of the
                 // Function; configuration space takes its reset image again
                 // after this write completes (PCI PM 1.2, 5.4.1).

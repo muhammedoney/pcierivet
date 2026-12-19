@@ -6,6 +6,9 @@
 module rivet_dllp_tx (
   input  logic                          clk_i,
   input  logic                          rst_ni,
+  // LinkUp 0: a DLLP held for the MAC is dropped. It belongs to the old
+  // link; after the next training InitFC1 must come first (3.3.1).
+  input  logic                          flush_i = 1'b0,
 
   input  rivet_pkg::rivet_dllp_req_t    req_i,
   input  logic                          req_valid_i,
@@ -47,6 +50,9 @@ module rivet_dllp_tx (
         body[23:16] = {req_i.hdr_fc[1:0], 2'b00, req_i.data_fc[11:8]};
         body[31:24] = req_i.data_fc[7:0];
       end
+      RIVET_DLLP_KIND_PM: begin
+        body[7:0] = req_i.hdr_fc;   // PM type; bytes 1-3 reserved
+      end
       default: body = '0;
     endcase
   end
@@ -76,6 +82,7 @@ module rivet_dllp_tx (
         beat_q.pkt_type <= RIVET_MAC_PKT_DLLP;
         pending_q       <= 1'b1;
       end
+      if (flush_i) pending_q <= 1'b0;
     end
   end
 

@@ -21,6 +21,7 @@ module rivet_tl_cfg_tb;
   always @(posedge clk) if (pme_ack) pme_acks++;
   logic [2:0]  err_pend = 3'b000, err_ack;
   logic [4:0]  err_en;
+  logic        d3hot;
   logic        sp_v = 1'b0;
   logic [7:0]  rx_k, tx_k;
   logic        rx_l, rx_v, rx_r;
@@ -58,6 +59,7 @@ module rivet_tl_cfg_tb;
     .max_payload_o(),
     .ext_synch_o(ext_synch),
     .err_en_o(err_en),
+    .d3hot_o(d3hot),
     .primary_bus_o(), .msi_enable_o(), .msi_addr_o(), .msi_data_o(),
     .aer_set_cor_i(1'b0), .aer_set_nonfatal_i(1'b0), .ur_detected_i(ur_event), .poison_detected_i(poison_event),
     .slot_pwr_valid_i(sp_v), .slot_pwr_value_i(8'hA5), .slot_pwr_scale_i(2'd1),
@@ -481,6 +483,10 @@ module rivet_tl_cfg_tb;
         $display("ERROR: PowerState %0d after a D3hot write, expected 3", d[1:0]);
         $fatal(1);
       end
+      if (d3hot !== 1'b1) begin
+        $display("ERROR: d3hot_o %b in D3hot, expected 1 (the DLL takes the link to L1)", d3hot);
+        $fatal(1);
+      end
       if (d[3]) begin
         $display("ERROR: No_Soft_Reset set, the reset below is not tested");
         $fatal(1);
@@ -491,12 +497,20 @@ module rivet_tl_cfg_tb;
         $display("ERROR: PowerState %0d after a D1 write, expected 3 (D1 not supported)", d[1:0]);
         $fatal(1);
       end
+      if (d3hot !== 1'b1) begin
+        $display("ERROR: d3hot_o %b after a refused D1 write, expected 1", d3hot);
+        $fatal(1);
+      end
       mgmt_write(10'd17, 32'h0000_0000, 4'h1);
       repeat (4) @(posedge clk);
       wait (!fab_busy);
       mgmt_read(10'd17, d);
       if (d[1:0] !== 2'b00) begin
         $display("ERROR: PowerState %0d after a D0 write, expected 0", d[1:0]);
+        $fatal(1);
+      end
+      if (d3hot !== 1'b0) begin
+        $display("ERROR: d3hot_o %b back in D0, expected 0", d3hot);
         $fatal(1);
       end
       mgmt_read(10'd1, d);

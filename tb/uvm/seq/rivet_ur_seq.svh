@@ -84,7 +84,7 @@ class rivet_ur_seq extends rivet_cfg_walk_seq;
       n_ur++;
   endtask
 
-  task ur_walk();
+  virtual task ur_walk();
     bit [31:0] v;
     // Function 1 and 7 of device 0: an enumeration probes them unless the
     // Header Type says multi-function. A CfgWr there must not move the

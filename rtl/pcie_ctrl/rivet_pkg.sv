@@ -46,6 +46,7 @@ package rivet_pkg;
     RIVET_LTSSM_TX_L0S                    = 6'h15,
     RIVET_LTSSM_L1_ENTRY                  = 6'h17,
     RIVET_LTSSM_L1_IDLE                   = 6'h18,
+    RIVET_LTSSM_L2_IDLE                   = 6'h19,  // L2/L3 Ready: Electrical Idle
     RIVET_LTSSM_DISABLED                  = 6'h20,
     RIVET_LTSSM_LOOPBACK_ENTRY            = 6'h21,
     RIVET_LTSSM_LOOPBACK_ACTIVE           = 6'h22,
@@ -283,12 +284,18 @@ package rivet_pkg;
 
   localparam logic [7:0] RIVET_DLLP_TYPE_ACK = 8'h00;
   localparam logic [7:0] RIVET_DLLP_TYPE_NAK = 8'h10;
+  // Power management DLLPs (3.5.1, 5.3.2).
+  localparam logic [7:0] RIVET_DLLP_TYPE_PM_ENTER_L1  = 8'h20;
+  localparam logic [7:0] RIVET_DLLP_TYPE_PM_ENTER_L23 = 8'h21;
+  localparam logic [7:0] RIVET_DLLP_TYPE_PM_AS_REQ_L1 = 8'h23;
+  localparam logic [7:0] RIVET_DLLP_TYPE_PM_REQ_ACK   = 8'h24;
 
   typedef enum logic [2:0] {
     RIVET_DLLP_KIND_NONE = 3'd0,
     RIVET_DLLP_KIND_ACK  = 3'd1,
     RIVET_DLLP_KIND_NAK  = 3'd2,
-    RIVET_DLLP_KIND_FC   = 3'd3
+    RIVET_DLLP_KIND_FC   = 3'd3,
+    RIVET_DLLP_KIND_PM   = 3'd4   // PM DLLP: its type byte in hdr_fc
   } rivet_dllp_kind_e;
 
   // One VC's six credit counters (+ infinite flags). Hdr=8b, Data=12b fields.
