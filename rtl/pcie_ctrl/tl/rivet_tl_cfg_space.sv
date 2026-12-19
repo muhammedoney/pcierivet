@@ -50,6 +50,14 @@ module rivet_tl_cfg_space #(
   // AER sticky inject into Device Status
   input  logic        aer_set_cor_i,
   input  logic        aer_set_nonfatal_i,
+  // An Unsupported Request was detected: UR Detected and Non-Fatal Error
+  // Detected (UR is non-fatal by default; 6.2.5, 7.8.5).
+  input  logic        ur_detected_i = 1'b0,
+  // Set_Slot_Power_Limit received: Device Capabilities Captured Slot Power
+  // Limit Value [25:18] and Scale [27:26] (7.8.3).
+  input  logic        slot_pwr_valid_i = 1'b0,
+  input  logic [7:0]  slot_pwr_value_i = 8'h0,
+  input  logic [1:0]  slot_pwr_scale_i = 2'h0,
 
   // Link Status inject (negotiated)
   input  logic        link_up_i,
@@ -83,6 +91,7 @@ module rivet_tl_cfg_space #(
   logic [31:0] sh_msi_data_q;
   logic [31:0] sh_dev_q;
   logic [31:0] sh_link_q;
+  logic [9:0]  sh_slot_q;   // {scale, value} captured from Set_Slot_Power_Limit
   logic [7:0]  sh_pri_q;
 
   function automatic logic [31:0] cfg_reset_dw(input logic [9:0] dw);
@@ -109,7 +118,12 @@ module rivet_tl_cfg_space #(
       10'd20: return {16'h0080, RIVET_CFG_PCIE_OFF, 8'h05};
       10'd28: return {16'h0002, 8'h00, 8'h10};
       10'd29: return {29'h0, RIVET_CFG_CMPS};
+      // Device Control: Relaxed Ordering and No Snoop enabled, Max_Read_
+      // Request_Size 512 bytes (7.8.4).
+      10'd30: return 32'h0000_2810;
       10'd31: return {22'h0, RIVET_CFG_LINK_WIDTH_CAP, RIVET_CFG_LINK_SPEED_CAP};
+      // Link Control 2: Target Link Speed starts at the highest supported.
+      10'd40: return {28'h0, RIVET_CFG_LINK_SPEED_CAP};
       default: return 32'h0;
     endcase
   endfunction
@@ -157,7 +171,7 @@ module rivet_tl_cfg_space #(
     end
     unique case (dw)
       10'd1:  return 32'h0000_0547; // Command: IO/Mem/BM/Parity/SERR/IntDisable
-      10'd3:  return 32'h0000_FF00; // Latency timer (Cache Line RO for EP smoke)
+      10'd3:  return 32'h0000_00FF; // Cache Line Size; Latency Timer hardwired 0 (7.5.1.3)
       10'd4, 10'd5, 10'd6, 10'd7, 10'd8, 10'd9, 10'd12:
               return 32'hFFFF_FFFF; // sized via bar_mask
       10'd15: return 32'h0000_00FF; // Interrupt Line
@@ -166,8 +180,14 @@ module rivet_tl_cfg_space #(
       10'd21: return 32'hFFFF_FFFC; // MSI Message Address (dword aligned)
       10'd22: return 32'hFFFF_FFFF; // MSI addr hi
       10'd23: return 32'h0000_FFFF; // MSI data
-      10'd30: return 32'h0000_7FFF; // Device Control (Status W1C overlay)
-      10'd32: return 32'h0000_FFFF; // Link Control (Status is RO overlay)
+      // Device Control (Status W1C overlay). Extended Tag Field and Phantom
+      // Functions are not supported: their enables read 0 (7.8.4).
+      10'd30: return 32'h0000_7CFF;
+      // Link Control (Status is RO overlay). An Endpoint has no Link
+      // Disable or Retrain Link, no Clock PM and no bandwidth interrupts:
+      // ASPM Control, RCB, Common Clock Configuration and Extended Synch.
+      10'd32: return IS_DOWNSTREAM ? 32'h0000_FFFF : 32'h0000_00CB;
+      10'd40: return 32'h0000_000F; // Link Control 2 Target Link Speed
       default: return 32'h0;
     endcase
   endfunction
@@ -290,6 +310,8 @@ module rivet_tl_cfg_space #(
       input logic [31:0] dev_now);
     if (dw == 10'd32)
       return link_status_overlay;
+    else if (dw == 10'd29)
+      return {ram_rdata_q[31:28], sh_slot_q, ram_rdata_q[17:0]};
     else if (dw == 10'd1)
       return sh_cmd_q;
     else if (dw == 10'd4)
@@ -312,6 +334,10 @@ module rivet_tl_cfg_space #(
     dev_now_c = sh_dev_q;
     if (init_done_q && aer_set_cor_i)      dev_now_c[16] = 1'b1;
     if (init_done_q && aer_set_nonfatal_i) dev_now_c[17] = 1'b1;
+    if (init_done_q && ur_detected_i) begin
+      dev_now_c[17] = 1'b1;
+      dev_now_c[19] = 1'b1;
+    end
 
     mem_we    = 1'b0;
     mem_waddr = init_q;
@@ -363,8 +389,9 @@ module rivet_tl_cfg_space #(
       sh_msi_ctrl_q <= cfg_reset_dw(10'd20);
       sh_msi_addr_q <= '0;
       sh_msi_data_q <= '0;
-      sh_dev_q      <= '0;
+      sh_dev_q      <= cfg_reset_dw(10'd30);
       sh_link_q     <= '0;
+      sh_slot_q     <= '0;
       sh_pri_q      <= 8'h00;
       link_up_q     <= 1'b0;
       link_speed_q  <= 4'h1;
@@ -373,6 +400,8 @@ module rivet_tl_cfg_space #(
       logic [31:0] cur;
       logic [31:0] nxt;
       sh_dev_q     <= dev_now_c;
+      if (slot_pwr_valid_i)
+        sh_slot_q  <= {slot_pwr_scale_i, slot_pwr_value_i};
       if (IS_DOWNSTREAM && mem_we && (mem_waddr == 10'd6))
         sh_pri_q <= mem_wdata[7:0];
       link_up_q    <= link_up_i;
@@ -422,8 +451,9 @@ module rivet_tl_cfg_space #(
               sh_msi_ctrl_q <= cfg_reset_dw(10'd20);
               sh_msi_addr_q <= '0;
               sh_msi_data_q <= '0;
-              sh_dev_q      <= '0;
+              sh_dev_q      <= cfg_reset_dw(10'd30);
               sh_link_q     <= '0;
+      sh_slot_q     <= '0;
             end else if (mgmt_pend_q || mgmt_pulse) begin
               addr_q  <= mgmt_pulse ? cfg_mgmt_addr_i : mgmt_addr_q;
               write_q <= mgmt_pulse ? cfg_mgmt_write_i : mgmt_write_q;

@@ -28,6 +28,15 @@ module rivet_tl_cq_cc_tb;
   logic [7:0]  rx_h0, tx_h0;
   logic [9:0]  rx_ln, tx_ln;
   logic [5:0]  np_cnt;
+  logic        ur_req, ur_ack, ur_posted, ur_lock, sp_v;
+  logic [7:0]  sp_val;
+  logic [1:0]  sp_sc;
+  logic [9:0]  sp_last;
+  int unsigned sp_n;
+  logic [15:0] ur_id;
+  logic [7:0]  ur_tag;
+  logic [11:0] ur_bc;
+  logic [6:0]  ur_la;
 
   rivet_tl_cq u_cq (
     .clk_i(clk), .rst_ni(rst_n),
@@ -39,8 +48,37 @@ module rivet_tl_cq_cc_tb;
     .m_axis_cq_tdata(cq_tdata), .m_axis_cq_tkeep(cq_tkeep),
     .m_axis_cq_tlast(cq_tlast), .m_axis_cq_tvalid(cq_tvalid),
     .m_axis_cq_tready(cq_tready), .m_axis_cq_tuser(cq_tuser),
+    .ur_req_o(ur_req), .ur_req_id_o(ur_id), .ur_tag_o(ur_tag),
+    .ur_byte_cnt_o(ur_bc), .ur_lower_addr_o(ur_la), .ur_ack_i(ur_ack),
+    .ur_posted_o(ur_posted), .ur_lock_o(ur_lock),
+    .slot_pwr_valid_o(sp_v), .slot_pwr_value_o(sp_val), .slot_pwr_scale_o(sp_sc),
     .rx_accept_o(rx_acc), .rx_hdr0_o(rx_h0), .rx_len_dw_o(rx_ln)
   );
+
+  // UR completer stand-in: takes a UR request after 5 cycles.
+  int unsigned ur_n, acc_n, ur_wait, up_n;
+  logic [43:0] ur_last;   // {id, tag, byte count, lower address}
+  logic        ur_lock_last;
+  always @(posedge clk) begin
+    ur_ack <= 1'b0;
+    if (!rst_n) begin
+      ur_wait <= 0;
+    end else begin
+      if (rx_acc) acc_n <= acc_n + 1;
+      if (ur_posted) up_n <= up_n + 1;
+      if (sp_v) begin sp_n <= sp_n + 1; sp_last <= {sp_sc, sp_val}; end
+      if (ur_req && !ur_ack) begin
+        if (ur_wait == 5) begin
+          ur_ack  <= 1'b1;
+          ur_wait <= 0;
+          ur_n    <= ur_n + 1;
+          ur_last <= {ur_id, ur_tag, ur_bc, 1'b0, ur_la};
+          ur_lock_last <= ur_lock;
+        end else
+          ur_wait <= ur_wait + 1;
+      end
+    end
+  end
 
   logic        dbg_req, dbg_valid, dbg_clr;
   logic [5:0]  dbg_addr;
@@ -112,7 +150,9 @@ module rivet_tl_cq_cc_tb;
   // is64: a 4-DW header with address bits [63:32] = 0.
   task automatic mem32(input bit wr, input int unsigned dw, input logic [31:0] addr,
                        input logic [7:0] tag, input bit is64 = 1'b0,
-                       input logic [31:0] base = 32'h1111_1111);
+                       input logic [31:0] base = 32'h1111_1111,
+                       input bit be_set = 1'b0, input logic [3:0] fbe = 4'h0,
+                       input logic [3:0] lbe = 4'h0);
     wb.delete();
     wb.push_back(is64 ? (wr ? RIVET_TLP_B0_MEMWR64 : RIVET_TLP_B0_MEMRD64)
                       : (wr ? RIVET_TLP_B0_MEMWR32 : RIVET_TLP_B0_MEMRD32));
@@ -122,7 +162,7 @@ module rivet_tl_cq_cc_tb;
     wb.push_back(8'h01);
     wb.push_back(8'h00);
     wb.push_back(tag);
-    wb.push_back((dw > 1) ? 8'hFF : 8'h0F);
+    wb.push_back(be_set ? {lbe, fbe} : ((dw > 1) ? 8'hFF : 8'h0F));
     if (is64) repeat (4) wb.push_back(8'h00);
     wb.push_back(addr[31:24]);
     wb.push_back(addr[23:16]);
@@ -138,21 +178,25 @@ module rivet_tl_cq_cc_tb;
 
   // PG213 CQ descriptor DW2/DW3 of the read: requester ID at [31:16], tag at [39:32].
   int unsigned cq_beat;
+  int unsigned cq_n;   // CQ packets
   logic [63:0] cq_desc1;
   always @(posedge clk) begin
     if (rst_n && cq_tvalid && cq_tready) begin
       if (cq_beat == 1) cq_desc1 <= cq_tdata;
       cq_beat <= cq_tlast ? 0 : cq_beat + 1;
+      if (cq_tlast) cq_n <= cq_n + 1;
     end
   end
 
   logic [7:0] cpl[$];
   bit         cpl_done;
+  int unsigned cpl_n;   // completions seen (tlast count)
   always @(posedge clk) begin
     if (rst_n && cc_dll_v && cc_dll_r) begin
       for (int b = 0; b < 8; b++)
         if (cc_dll_k[b]) cpl.push_back(cc_to_dll_d[8*b +: 8]);
       if (cc_dll_l) cpl_done <= 1'b1;
+      if (cc_dll_l) cpl_n <= cpl_n + 1;
     end
   end
 
@@ -188,6 +232,10 @@ module rivet_tl_cq_cc_tb;
     rst_n = 1'b0;
     rx_v = 1'b0; rx_l = 1'b0; rx_d = '0; rx_k = '0;
     cq_beat = 0; cpl_done = 1'b0; errs = 0;
+    cpl_n = 0;
+    ur_n = 0; acc_n = 0; up_n = 0; ur_ack = 1'b0;
+    sp_n = 0;
+    cq_n = 0;
     dl_event = '0;
     repeat (4) @(posedge clk);
     rst_n = 1'b1;
@@ -239,6 +287,146 @@ module rivet_tl_cq_cc_tb;
       automatic logic [31:0] v = 32'h0A0B_0C0D * (d + 1);
       for (int b = 0; b < 4; b++)
         expect8($sformatf("Mem64 data DW%0d byte %0d", d, b), cpl[12 + 4*d + b], v[8*b +: 8]);
+    end
+
+    // --- Byte enables (PCIe Base 2.2.5, 2.2.9) ---
+    // A write changes only its enabled bytes.
+    mem32(1'b1, 1, 32'h0000_0060, 8'h40, 1'b0, 32'h1122_3344);
+    mem32(1'b1, 1, 32'h0000_0060, 8'h41, 1'b0, 32'hAABB_CCDD, 1'b1, 4'b0110, 4'b0000);
+    expect_rd("MemWr with First DW BE 0110", 32'h0000_0060, 8'h42, 32'h11BB_CC44);
+    mem32(1'b1, 2, 32'h0000_0070, 8'h43, 1'b0, 32'h1111_1111);
+    mem32(1'b1, 2, 32'h0000_0070, 8'h44, 1'b0, 32'h0505_0505, 1'b1, 4'b1000, 4'b0001);
+    expect_rd("2-DW MemWr, First DW BE 1000: DW0", 32'h0000_0070, 8'h45, 32'h0511_1111);
+    expect_rd("2-DW MemWr, Last DW BE 0001: DW1", 32'h0000_0074, 8'h46, 32'h2222_220A);
+    // A read's completion gives Byte Count and Lower Address from its
+    // byte enables.
+    begin
+      automatic logic [7:0]  rtag [4] = '{8'h47, 8'h48, 8'h49, 8'h4A};
+      automatic int unsigned rlen [4] = '{1, 1, 2, 3};
+      automatic logic [3:0]  rfbe [4] = '{4'b1100, 4'b0000, 4'b1110, 4'b1000};
+      automatic logic [3:0]  rlbe [4] = '{4'b0000, 4'b0000, 4'b0011, 4'b0001};
+      automatic int unsigned ebc  [4] = '{2, 1, 5, 6};
+      automatic logic [6:0]  ela  [4] = '{7'h62, 7'h60, 7'h61, 7'h63};
+      for (int i = 0; i < 4; i++) begin
+        repeat (8) @(posedge clk);
+        cpl.delete();
+        cpl_done = 1'b0;
+        mem32(1'b0, rlen[i], 32'h0000_0060, rtag[i], 1'b0, 32'h0, 1'b1, rfbe[i], rlbe[i]);
+        for (int c = 0; c < 2000 && !cpl_done; c++) @(posedge clk);
+        if (cpl.size() != 12 + 4 * rlen[i]) begin
+          $display("ERROR: MemRd %0d DW BE %b/%b: completion %0d bytes, expected %0d",
+                   rlen[i], rfbe[i], rlbe[i], cpl.size(), 12 + 4 * rlen[i]);
+          errs++;
+        end else if (({cpl[6][3:0], cpl[7]} != 12'(ebc[i])) || (cpl[11][6:0] != ela[i])) begin
+          $display("ERROR: MemRd %0d DW BE %b/%b: Byte Count %0d, Lower Address %02h; expected %0d, %02h",
+                   rlen[i], rfbe[i], rlbe[i], {cpl[6][3:0], cpl[7]}, cpl[11][6:0], ebc[i], ela[i]);
+          errs++;
+        end
+      end
+    end
+
+    // --- Flow control class of every request type (2.6.1) ---
+    begin
+      automatic logic [7:0]      fb0 [10] = '{8'h00, 8'h40, 8'h01, 8'h45, 8'h05, 8'h34,
+                                             8'h74, 8'h0B, 8'h4C, 8'h4A};
+      automatic rivet_fc_cls_e   fcl [10] = '{RIVET_FC_CLS_NP, RIVET_FC_CLS_P, RIVET_FC_CLS_NP,
+                                             RIVET_FC_CLS_NP, RIVET_FC_CLS_NP, RIVET_FC_CLS_P,
+                                             RIVET_FC_CLS_P, RIVET_FC_CLS_CPL, RIVET_FC_CLS_NP,
+                                             RIVET_FC_CLS_CPL};
+      for (int i = 0; i < 10; i++)
+        if (rivet_tlp_fc_class(fb0[i]) != fcl[i]) begin
+          $display("ERROR: flow control class of b0 %02h is %s, expected %s",
+                   fb0[i], rivet_tlp_fc_class(fb0[i]).name(), fcl[i].name());
+          errs++;
+        end
+    end
+
+    // --- Unsupported Requests and drops (PCIe Base 2.3.1) ---
+    // Each must give its credits back (one rx_accept_o) and leave CQ alone;
+    // a non-posted one asks for one UR completion.
+    begin
+      // 4: a locked read inside BAR0 still gets UR. 5: FetchAdd32 (an
+      // AtomicOp, non-posted). 6: Msg routed local, 4-DW header (posted).
+      // 7: CplLk nobody asked for (dropped). 8: Vendor_Defined Type 0 (a
+      // posted UR). 9: Vendor_Defined Type 1 (dropped silently).
+      automatic int unsigned acc0, ur0, cq0, up0;
+      automatic logic [7:0]  urb0 [10] = '{RIVET_TLP_B0_MEMRD32, RIVET_TLP_B0_MEMWR32,
+                                           RIVET_TLP_B0_IORD,    RIVET_TLP_B0_IOWR,
+                                           RIVET_TLP_B0_MRDLK32, 8'h4C, 8'h34, 8'h0B,
+                                           8'h34, 8'h34};
+      automatic logic [7:0]  urb7 [10] = '{8'h0C, 8'h0F, 8'h0F, 8'h0F, 8'h0F,
+                                           8'h0F, 8'h0F, 8'h0F, 8'h7E, 8'h7F};
+      automatic bit          lkexp [10] = '{1'b0, 1'b0, 1'b0, 1'b0, 1'b1,
+                                           1'b0, 1'b0, 1'b0, 1'b0, 1'b0};
+      automatic logic [31:0] uradr [10] = '{32'h1000_0064, 32'h1000_0000,
+                                           32'h0000_0100, 32'h0000_0104,
+                                           32'h0000_0060, 32'h0000_0060,
+                                           32'h0000_0000, 32'h0000_0000,
+                                           32'h0000_0000, 32'h0000_0000};
+      automatic bit          urexp [10] = '{1'b1, 1'b0, 1'b1, 1'b1, 1'b1, 1'b1, 1'b0, 1'b0, 1'b0, 1'b0};
+      automatic bit          upexp [10] = '{1'b0, 1'b1, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b1, 1'b0};
+      // MemRd 1 DW, First DW BE 1100 at 0x...64: Byte Count 2, Lower Address 0x66.
+      automatic logic [43:0] urf   [10] = '{{16'h0100, 8'h50, 12'd2, 8'h66},
+                                           44'h0,
+                                           {16'h0100, 8'h52, 12'd4, 8'h00},
+                                           {16'h0100, 8'h53, 12'd4, 8'h00},
+                                           {16'h0100, 8'h54, 12'd4, 8'h60},
+                                           {16'h0100, 8'h55, 12'd4, 8'h00},
+                                           44'h0, 44'h0, 44'h0, 44'h0};
+      for (int i = 0; i < 10; i++) begin
+        repeat (8) @(posedge clk);
+        acc0 = acc_n; ur0 = ur_n; cq0 = cq_n; up0 = up_n;
+        wb.delete();
+        wb.push_back(urb0[i]);
+        wb.push_back(8'h00); wb.push_back(8'h00); wb.push_back(8'h01);
+        wb.push_back(8'h01); wb.push_back(8'h00);
+        wb.push_back(8'h50 + 8'(i));
+        wb.push_back(urb7[i]);
+        for (int b = 3; b >= 0; b--) wb.push_back(uradr[i][8*b +: 8]);
+        if ((urb0[i] == RIVET_TLP_B0_MEMWR32) || (urb0[i] == RIVET_TLP_B0_IOWR) ||
+            (urb0[i] == 8'h4C) || (urb0[i] == 8'h34))
+          repeat (4) wb.push_back(8'hA5);
+        drive_wire();
+        repeat (40) @(posedge clk);
+        if (acc_n != acc0 + 1) begin
+          $display("ERROR: dropped request %0d (b0 %02h): %0d credit returns, expected 1", i, urb0[i], acc_n - acc0);
+          errs++;
+        end
+        if (up_n != up0 + (upexp[i] ? 1 : 0)) begin
+          $display("ERROR: request %0d (b0 %02h): %0d posted-UR pulses, expected %0d", i, urb0[i], up_n - up0, upexp[i]);
+          errs++;
+        end
+        if (cq_n != cq0) begin
+          $display("ERROR: dropped request %0d (b0 %02h) reached CQ", i, urb0[i]);
+          errs++;
+        end
+        if (ur_n != ur0 + (urexp[i] ? 1 : 0)) begin
+          $display("ERROR: request %0d (b0 %02h): %0d UR requests, expected %0d", i, urb0[i], ur_n - ur0, urexp[i]);
+          errs++;
+        end else if (urexp[i] && (ur_lock_last != lkexp[i])) begin
+          $display("ERROR: request %0d (b0 %02h): UR lock flag %0d, expected %0d", i, urb0[i], ur_lock_last, lkexp[i]);
+          errs++;
+        end else if (urexp[i] && (ur_last != urf[i])) begin
+          $display("ERROR: request %0d (b0 %02h): UR {id, tag, byte count, lower address} %011h, expected %011h",
+                   i, urb0[i], ur_last, urf[i]);
+          errs++;
+        end
+      end
+      // Set_Slot_Power_Limit (MsgD, routed local, code 0x50): value 0x5A,
+      // scale 2 captured; dropped with its credits; no UR.
+      repeat (8) @(posedge clk);
+      acc0 = acc_n; ur0 = ur_n; up0 = up_n;
+      wb = '{8'h74, 8'h00, 8'h00, 8'h01, 8'h01, 8'h00, 8'h00, 8'h50,
+             8'h00, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00,
+             8'h5A, 8'h02, 8'h00, 8'h00};
+      drive_wire();
+      repeat (40) @(posedge clk);
+      if ((sp_n != 1) || (sp_last != 10'h25A) || (acc_n != acc0 + 1) || (ur_n != ur0) || (up_n != up0)) begin
+        $display("ERROR: Set_Slot_Power_Limit: %0d captures, last %03h (expected 1, 25A), %0d credit returns, %0d URs",
+                 sp_n, sp_last, acc_n - acc0, (ur_n - ur0) + (up_n - up0));
+        errs++;
+      end
+      expect_rd("BAR0 read after the URs", 32'h0000_0060, 8'h58, 32'h11BB_CC44);
     end
 
     // Debug page (DBG_EN=1).

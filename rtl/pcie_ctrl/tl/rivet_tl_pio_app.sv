@@ -64,6 +64,7 @@ module rivet_tl_pio_app #(
   logic [9:0]   rem_q;
   logic         is_wr_q;
   logic [3:0]   fbe_q;
+  logic [3:0]   lbe_q;
   logic [31:0]  lo_q;       // low data DW of the next CC beat
   logic         dbg_q;      // request targets the debug page
   logic         dbg_sent_q;
@@ -82,6 +83,8 @@ module rivet_tl_pio_app #(
   logic [PIO_AW-1:0] pio_addr_hi;
   logic [31:0]       pio_data_lo;
   logic [31:0]       pio_data_hi;
+  logic [3:0]        pio_be_lo;   // byte enables of the two DW a beat writes
+  logic [3:0]        pio_be_hi;
 
   assign m_axis_cq_tready = pio_ready &&
       ((st_q == ST_CQ0) || (st_q == ST_CQ1) || (st_q == ST_CQD));
@@ -97,8 +100,10 @@ module rivet_tl_pio_app #(
     s_axis_cc_tdata = '0;
     unique case (st_q)
       ST_CC0: begin
-        s_axis_cc_tdata[6:0]   = addr_q[6:0];
-        s_axis_cc_tdata[28:16] = {1'b0, len_q, 2'b00}; // byte count = 4*DW
+        // Byte Count and Lower Address from the byte enables (2.2.9).
+        s_axis_cc_tdata[6:0]   = rivet_be_lower_addr(addr_q[6:0], fbe_q);
+        s_axis_cc_tdata[28:16] = (rivet_be_byte_count(len_q, fbe_q, lbe_q) == 12'd0)
+                                   ? 13'd4096 : {1'b0, rivet_be_byte_count(len_q, fbe_q, lbe_q)};
         s_axis_cc_tdata[42:32] = {1'b0, len_q};
         s_axis_cc_tdata[45:43] = 3'b000;               // SC
         s_axis_cc_tdata[63:48] = req_id_q;
@@ -118,6 +123,9 @@ module rivet_tl_pio_app #(
     pio_addr_hi = PIO_AW'(addr_q[2 +: PIO_AW] + 1'b1);
     pio_data_lo = m_axis_cq_tdata[31:0];
     pio_data_hi = m_axis_cq_tdata[63:32];
+    // The first DW of a write takes First DW BE, its last DW Last DW BE.
+    pio_be_lo   = (rem_q == len_q) ? fbe_q : ((rem_q == 10'd1) ? lbe_q : 4'hF);
+    pio_be_hi   = (rem_q == 10'd2) ? lbe_q : 4'hF;
     // RD0 reads the low DW of the next beat and RD1 the high one. The address
     // only moves on a state change, so back-pressure cannot slip the data.
     if ((st_q == ST_RD1) || (st_q == ST_CCD))
@@ -131,32 +139,35 @@ module rivet_tl_pio_app #(
   end
 
   // Port A has no reset. An async reset on this process blocks block RAM.
-  logic              pio_we_a;
+  logic [3:0]        pio_we_a;   // per byte
   logic [PIO_AW-1:0] pio_waddr_a;
   logic [31:0]       pio_wdata_a;
 
   always_comb begin
-    pio_we_a    = 1'b0;
+    pio_we_a    = 4'h0;
     pio_waddr_a = pio_init_q;
     pio_wdata_a = '0;
     if (!pio_ready)
-      pio_we_a = 1'b1;
+      pio_we_a = 4'hF;
     else if (pio_we_lo) begin
-      pio_we_a    = 1'b1;
+      pio_we_a    = pio_be_lo;
       pio_waddr_a = pio_addr_lo;
       pio_wdata_a = pio_data_lo;
     end
   end
 
+  // Byte-write block RAM: one write enable per byte lane.
   always_ff @(posedge clk_i) begin
-    if (pio_we_a)
-      pio_q[pio_waddr_a] <= pio_wdata_a;
+    for (int b = 0; b < 4; b++)
+      if (pio_we_a[b])
+        pio_q[pio_waddr_a][8*b +: 8] <= pio_wdata_a[8*b +: 8];
     pio_rd_q <= pio_q[pio_raddr];
   end
 
   always_ff @(posedge clk_i) begin
-    if (rst_ni && pio_we_hi)
-      pio_q[pio_addr_hi] <= pio_data_hi;
+    for (int b = 0; b < 4; b++)
+      if (rst_ni && pio_we_hi && pio_be_hi[b])
+        pio_q[pio_addr_hi][8*b +: 8] <= pio_data_hi[8*b +: 8];
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -169,6 +180,7 @@ module rivet_tl_pio_app #(
       rem_q    <= '0;
       is_wr_q  <= 1'b0;
       fbe_q       <= '0;
+      lbe_q       <= '0;
       lo_q        <= '0;
       pio_ready   <= 1'b0;
       pio_init_q  <= '0;
@@ -190,6 +202,7 @@ module rivet_tl_pio_app #(
             addr_q <= {m_axis_cq_tdata[31:2], 2'b00};
             dbg_q  <= DBG_EN && (m_axis_cq_tdata[15:8] == 8'h80);
             fbe_q  <= rivet_cq_tuser_first_be(m_axis_cq_tuser);
+            lbe_q  <= rivet_cq_tuser_last_be(m_axis_cq_tuser);
             st_q   <= ST_CQ1;
           end
         end
@@ -279,6 +292,5 @@ module rivet_tl_pio_app #(
   end
 
   wire unused_keep = |m_axis_cq_tkeep;
-  wire unused_fbe  = |fbe_q;
 
 endmodule : rivet_tl_pio_app

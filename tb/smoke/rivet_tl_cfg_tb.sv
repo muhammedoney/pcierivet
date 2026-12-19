@@ -12,6 +12,8 @@ module rivet_tl_cfg_tb;
   logic [63:0] rx_d, tx_d;
   logic [15:0] own_id;
   logic        soft_rst;
+  logic        ur_event;
+  logic        sp_v = 1'b0;
   logic [7:0]  rx_k, tx_k;
   logic        rx_l, rx_v, rx_r;
   logic        tx_l, tx_v, tx_r;
@@ -46,7 +48,8 @@ module rivet_tl_cfg_tb;
     .bar0_base_o(bar0_base), .bar0_mask_o(bar0_mask), .bar0_mem_en_o(bar0_mem_en),
     .bus_master_en_o(bus_master_en),
     .primary_bus_o(), .msi_enable_o(), .msi_addr_o(), .msi_data_o(),
-    .aer_set_cor_i(1'b0), .aer_set_nonfatal_i(1'b0),
+    .aer_set_cor_i(1'b0), .aer_set_nonfatal_i(1'b0), .ur_detected_i(ur_event),
+    .slot_pwr_valid_i(sp_v), .slot_pwr_value_i(8'hA5), .slot_pwr_scale_i(2'd1),
     .link_up_i(1'b1), .link_speed_i(4'h1), .link_width_i(6'h4)
   );
 
@@ -59,6 +62,7 @@ module rivet_tl_cfg_tb;
     .fab_req_o(fab_req), .fab_write_o(fab_write),
     .fab_addr_o(fab_addr), .fab_be_o(fab_be), .fab_wdata_o(fab_wdata),
     .fab_rdata_i(fab_rdata), .fab_ack_i(fab_ack), .fab_busy_i(fab_busy),
+    .ur_ack_o(), .ur_event_o(ur_event),
     .rx_accept_o(rx_acc), .rx_hdr0_o(rx_h0), .rx_len_dw_o(rx_ln),
     .tx_accept_o(tx_acc), .tx_hdr0_o(tx_h0), .tx_len_dw_o(tx_ln)
   );
@@ -181,9 +185,8 @@ module rivet_tl_cfg_tb;
 
     // Fabric CfgWr0 BAR0 FFFFFFFF → mask
     beat0 = {8'h0F, 8'h11, 8'h00, 8'h01, 8'h00, 8'h01, 8'h00, RIVET_TLP_B0_CFGWR0};
-    // Bus 0x5A, device 5, function 3: the function captures bus and device
-    // and keeps its own function number 0.
-    beat1 = {32'hFFFF_FFFF, 8'h10, 8'h00, 8'h2B, 8'h5A};
+    // Bus 0x5A, device 5, function 0: the function captures bus and device.
+    beat1 = {32'hFFFF_FFFF, 8'h10, 8'h00, 8'h28, 8'h5A};
     drive_two(beat0, beat1, 8'hFF);
     wait (tx_v);
     if (tx_d[7:0] !== RIVET_TLP_B0_CPL) begin
@@ -220,6 +223,107 @@ module rivet_tl_cfg_tb;
     end
     if (!bus_master_en) begin
       // BME may be off after reset; smoke only requires MSE path
+    end
+
+    // --- Registers as a host finds them (PCIe Base 7.5.1.3, 7.8.4, 7.8.7, 7.8.19) ---
+    begin
+      automatic logic [31:0] d;
+      // DW3: Cache Line Size read-write, Latency Timer hardwired 0.
+      mgmt_write(10'd3, 32'h00FF_FF10, 4'hF);
+      mgmt_read(10'd3, d);
+      if (d[15:0] !== 16'h0010) begin
+        $display("ERROR: DW3 %08h after writing 00FFFF10: Cache Line Size RW, Latency Timer 0 expected", d);
+        $fatal(1);
+      end
+      // Device Control at reset: Relaxed Ordering and No Snoop enabled,
+      // Max_Read_Request_Size 512 bytes (010b), Max_Payload_Size 128.
+      mgmt_read(10'd30, d);
+      if (d[15:0] !== 16'h2810) begin
+        $display("ERROR: Device Control %04h at reset, expected 2810", d[15:0]);
+        $fatal(1);
+      end
+      // Extended Tag Field and Phantom Functions are not supported: their
+      // enables read 0.
+      mgmt_write(10'd30, 32'h0000_2B10, 4'h3);
+      mgmt_read(10'd30, d);
+      if (d[9:8] !== 2'b00) begin
+        $display("ERROR: Device Control %04h: Extended Tag / Phantom Functions Enable writable", d[15:0]);
+        $fatal(1);
+      end
+      // Link Control of an Endpoint: Link Disable, Retrain Link and Enable
+      // Clock PM (no Clock PM in Link Capabilities) read 0; CCC, ES RW.
+      mgmt_write(10'd32, 32'h0000_01F0, 4'h3);
+      mgmt_read(10'd32, d);
+      if (d[15:0] !== 16'h00C0) begin
+        $display("ERROR: Link Control %04h after writing 01F0, expected 00C0", d[15:0]);
+        $fatal(1);
+      end
+      // Link Control 2: Target Link Speed starts at the highest speed in Link
+      // Capabilities, and is read-write.
+      mgmt_read(10'd40, d);
+      if (d[3:0] !== 4'(RIVET_CFG_LINK_SPEED_CAP)) begin
+        $display("ERROR: Link Control 2 %04h at reset, Target Link Speed %0d expected", d[15:0],
+                 RIVET_CFG_LINK_SPEED_CAP);
+        $fatal(1);
+      end
+      mgmt_write(10'd40, 32'h0000_0001, 4'h1);
+      mgmt_read(10'd40, d);
+      if (d[3:0] !== 4'h1) begin
+        $display("ERROR: Link Control 2 %04h: Target Link Speed not read-write", d[15:0]);
+        $fatal(1);
+      end
+    end
+
+    // --- Type 0 CfgRd to function 1 of this single-function device: UR (7.3.1) ---
+    beat0 = {8'h0F, 8'h12, 8'h00, 8'h01, 8'h00, 8'h01, 8'h00, RIVET_TLP_B0_CFGRD0};
+    beat1 = {32'h0, 8'h00, 8'h00, 8'h29, 8'h5A};
+    drive_two(beat0, beat1, 8'h0F);
+    wait (tx_v);
+    if ((tx_d[7:0] !== RIVET_TLP_B0_CPL) || (tx_d[55:53] !== 3'b001)) begin
+      $display("ERROR: CfgRd to function 1: completion %02h status %0d, expected Cpl with UR",
+               tx_d[7:0], tx_d[55:53]);
+      $fatal(1);
+    end
+    @(posedge clk);
+    wait (tx_v && tx_l);
+    @(posedge clk);
+    if (own_id !== 16'h5A28) begin
+      $display("ERROR: own_id_o %04h after a request to function 1, expected 5A28", own_id);
+      $fatal(1);
+    end
+    // --- Type 1 CfgRd at an Endpoint: UR (no bus below it) ---
+    beat0 = {8'h0F, 8'h13, 8'h00, 8'h01, 8'h00, 8'h01, 8'h00, RIVET_TLP_B0_CFGRD1};
+    beat1 = {32'h0, 8'h00, 8'h00, 8'h00, 8'h5B};
+    drive_two(beat0, beat1, 8'h0F);
+    wait (tx_v);
+    if ((tx_d[7:0] !== RIVET_TLP_B0_CPL) || (tx_d[55:53] !== 3'b001)) begin
+      $display("ERROR: Type 1 CfgRd: completion %02h status %0d, expected Cpl with UR",
+               tx_d[7:0], tx_d[55:53]);
+      $fatal(1);
+    end
+    @(posedge clk);
+    wait (tx_v && tx_l);
+    @(posedge clk);
+
+    // Set_Slot_Power_Limit captured into Device Capabilities [27:18] (7.8.3).
+    begin
+      automatic logic [31:0] d;
+      @(posedge clk); sp_v = 1'b1; @(posedge clk); sp_v = 1'b0;
+      mgmt_read(10'd29, d);
+      if (d[27:18] !== 10'h1A5) begin
+        $display("ERROR: Device Capabilities %08h: Captured Slot Power Limit %03h, expected 1A5", d, d[27:18]);
+        $fatal(1);
+      end
+    end
+
+    // The UR shows in Device Status: UR Detected and Non-Fatal Error Detected.
+    begin
+      automatic logic [31:0] d;
+      mgmt_read(10'd30, d);
+      if (d[19:16] !== 4'b1010) begin
+        $display("ERROR: Device Status %04h after a UR, expected UR Detected and Non-Fatal Error Detected", d[31:16]);
+        $fatal(1);
+      end
     end
 
     // Hot Reset / DL_Down: the captured ID goes back to 0000.

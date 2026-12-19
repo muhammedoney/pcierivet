@@ -467,6 +467,36 @@ package rivet_pkg;
   function automatic logic [3:0] rivet_cq_tuser_last_be(input logic [87:0] u);
     return u[7:4];
   endfunction
+
+  // Byte Count of the first Completion to a Memory Read of len DW (0 is 1024)
+  // with byte enables fbe and lbe (PCIe Base 2.2.9). A count of 4096 is 0,
+  // as the 12-bit field carries it. A 1-DW read counts from the lowest to
+  // the highest enabled byte; with no byte enabled it is 1.
+  function automatic logic [11:0] rivet_be_byte_count(input logic [9:0] len,
+                                                       input logic [3:0] fbe,
+                                                       input logic [3:0] lbe);
+    logic [12:0] n;
+    if (len == 10'd1) begin
+      if (fbe == 4'b0000)     return 12'd1;
+      if (fbe[3] && fbe[0])   return 12'd4;
+      if ((fbe[3] && fbe[1]) || (fbe[2] && fbe[0])) return 12'd3;
+      if ((fbe[3] && fbe[2]) || (fbe[2] && fbe[1]) || (fbe[1] && fbe[0])) return 12'd2;
+      return 12'd1;
+    end
+    n = (len == 10'd0) ? 13'd4096 : {1'b0, len, 2'b00};
+    n = n - (fbe[0] ? 13'd0 : fbe[1] ? 13'd1 : fbe[2] ? 13'd2 : 13'd3);
+    n = n - (lbe[3] ? 13'd0 : lbe[2] ? 13'd1 : lbe[1] ? 13'd2 : 13'd3);
+    return n[11:0];
+  endfunction
+
+  // Lower Address of that Completion: the byte address of the first enabled
+  // byte, or the DW address with no byte enabled.
+  function automatic logic [6:0] rivet_be_lower_addr(input logic [6:0] dw_addr,
+                                                      input logic [3:0] fbe);
+    logic [1:0] lo;
+    lo = fbe[0] ? 2'd0 : fbe[1] ? 2'd1 : fbe[2] ? 2'd2 : fbe[3] ? 2'd3 : 2'd0;
+    return {dw_addr[6:2], lo};
+  endfunction
   function automatic logic rivet_cq_tuser_sop(input logic [87:0] u);
     return u[40];
   endfunction
@@ -488,6 +518,8 @@ package rivet_pkg;
   localparam logic [7:0] RIVET_TLP_B0_MEMWR64 = 8'h60;
   localparam logic [7:0] RIVET_TLP_B0_IORD    = 8'h02;
   localparam logic [7:0] RIVET_TLP_B0_IOWR    = 8'h42;
+  localparam logic [7:0] RIVET_TLP_B0_MRDLK32 = 8'h01; // locked read (UR at an Endpoint)
+  localparam logic [7:0] RIVET_TLP_B0_MRDLK64 = 8'h21;
   localparam logic [7:0] RIVET_TLP_B0_MSG     = 8'h30; // Msg (no data), routed for B4
   localparam logic [7:0] RIVET_TLP_B0_MSGD    = 8'h70;
   localparam logic [7:0] RIVET_TLP_B0_CFGRD0  = 8'h04;
@@ -598,16 +630,15 @@ package rivet_pkg;
     return b0[6];
   endfunction
 
+  // PCIe Base 2.6.1: Posted is MemWr and every Message (type 10rrr, any
+  // routing); Completion is Cpl/CplD/CplLk/CplDLk (type 0101x); every other
+  // request is Non-Posted (reads, MRdLk, IO, Type 0/1 Cfg, AtomicOps).
   function automatic rivet_fc_cls_e rivet_tlp_fc_class(input logic [7:0] b0);
-    if (rivet_tlp_type5(b0) == RIVET_TLP_TYPE_CPL)
+    if (b0[4:1] == RIVET_TLP_TYPE_CPL[4:1])
       return RIVET_FC_CLS_CPL;
-    if (rivet_tlp_type5(b0) == RIVET_TLP_TYPE_CFG)
-      return RIVET_FC_CLS_NP;
-    if (rivet_tlp_type5(b0) == RIVET_TLP_TYPE_IO)
-      return RIVET_FC_CLS_NP;
-    if (rivet_tlp_type5(b0) == RIVET_TLP_TYPE_MSG)
+    if (b0[4:3] == RIVET_TLP_TYPE_MSG[4:3])
       return RIVET_FC_CLS_P;
-    if (rivet_tlp_has_data(b0))
+    if ((rivet_tlp_type5(b0) == RIVET_TLP_TYPE_MEM) && rivet_tlp_has_data(b0))
       return RIVET_FC_CLS_P;
     return RIVET_FC_CLS_NP;
   endfunction

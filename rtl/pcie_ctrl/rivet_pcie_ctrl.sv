@@ -273,6 +273,11 @@ module rivet_pcie_ctrl #(
   logic        msi_sent_p, msi_fail_p, msix_sent_p, msix_fail_p;
   logic        err_cor_p, err_uncor_p;
   logic        aer_set_cor, aer_set_nf;
+  logic        ur_event, ur_posted;   // Unsupported Request seen (Device Status)
+  logic        ur_lock;
+  logic        slot_pwr_valid;
+  logic [7:0]  slot_pwr_value;
+  logic [1:0]  slot_pwr_scale;
   logic [5:0]  rq_seq_p;
   logic        rq_seq_vld_p, rq_tag_vld_p;
   logic [9:0]  rq_tag_p;
@@ -381,6 +386,10 @@ module rivet_pcie_ctrl #(
     .msi_data_o                   (msi_data_p),
     .aer_set_cor_i                (aer_set_cor),
     .aer_set_nonfatal_i           (aer_set_nf),
+    .ur_detected_i                (ur_event | ur_posted),
+    .slot_pwr_valid_i             (slot_pwr_valid),
+    .slot_pwr_value_i             (slot_pwr_value),
+    .slot_pwr_scale_i             (slot_pwr_scale),
     .link_up_i                    (link_up),
     // PCIe Cap Link Status: CLS 0001=2.5 / 0010=5.0; NLW = raw lane count.
     .link_speed_i                 (4'({1'b0, mac_to_dll_sb.pipe_rate} + 4'h1)),
@@ -413,6 +422,14 @@ module rivet_pcie_ctrl #(
     .rc_tready_i (rc_rx_r)
   );
 
+  // Unsupported Requests the CQ path does not forward go to the cfg block's
+  // completer. The 256-bit CQ has none yet.
+  logic        ur_req, ur_ack;
+  logic [15:0] ur_req_id;
+  logic [7:0]  ur_tag;
+  logic [11:0] ur_byte_cnt;
+  logic [6:0]  ur_lower_addr;
+
   rivet_tl_cfg #(.MODE(MODE)) u_tl_cfg (
     .clk_i        (pclk),
     .rst_ni       (pclk_rst_sync_n),
@@ -437,6 +454,14 @@ module rivet_pcie_ctrl #(
     .fab_rdata_i  (fab_rdata),
     .fab_ack_i    (fab_ack),
     .fab_busy_i   (fab_busy),
+    .ur_req_i        (ur_req),
+    .ur_req_id_i     (ur_req_id),
+    .ur_tag_i        (ur_tag),
+    .ur_byte_cnt_i   (ur_byte_cnt),
+    .ur_lower_addr_i (ur_lower_addr),
+    .ur_lock_i       (ur_lock),
+    .ur_ack_o        (ur_ack),
+    .ur_event_o      (ur_event),
     .rx_accept_o  (cr_rx_acc_cfg),
     .rx_hdr0_o    (cr_rx_h0_cfg),
     .rx_len_dw_o  (cr_rx_len_cfg),
@@ -491,6 +516,16 @@ module rivet_pcie_ctrl #(
         .rx_hdr0_o          (cr_rx_h0_cq),
         .rx_len_dw_o        (cr_rx_len_cq)
       );
+      assign ur_req        = 1'b0;
+      assign ur_req_id     = '0;
+      assign ur_tag        = '0;
+      assign ur_byte_cnt   = '0;
+      assign ur_lower_addr = '0;
+      assign ur_posted     = 1'b0;
+      assign ur_lock        = 1'b0;
+      assign slot_pwr_valid = 1'b0;
+      assign slot_pwr_value = '0;
+      assign slot_pwr_scale = '0;
     end else begin : g_cq64
       rivet_tl_cq u_tl_cq (
         .clk_i              (pclk),
@@ -511,6 +546,17 @@ module rivet_pcie_ctrl #(
         .m_axis_cq_tvalid   (cq_p_tvalid),
         .m_axis_cq_tready   (cq_p_tready),
         .m_axis_cq_tuser    (cq_p_tuser),
+        .ur_req_o           (ur_req),
+        .ur_req_id_o        (ur_req_id),
+        .ur_tag_o           (ur_tag),
+        .ur_byte_cnt_o      (ur_byte_cnt),
+        .ur_lower_addr_o    (ur_lower_addr),
+        .ur_ack_i           (ur_ack),
+        .ur_posted_o        (ur_posted),
+        .ur_lock_o          (ur_lock),
+        .slot_pwr_valid_o   (slot_pwr_valid),
+        .slot_pwr_value_o   (slot_pwr_value),
+        .slot_pwr_scale_o   (slot_pwr_scale),
         .rx_accept_o        (cr_rx_acc_cq),
         .rx_hdr0_o          (cr_rx_h0_cq),
         .rx_len_dw_o        (cr_rx_len_cq)

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Fabric Type 0 CfgRd0/CfgWr0 completer. Config file is rivet_tl_cfg_space.
+// Also the UR completer for requests rivet_tl_cq does not forward (ur_*).
 
 module rivet_tl_cfg #(
   parameter int unsigned MODE = 0
@@ -40,6 +41,18 @@ module rivet_tl_cfg #(
   input  logic        fab_ack_i,
   input  logic        fab_busy_i,
 
+  // Unsupported Request from rivet_tl_cq: one Completion with status UR,
+  // taken between configuration requests. ur_ack_o pulses when taken.
+  input  logic        ur_req_i = 1'b0,
+  input  logic [15:0] ur_req_id_i = 16'h0,
+  input  logic [7:0]  ur_tag_i = 8'h0,
+  input  logic [11:0] ur_byte_cnt_i = 12'h0,
+  input  logic [6:0]  ur_lower_addr_i = 7'h0,
+  input  logic        ur_lock_i = 1'b0,   // a locked read: CplLk (2.2.9)
+  output logic        ur_ack_o,
+  // Pulses for every UR this block sends (Device Status UR Detected).
+  output logic        ur_event_o,
+
   output logic        rx_accept_o,
   output logic [7:0]  rx_hdr0_o,
   output logic [9:0]  rx_len_dw_o,
@@ -73,17 +86,16 @@ module rivet_tl_cfg #(
   logic         is_wr_q;
   logic         fab_req_q;
   logic [15:0]  own_id_q;
+  logic         ur_event_q;
 
   logic is_cfgrd, is_cfgwr;
   logic [9:0] req_len;
 
+  // Every configuration request is taken (and its credits returned). An
+  // upstream-facing function completes Type 1 with UR: it has no bus below.
   function automatic logic is_cfg_b0(input logic [7:0] b0);
-    if ((b0 == RIVET_TLP_B0_CFGRD0) || (b0 == RIVET_TLP_B0_CFGWR0))
-      return 1'b1;
-    if (IS_DOWNSTREAM &&
-        ((b0 == RIVET_TLP_B0_CFGRD1) || (b0 == RIVET_TLP_B0_CFGWR1)))
-      return 1'b1;
-    return 1'b0;
+    return (b0 == RIVET_TLP_B0_CFGRD0) || (b0 == RIVET_TLP_B0_CFGWR0) ||
+           (b0 == RIVET_TLP_B0_CFGRD1) || (b0 == RIVET_TLP_B0_CFGWR1);
   endfunction
 
   function automatic logic is_cfg_wr_b0(input logic [7:0] b0);
@@ -100,7 +112,12 @@ module rivet_tl_cfg #(
   assign req_len  = rivet_tlp_len_dw(rx_q[23:16], rx_q[31:24]);
 
   assign own_id_o    = own_id_q;
-  assign rx_tready_o = (st_q == ST_RX) && !fab_busy_i;
+  // A UR waits for the end of a request in progress (have_lo_q).
+  logic ur_take;
+  assign ur_take     = (st_q == ST_RX) && ur_req_i && !have_lo_q;
+  assign ur_ack_o    = ur_take;
+  assign ur_event_o  = ur_event_q;
+  assign rx_tready_o = (st_q == ST_RX) && !fab_busy_i && !ur_take;
 
   assign tx_tdata_o  = (st_q == ST_TX1) ? tx_q[127:64] : tx_q[63:0];
   assign tx_tkeep_o  = (st_q == ST_TX1) ? (tx_has_data_q ? 8'hFF : 8'h0F) : 8'hFF;
@@ -108,7 +125,9 @@ module rivet_tl_cfg #(
   assign tx_tvalid_o = (st_q == ST_TX0) || (st_q == ST_TX1);
 
   assign rx_hdr0_o   = hdr0_q;
-  assign rx_len_dw_o = is_cfgwr ? ((req_len == 10'd0) ? 10'd1 : req_len) : 10'd0;
+  // Data credits of every CfgWr, a Type 1 one at an Endpoint (UR) too.
+  assign rx_len_dw_o = ((hdr0_q == RIVET_TLP_B0_CFGWR0) || (hdr0_q == RIVET_TLP_B0_CFGWR1))
+                       ? ((req_len == 10'd0) ? 10'd1 : req_len) : 10'd0;
   assign tx_hdr0_o   = tx_q[7:0];
   assign tx_len_dw_o = tx_len_q;
   assign rx_accept_o = rx_tvalid_i && rx_tready_o && rx_tlast_i &&
@@ -136,11 +155,34 @@ module rivet_tl_cfg #(
       wdata_q       <= '0;
       is_wr_q       <= 1'b0;
       fab_req_q     <= 1'b0;
+      ur_event_q    <= 1'b0;
     end else begin
-      fab_req_q <= 1'b0;
+      fab_req_q  <= 1'b0;
+      ur_event_q <= 1'b0;
 
       unique case (st_q)
         ST_RX: begin
+          if (ur_take) begin
+            ur_event_q    <= 1'b1;
+            // Cpl, status UR (2.2.9): Completer ID ours, the request's
+            // Requester ID, tag, Byte Count and Lower Address.
+            is_wr_q       <= 1'b0;
+            tx_has_data_q <= 1'b0;
+            tx_len_q      <= 10'd0;
+            tx_q[7:0]     <= ur_lock_i ? 8'h0B : RIVET_TLP_B0_CPL;  // CplLk to a locked read
+            tx_q[15:8]    <= 8'h00;
+            tx_q[23:16]   <= 8'h00;
+            tx_q[31:24]   <= 8'h00;
+            tx_q[39:32]   <= own_id_q[15:8];
+            tx_q[47:40]   <= own_id_q[7:0];
+            tx_q[55:48]   <= {3'b001, 1'b0, ur_byte_cnt_i[11:8]};
+            tx_q[63:56]   <= ur_byte_cnt_i[7:0];
+            tx_q[71:64]   <= ur_req_id_i[15:8];
+            tx_q[79:72]   <= ur_req_id_i[7:0];
+            tx_q[87:80]   <= ur_tag_i;
+            tx_q[95:88]   <= {1'b0, ur_lower_addr_i};
+            st_q          <= ST_TX0;
+          end
           if (rx_tvalid_i && rx_tready_o) begin
             if (!have_lo_q) begin
               rx_q[63:0] <= rx_tdata_i;
@@ -158,8 +200,13 @@ module rivet_tl_cfg #(
                 tx_q[71:64] <= have_lo_q ? rx_q[39:32] : 8'h00;
                 tx_q[79:72] <= have_lo_q ? rx_q[47:40] : 8'h00;
                 tx_q[87:80] <= have_lo_q ? rx_q[55:48] : 8'h00;
-                // EP/USP complete every Type 0. Downstream completes only its primary bus.
-                if (!IS_DOWNSTREAM || (rx_tdata_i[7:0] == primary_bus_i)) begin
+                // EP/USP complete Type 0 to function 0, the only function this
+                // single-function device has (7.3.1: UR to the others, and a
+                // CfgWr there captures no ID). Downstream completes only its
+                // primary bus.
+                if (IS_DOWNSTREAM ? (rx_tdata_i[7:0] == primary_bus_i)
+                                  : ((rx_tdata_i[10:8] == 3'd0) &&
+                                     ((b0 == RIVET_TLP_B0_CFGRD0) || (b0 == RIVET_TLP_B0_CFGWR0)))) begin
                   // Byte 10 [3:0] is the Extended Register Number, byte 11
                   // [7:2] the Register Number: 0x100-0xFFF must not alias
                   // into the first 256 bytes.
@@ -184,7 +231,9 @@ module rivet_tl_cfg #(
                   tx_q[39:32]   <= own_id_q[15:8];
                   tx_q[47:40]   <= own_id_q[7:0];
                   tx_q[55:48]   <= 8'h20; // status UR in [7:5]
+                  ur_event_q    <= 1'b1;
                   tx_q[63:56]   <= 8'h04;
+                  tx_q[95:88]   <= 8'h00; // Lower Address
                   st_q <= ST_TX0;
                 end
               end

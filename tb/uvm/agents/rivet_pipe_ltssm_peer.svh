@@ -66,6 +66,9 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   //                     peer_cfg_reg (bit [9:0], DW number), peer_cfg_be
   //                     (bit [3:0]), peer_cfg_data (bit [31:0]) and
   //                     peer_cfg_tag (bit [7:0]) override that
+  //                     peer_cfg_b0 (bit [8:0]): bit 8 set replaces header
+  //                     byte 0 with bits [7:0] (an IO or memory request
+  //                     then reads bdf and reg as its address bytes 8-11)
   //   peer_nak_go       answer the next DUT TLP with a NAK instead of an ACK
   //   peer_ack_drop_n   withhold the next N ACKs (int unsigned)
   //   peer_ack_drop_until_dup  withhold ACKs until the DUT replays a TLP
@@ -737,6 +740,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     bit          tlp_large;
     int unsigned cpld_owed;
     int unsigned skp_interval;  // symbols between SKP ordered sets, 0 = none
+    int unsigned dut_skp_gap;   // DUT TX symbol times since its last SKP (training)
+    bit          dut_skp_err;
     int unsigned skp_cnt;
     int unsigned skp_left;      // pclk cycles of SKP ordered set still to send
     int unsigned tlp_ends;
@@ -845,6 +850,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     tlp_large = 1'b0;
     cpld_owed = 0;
     skp_interval = 0;
+    dut_skp_gap  = 0;
+    dut_skp_err  = 1'b0;
     void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_skp_interval", skp_interval));
     skp_cnt  = 0;
     skp_left = 0;
@@ -900,6 +907,26 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       if (dut_tx_data_only) begin
         for (l = 0; l < peer_lanes; l++) begin
           if (vif.txelecidle[l]) dut_tx_data_only = 1'b0;
+        end
+      end
+
+      // The DUT schedules SKP every 1180-1538 Symbol Times while it trains
+      // too (Base 4.2.7.3), a TS in progress finishing first. 8b/10b only;
+      // L0 is left out, where a TLP in progress may delay a SKP further.
+      if (g3_wire || (phase_q == P_IDLE) || vif.txelecidle[0]) begin
+        dut_skp_gap = 0;
+      end else begin
+        for (s = 0; s < 2; s++) begin
+          if (vif.txdatak[s] && (vif.txdata[8*s +: 8] == 8'h1C))
+            dut_skp_gap = 0;
+          else
+            dut_skp_gap++;
+        end
+        if ((dut_skp_gap > 1538 + 16) && !dut_skp_err) begin
+          dut_skp_err = 1'b1;
+          `uvm_error(get_type_name(),
+                     $sformatf("DUT sent no SKP for %0d Symbol Times while training (at most 1538)",
+                               dut_skp_gap))
         end
       end
 
@@ -970,6 +997,22 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         void'(uvm_config_db#(bit)::get(null, "*", "peer_recovery_go", recovery_go));
         void'(uvm_config_db#(bit)::get(null, "*", "peer_hot_reset_go", hot_reset_go));
         void'(uvm_config_db#(bit)::get(null, "*", "peer_disable_go", disable_go));
+        // A host enters Recovery by sending TS1s (Base 4.2.6.5): no RxValid
+        // drop. The peer rejoins numbered training; the DUT must leave L0 on
+        // the TS alone.
+        begin
+          bit ts_go;
+          ts_go = 1'b0;
+          void'(uvm_config_db#(bit)::get(null, "*", "peer_rec_ts_go", ts_go));
+          if (ts_go && (phase_q == P_IDLE) && !tlp_sending && !fc_sending) begin
+            phase_q    = P_TS1_LANE;
+            phase_sets = '0;
+            peer_ptr   = '0;
+            idle_seen  = '0;
+            uvm_config_db#(bit)::set(null, "*", "peer_rec_ts_go", 1'b0);
+            uvm_config_db#(bit)::set(null, "*", "peer_recovery_fired", 1'b1);
+          end
+        end
         if ((recovery_go || hot_reset_go || disable_go) &&
             (phase_q == P_IDLE) && !recovery_pulse) begin
           vif.rxvalid     <= '0;
@@ -1260,7 +1303,10 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           bit [3:0]  c_be;
           bit [31:0] c_data;
           bit [7:0]  c_tag;
+          bit [8:0]  c_b0;
           c_rd = 1'b0; c_reg = 10'h00F; c_be = 4'h1; c_data = 32'h0000_000B; c_tag = 8'h7E;
+          c_b0 = 9'h000;
+          void'(uvm_config_db#(bit [8:0])::get(null, "*", "peer_cfg_b0", c_b0));
           void'(uvm_config_db#(bit [15:0])::get(null, "*", "peer_cfgwr_bdf", cfgwr_bdf));
           void'(uvm_config_db#(bit)::get(null, "*", "peer_cfg_rd", c_rd));
           void'(uvm_config_db#(bit [9:0])::get(null, "*", "peer_cfg_reg", c_reg));
@@ -1270,6 +1316,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           rivet_axi_tlp_util::pack_cfgwr0_tl_beats(
               cfgwr_bdf, c_reg, c_be, c_data, 16'h0100, c_tag, tlp_b0, tlp_b1);
           if (c_rd) tlp_b0[7:0] = rivet_pkg::RIVET_TLP_B0_CFGRD0;
+          if (c_b0[8]) tlp_b0[7:0] = c_b0[7:0];
           rivet_axi_tlp_util::pack_dll_tlp_frame(
               tlp_seq[11:0], tlp_b0, tlp_b1, c_rd ? 12 : 16, tlp_frame, tlp_nbytes);
           post_pack_frame(tlp_frame, tlp_nbytes);

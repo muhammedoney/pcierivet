@@ -1,6 +1,6 @@
 // Copyright 2026 Rivet contributors
 // SPDX-License-Identifier: Apache-2.0
-// L0 → force RxValid drop → Recovery.RcvrLock/Cfg/Idle → L0.
+// L0 → RxValid drop, RxStatus error or TS1 from the peer → Recovery.RcvrLock/Cfg/Idle → L0.
 
 class rivet_recovery_l0_vseq extends uvm_sequence;
   `uvm_object_utils(rivet_recovery_l0_vseq)
@@ -12,6 +12,9 @@ class rivet_recovery_l0_vseq extends uvm_sequence;
   // 0: trigger via RxValid drop (peer_recovery_go); 1: peer RxStatus error
   // inject with RxValid held high (peer_rxstatus_err_go).
   bit          rxstatus_err    = 0;
+  // 1: the peer sends TS1s with RxValid held high (peer_rec_ts_go), as a
+  // host starts a retrain or a speed change.
+  bit          ts_entry        = 0;
 
   rivet_link_status_vif status_vif;
 
@@ -49,7 +52,10 @@ class rivet_recovery_l0_vseq extends uvm_sequence;
 
     repeat (hold_l0_cycles) @(posedge status_vif.pclk);
 
-    if (rxstatus_err) begin
+    if (ts_entry) begin
+      uvm_config_db#(bit)::set(null, "*", "peer_recovery_fired", 1'b0);
+      uvm_config_db#(bit)::set(null, "*", "peer_rec_ts_go", 1'b1);
+    end else if (rxstatus_err) begin
       uvm_config_db#(bit)::set(null, "*", "peer_rxstatus_err_fired", 1'b0);
       uvm_config_db#(bit)::set(null, "*", "peer_rxstatus_err_go", 1'b1);
     end else begin
@@ -82,6 +88,7 @@ class rivet_recovery_l0_vseq extends uvm_sequence;
       void'(uvm_config_db#(bit)::get(null, "*", "peer_recovery_fired", fired));
     if (!fired)
       `uvm_fatal(get_type_name(), rxstatus_err ? "Peer did not inject RxStatus error"
+                                               : ts_entry ? "Peer did not start sending TS1"
                                                : "Peer did not pulse RxValid drop")
     if (!saw_rlock)
       `uvm_fatal(get_type_name(), "Did not enter Recovery.RcvrLock")

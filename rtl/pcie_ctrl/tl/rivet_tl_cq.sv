@@ -1,7 +1,9 @@
 // Copyright 2026 Rivet contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Pack BAR0 Mem32/Mem64 (and IO/Msg) TLPs into PG213-style 64-bit AXI-ST CQ.
+// Pack BAR0 Mem32/Mem64 (and Msg) TLPs into PG213-style 64-bit AXI-ST CQ.
+// IO requests and memory reads outside BAR0 get UR through ur_*; memory
+// writes outside BAR0 are dropped. Every dropped TLP returns its credits.
 // Mem64 BAR hit: addr_hi==0 and low 32 matches BAR0 (32-bit BAR aperture).
 
 module rivet_tl_cq (
@@ -32,7 +34,25 @@ module rivet_tl_cq (
   input  logic        m_axis_cq_tready,
   output logic [87:0] m_axis_cq_tuser,
 
-  // Credit pulse for TL
+  // Unsupported Request: a non-posted request this function does not
+  // implement (IO: no IO BAR; memory outside BAR0; locked reads; any other
+  // type) waits here until the UR completer (rivet_tl_cfg) takes it. Posted
+  // ones are dropped; ur_posted_o pulses for a memory write outside BAR0.
+  output logic        ur_req_o,
+  output logic [15:0] ur_req_id_o,
+  output logic [7:0]  ur_tag_o,
+  output logic [11:0] ur_byte_cnt_o,
+  output logic [6:0]  ur_lower_addr_o,
+  input  logic        ur_ack_i,
+  output logic        ur_posted_o,
+  output logic        ur_lock_o,        // the request was locked: CplLk
+
+  // Set_Slot_Power_Limit (Msg code 0x50): data [7:0] value, [9:8] scale.
+  output logic        slot_pwr_valid_o,
+  output logic [7:0]  slot_pwr_value_o,
+  output logic [1:0]  slot_pwr_scale_o,
+
+  // Credit pulse for TL: a TLP forwarded on CQ, or one dropped here
   output logic        rx_accept_o,
   output logic [7:0]  rx_hdr0_o,
   output logic [9:0]  rx_len_dw_o
@@ -47,7 +67,8 @@ module rivet_tl_cq (
     ST_DESC0 = 3'd3,
     ST_DESC1 = 3'd4,
     ST_DATA  = 3'd5,
-    ST_DROP  = 3'd6
+    ST_DROP  = 3'd6,
+    ST_UR    = 3'd7  // wait for the UR completer
   } st_e;
 
   st_e          st_q;
@@ -69,6 +90,15 @@ module rivet_tl_cq (
   logic         need_rx;    // this CQ data beat takes a wire beat
   logic         have_data_q;
   logic [5:0]   np_cnt_q;
+  logic         ur_q;       // the request being dropped gets a UR completion
+  logic         drop_acc_q; // a dropped TLP gives its credits back
+  logic         lk_q;       // locked read: never forwarded
+  logic         unk_q;      // a request type CQ does not decode
+  logic         ur_posted_q;
+  logic         sspl_q;     // dropping a Set_Slot_Power_Limit: take its data
+  logic         drop_n_q;   // DROP beats seen (0, 1)
+  logic         slot_pwr_valid_q;
+  logic [9:0]   slot_pwr_q;
 
   function automatic logic [31:0] le32(input logic [31:0] w);
     return {w[7:0], w[15:8], w[23:16], w[31:24]};
@@ -126,12 +156,27 @@ module rivet_tl_cq (
   end
 
   assign rx_hdr0_o   = hdr0_q;
-  assign rx_len_dw_o = (hdr0_q == RIVET_TLP_B0_MEMWR32 ||
-                        hdr0_q == RIVET_TLP_B0_MEMWR64 ||
-                        hdr0_q == RIVET_TLP_B0_IOWR ||
-                        hdr0_q == RIVET_TLP_B0_MSGD) ?
+  // Data credits of every TLP with a payload, dropped ones included.
+  assign rx_len_dw_o = rivet_tlp_has_data(hdr0_q) ?
                        ((len_q == 10'd0) ? 10'd1 : len_q) : 10'd0;
-  assign rx_accept_o = (st_q == ST_DESC0) && m_axis_cq_tvalid && m_axis_cq_tready;
+  assign rx_accept_o = ((st_q == ST_DESC0) && m_axis_cq_tvalid && m_axis_cq_tready) ||
+                       drop_acc_q;
+
+  logic is_io, ur_fix;
+  assign is_io           = (hdr0_q == RIVET_TLP_B0_IORD) || (hdr0_q == RIVET_TLP_B0_IOWR);
+  assign ur_fix          = is_io || unk_q;
+  assign ur_posted_o     = ur_posted_q;
+  assign ur_lock_o       = lk_q;
+  assign slot_pwr_valid_o = slot_pwr_valid_q;
+  assign slot_pwr_value_o = slot_pwr_q[7:0];
+  assign slot_pwr_scale_o = slot_pwr_q[9:8];
+  assign ur_req_o        = (st_q == ST_UR);
+  assign ur_req_id_o     = req_id_q;
+  assign ur_tag_o        = tag_q;
+  // 2.2.9: an IO completion has Byte Count 4 and Lower Address 0; so does
+  // the UR to a type CQ does not decode.
+  assign ur_byte_cnt_o   = ur_fix ? 12'd4 : rivet_be_byte_count(len_q, fbe_q, lbe_q);
+  assign ur_lower_addr_o = ur_fix ? 7'd0 : rivet_be_lower_addr(addr_lo_q[6:0], fbe_q);
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -152,7 +197,19 @@ module rivet_tl_cq (
       rem_q       <= 11'd0;
       have_data_q <= 1'b0;
       np_cnt_q    <= 6'd8;
+      ur_q        <= 1'b0;
+      drop_acc_q  <= 1'b0;
+      lk_q        <= 1'b0;
+      unk_q       <= 1'b0;
+      sspl_q      <= 1'b0;
+      drop_n_q    <= 1'b0;
+      slot_pwr_valid_q <= 1'b0;
+      slot_pwr_q  <= '0;
+      ur_posted_q <= 1'b0;
     end else begin
+      drop_acc_q <= 1'b0;
+      ur_posted_q <= 1'b0;
+      slot_pwr_valid_q <= 1'b0;
       if (cq_np_req_i != 2'b00 && np_cnt_q != 6'h3F)
         np_cnt_q <= np_cnt_q + 6'(cq_np_req_i);
       if (!is_wr_q && (st_q == ST_DESC0) && m_axis_cq_tvalid && m_axis_cq_tready &&
@@ -169,7 +226,9 @@ module rivet_tl_cq (
             tag_q    <= rx_tdata_i[55:48];
             fbe_q    <= rx_tdata_i[59:56];
             lbe_q    <= rx_tdata_i[63:60];
-            is_64_q  <= (b0 == RIVET_TLP_B0_MEMRD64) || (b0 == RIVET_TLP_B0_MEMWR64);
+            is_64_q  <= (b0 == RIVET_TLP_B0_MEMRD64) || (b0 == RIVET_TLP_B0_MEMWR64) ||
+                        (b0 == RIVET_TLP_B0_MRDLK64);
+            lk_q     <= (b0 == RIVET_TLP_B0_MRDLK32) || (b0 == RIVET_TLP_B0_MRDLK64);
             is_wr_q  <= (b0 == RIVET_TLP_B0_MEMWR32) || (b0 == RIVET_TLP_B0_MEMWR64) ||
                         (b0 == RIVET_TLP_B0_IOWR) || (b0 == RIVET_TLP_B0_MSGD);
             unique case (b0)
@@ -182,10 +241,33 @@ module rivet_tl_cq (
             if ((b0 == RIVET_TLP_B0_MEMRD32) || (b0 == RIVET_TLP_B0_MEMWR32) ||
                 (b0 == RIVET_TLP_B0_MEMRD64) || (b0 == RIVET_TLP_B0_MEMWR64) ||
                 (b0 == RIVET_TLP_B0_IORD) || (b0 == RIVET_TLP_B0_IOWR) ||
-                (b0 == RIVET_TLP_B0_MSG) || (b0 == RIVET_TLP_B0_MSGD))
-              st_q <= ST_HDR1;
-            else if (!rx_tlast_i)
-              st_q <= ST_DROP;
+                (b0 == RIVET_TLP_B0_MSG) || (b0 == RIVET_TLP_B0_MSGD) ||
+                (b0 == RIVET_TLP_B0_MRDLK32) || (b0 == RIVET_TLP_B0_MRDLK64)) begin
+              // A locked read takes the read path and always misses: an
+              // Endpoint completes it with UR.
+              unk_q <= 1'b0;
+              ur_q  <= 1'b0;
+              st_q  <= ST_HDR1;
+            end else begin
+              // Any other request type is unsupported: UR if it is
+              // non-posted. Other messages (type 10rrr) and completions
+              // (type 0101x) are posted and dropped.
+              automatic logic np;
+              np    = (b0[4:3] != 2'b10) && (b0[4:1] != 4'b0101);
+              unk_q <= 1'b1;
+              ur_q  <= np;
+              // Byte 7 of a Message is its code. Vendor_Defined Type 0 is
+              // an Unsupported Request here (Type 1 is dropped silently).
+              ur_posted_q <= (b0[4:3] == 2'b10) && (rx_tdata_i[63:56] == 8'h7E);
+              sspl_q      <= (b0[4:3] == 2'b10) && b0[6] && (rx_tdata_i[63:56] == 8'h50);
+              drop_n_q    <= 1'b0;
+              if (!rx_tlast_i)
+                st_q <= ST_DROP;
+              else begin
+                drop_acc_q <= 1'b1;
+                st_q       <= np ? ST_UR : ST_IDLE;
+              end
+            end
           end
         end
         ST_HDR1: begin
@@ -198,13 +280,20 @@ module rivet_tl_cq (
                 st_q <= ST_HDR2; // data on following beat
               else begin
                 have_data_q <= 1'b0;
-                if ((le32(rx_tdata_i[31:0]) == 32'h0) &&
+                if (!lk_q && (le32(rx_tdata_i[31:0]) == 32'h0) &&
                     bar0_hit32(le32(rx_tdata_i[63:32])))
                   st_q <= ST_DESC0;
-                else if (!rx_tlast_i)
-                  st_q <= ST_DROP;
-                else
-                  st_q <= ST_IDLE;
+                else begin
+                  // Outside BAR0 (or locked): a read gets UR, a write is dropped.
+                  ur_q        <= !is_wr_q;
+                  ur_posted_q <= is_wr_q;
+                  if (!rx_tlast_i)
+                    st_q <= ST_DROP;
+                  else begin
+                    drop_acc_q <= 1'b1;
+                    st_q       <= is_wr_q ? ST_IDLE : ST_UR;
+                  end
+                end
               end
             end else begin
               // Mem32 / IO / Msg: beat1 low DW = address
@@ -218,13 +307,21 @@ module rivet_tl_cq (
               end else
                 have_data_q <= 1'b0;
               if ((hdr0_q == RIVET_TLP_B0_MSG) || (hdr0_q == RIVET_TLP_B0_MSGD) ||
-                  (hdr0_q == RIVET_TLP_B0_IORD) || (hdr0_q == RIVET_TLP_B0_IOWR) ||
-                  bar0_hit32(le32(rx_tdata_i[31:0])))
+                  (!is_io && !lk_q && bar0_hit32(le32(rx_tdata_i[31:0]))))
                 st_q <= ST_DESC0;
-              else if (!rx_tlast_i)
-                st_q <= ST_DROP;
-              else
-                st_q <= ST_IDLE;
+              else begin
+                // No IO BAR, so IO requests get UR (both are non-posted).
+                // Memory outside BAR0 (or locked): a read gets UR, a write
+                // is dropped.
+                ur_q        <= is_io || !is_wr_q;
+                ur_posted_q <= !is_io && is_wr_q;
+                if (!rx_tlast_i)
+                  st_q <= ST_DROP;
+                else begin
+                  drop_acc_q <= 1'b1;
+                  st_q       <= (is_io || !is_wr_q) ? ST_UR : ST_IDLE;
+                end
+              end
             end
           end
         end
@@ -237,10 +334,16 @@ module rivet_tl_cq (
             have_data_q <= 1'b1;
             if ((addr_hi_q == 32'h0) && bar0_hit32(addr_lo_q))
               st_q <= ST_DESC0;
-            else if (!rx_tlast_i)
-              st_q <= ST_DROP;
-            else
-              st_q <= ST_IDLE;
+            else begin
+              ur_q        <= 1'b0;   // a posted write outside BAR0 is dropped
+              ur_posted_q <= 1'b1;
+              if (!rx_tlast_i)
+                st_q <= ST_DROP;
+              else begin
+                drop_acc_q <= 1'b1;
+                st_q       <= ST_IDLE;
+              end
+            end
           end
         end
         ST_DESC0: begin
@@ -269,8 +372,26 @@ module rivet_tl_cq (
           end
         end
         ST_DROP: begin
-          if (rx_tvalid_i && rx_tready_o && rx_tlast_i)
+          // A Message has a 4-DW header: its data starts at the second
+          // DROP beat (byte 16).
+          if (rx_tvalid_i && rx_tready_o) begin
+            drop_n_q <= 1'b1;
+            if (sspl_q && drop_n_q) begin
+              slot_pwr_q       <= rx_tdata_i[9:0];
+              slot_pwr_valid_q <= 1'b1;
+              sspl_q           <= 1'b0;
+            end
+          end
+          if (rx_tvalid_i && rx_tready_o && rx_tlast_i) begin
+            drop_acc_q <= 1'b1;
+            st_q       <= ur_q ? ST_UR : ST_IDLE;
+          end
+        end
+        ST_UR: begin
+          if (ur_ack_i) begin
+            ur_q <= 1'b0;
             st_q <= ST_IDLE;
+          end
         end
         default: st_q <= ST_IDLE;
       endcase

@@ -23,9 +23,9 @@ class rivet_phy_vseq extends uvm_sequence;
   int unsigned cq_n             = 0;     // partner MemRd into BAR0, answered on CC
   bit          cq_every_round   = 0;     // partner reads in every round, not only the first
   // Before traffic the partner assigns the endpoint this {bus, devfn} with a
-  // Type 0 CfgWr. The function keeps its function number 0, so every TLP
-  // the DUT sends afterwards carries own_id_exp.
-  bit [15:0]   cfg_bdf          = 16'h5A2B;
+  // Type 0 CfgWr to function 0 (the others get UR), so every TLP the DUT
+  // sends afterwards carries own_id_exp.
+  bit [15:0]   cfg_bdf          = 16'h5A28;
   bit [15:0]   own_id_exp       = 16'h5A28;
   bit          rand_sizes       = 0;     // per round: 1-8 TLPs, MemWr 1-256 DW, MemRd 1-128 DW
   int unsigned msi_period       = 0;     // user-clock cycles between MSIs; 0 = none

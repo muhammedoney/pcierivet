@@ -1,7 +1,7 @@
 // Copyright 2026 Rivet contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Demux DLL→TL RX to Cfg / Mem CQ / Completion RC.
+// Demux DLL→TL RX to Cfg / CQ (every other request) / Completion RC.
 // DATA_W 64 passes each beat through. DATA_W 128 keeps the completion
 // beat intact and splits a 16-byte Cfg/CQ beat into two 8-byte beats.
 
@@ -56,14 +56,9 @@ module rivet_tl_rx_route #(
                       (s_tdata_i[7:0] == RIVET_TLP_B0_CFGWR0) ||
                       (s_tdata_i[7:0] == RIVET_TLP_B0_CFGRD1) ||
                       (s_tdata_i[7:0] == RIVET_TLP_B0_CFGWR1);
-      assign is_mem = (s_tdata_i[7:0] == RIVET_TLP_B0_MEMRD32) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_MEMWR32) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_MEMRD64) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_MEMWR64) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_IORD) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_IOWR) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_MSG) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_MSGD);
+      // Every other request goes to CQ, which forwards, URs or drops it and
+      // returns its credits.
+      assign is_mem = !is_cfg && !is_cpl;
       assign is_cpl = (s_tdata_i[7:0] == RIVET_TLP_B0_CPL) ||
                       (s_tdata_i[7:0] == RIVET_TLP_B0_CPLD);
 
@@ -164,14 +159,9 @@ module rivet_tl_rx_route #(
                       (s_tdata_i[7:0] == RIVET_TLP_B0_CFGWR0) ||
                       (s_tdata_i[7:0] == RIVET_TLP_B0_CFGRD1) ||
                       (s_tdata_i[7:0] == RIVET_TLP_B0_CFGWR1);
-      assign is_mem = (s_tdata_i[7:0] == RIVET_TLP_B0_MEMRD32) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_MEMWR32) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_MEMRD64) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_MEMWR64) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_IORD) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_IOWR) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_MSG) ||
-                      (s_tdata_i[7:0] == RIVET_TLP_B0_MSGD);
+      // Every other request goes to CQ, which forwards, URs or drops it and
+      // returns its credits.
+      assign is_mem = !is_cfg && !is_cpl;
       assign is_cpl  = (s_tdata_i[7:0] == RIVET_TLP_B0_CPL) ||
                        (s_tdata_i[7:0] == RIVET_TLP_B0_CPLD);
       assign has_hi  = |s_tkeep_i[15:8];
