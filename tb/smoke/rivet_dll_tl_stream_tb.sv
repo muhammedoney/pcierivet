@@ -24,10 +24,10 @@ module rivet_dll_tl_stream_tb;
 
   always_comb begin
     rx_b = '{data: tx_a.data, keep: tx_a.keep, sop: tx_a.sop, eop: tx_a.eop,
-             err: 1'b0, pkt_type: tx_a.pkt_type};
+             err: 1'b0, nullified: 1'b0, pkt_type: tx_a.pkt_type};
     rxv_b = txv_a; txr_a = rxr_b;
     rx_a = '{data: tx_b.data, keep: tx_b.keep, sop: tx_b.sop, eop: tx_b.eop,
-             err: 1'b0, pkt_type: tx_b.pkt_type};
+             err: 1'b0, nullified: 1'b0, pkt_type: tx_b.pkt_type};
     rxv_a = txv_b; txr_b = rxr_a;
   end
 

@@ -45,6 +45,7 @@ module rivet_dllp_roundtrip_tb;
     rx_beat.sop      = tx_beat.sop;
     rx_beat.eop      = tx_beat.eop;
     rx_beat.err      = 1'b0;
+    rx_beat.nullified = 1'b0;
     rx_beat.pkt_type = tx_beat.pkt_type;
     rx_valid         = tx_valid;
     tx_ready         = rx_ready;

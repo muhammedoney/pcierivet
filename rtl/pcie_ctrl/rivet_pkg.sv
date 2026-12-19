@@ -229,6 +229,7 @@ package rivet_pkg;
     logic                 sop;
     logic                 eop;
     logic                 err;
+    logic                 nullified;  // with err: the TLP ended in EDB (3.6.3.1)
     rivet_mac_pkt_type_e  pkt_type;
   } rivet_dll_mac_rx_beat_t;
 

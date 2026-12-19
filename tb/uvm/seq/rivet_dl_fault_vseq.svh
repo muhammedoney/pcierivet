@@ -9,12 +9,16 @@
 //   F_ACK_LOST    peer withholds ACKs: DUT replays on its replay timer
 //   F_REPLAY_ROLL peer withholds every ACK: REPLAY_NUM rolls over, the DUT
 //                 retrains through Recovery, and the burst still completes
+//   F_END_PAD     peer CplD ends in PAD, not END (a framing error): the DUT
+//                 discards it and NAKs, peer resends, one RC (4.2.2.3.3)
+//   F_NULLIFY     peer CplD nullified (EDB, LCRC inverted), then its good copy:
+//                 no Nak, no error, one RC (3.6.3.1)
 
 class rivet_dl_fault_vseq extends uvm_sequence;
   `uvm_object_utils(rivet_dl_fault_vseq)
   `uvm_declare_p_sequencer(rivet_virtual_sequencer)
 
-  typedef enum {F_LCRC, F_SEQ_DUP, F_NAK_RX, F_ACK_LOST, F_REPLAY_ROLL} fault_e;
+  typedef enum {F_LCRC, F_SEQ_DUP, F_NAK_RX, F_ACK_LOST, F_REPLAY_ROLL, F_END_PAD, F_NULLIFY} fault_e;
 
   fault_e      fault            = F_LCRC;
   int unsigned watchdog_cycles  = 200_000;
@@ -135,7 +139,7 @@ class rivet_dl_fault_vseq extends uvm_sequence;
       begin
         cfg_rw.start(p_sequencer.cfg_sqr);
         case (fault)
-          F_LCRC: begin
+          F_LCRC, F_END_PAD, F_NULLIFY: begin
             cc_idle = rivet_axi_st_idle_seq::type_id::create("cc_idle");
             cc_idle.cycles = busy;
             fork cc_idle.start(p_sequencer.cc_sqr); join_none
@@ -145,7 +149,7 @@ class rivet_dl_fault_vseq extends uvm_sequence;
             rq_rd.requester_id = 16'h0100;
             rq_rd.start(p_sequencer.rq_sqr);
             repeat (200) @(posedge status_vif.pclk);
-            uvm_config_db#(bit)::set(null, "*", "peer_lcrc_bad_go", 1'b1);
+            uvm_config_db#(bit)::set(null, "*", (fault == F_END_PAD) ? "peer_end_pad_go" : (fault == F_NULLIFY) ? "peer_nullify_go" : "peer_lcrc_bad_go", 1'b1);
             uvm_config_db#(bit)::set(null, "*", "peer_cpld_go", 1'b1);
             wait_flag("peer_tlp_cpld_done", 80_000, ok);
             if (!ok) `uvm_fatal(get_type_name(), "Peer did not send the CplD")
@@ -244,8 +248,10 @@ class rivet_dl_fault_vseq extends uvm_sequence;
       one.a  = 10'd30;
       one.start(p_sequencer.cfg_sqr);
       `uvm_info(get_type_name(), $sformatf("Device Status 0x%04h", one.rd[31:16]), UVM_LOW)
-      if (((fault == F_LCRC) || (fault == F_ACK_LOST) || (fault == F_REPLAY_ROLL)) && !one.rd[16])
+      if (((fault == F_LCRC) || (fault == F_END_PAD) || (fault == F_ACK_LOST) || (fault == F_REPLAY_ROLL)) && !one.rd[16])
         `uvm_error(get_type_name(), $sformatf("Device Status 0x%04h after %s: Correctable Error Detected not set", one.rd[31:16], fault.name()))
+      if ((fault == F_NULLIFY) && one.rd[16])
+        `uvm_error(get_type_name(), $sformatf("Device Status 0x%04h after %s: a nullified TLP is no error, Correctable Error Detected set", one.rd[31:16], fault.name()))
       if (one.rd[19:17] != 3'b000)
         `uvm_error(get_type_name(), $sformatf("Device Status 0x%04h after %s: an uncorrectable error bit set", one.rd[31:16], fault.name()))
     end

@@ -1082,6 +1082,12 @@ module rivet_mac_os_rx #(
   logic [12:0]             tlp_len_q, tlp_len_d;
   logic                    tlp_tail_pend_q, tlp_tail_pend_d;
   logic                    tlp_err_q, tlp_err_d;
+  // *_null: the TLP ended in EDB. A nullified TLP is dropped with no Nak.
+  logic                    tlp_null_q, tlp_null_d;
+  logic                    frame_push_null_d;
+  logic                    q_null [0:TLP_Q-1];
+  logic                    rd_null_q, rd_null_d;
+  logic                    st_null_q, st_null_d;
   logic                    frame_push_d;
   logic [TLP_AW-1:0]       frame_push_base_d;
   logic [12:0]             frame_push_len_d;
@@ -1349,6 +1355,10 @@ module rivet_mac_os_rx #(
     tlp_len_d        = tlp_len_q;
     tlp_tail_pend_d  = 1'b0;
     tlp_err_d        = tlp_err_q;
+    tlp_null_d       = tlp_null_q;
+    frame_push_null_d = 1'b0;
+    rd_null_d        = rd_null_q;
+    st_null_d        = 1'b0;
     frame_push_d     = 1'b0;
     frame_push_base_d = tlp_wr_slot_q;
     frame_push_len_d = tlp_len_q;
@@ -1534,6 +1544,7 @@ module rivet_mac_os_rx #(
               st_start_d   = 1'b1;
               st_done_d    = done;
               st_err_d     = err | nullified;
+              st_null_d    = nullified;
               st_n_d       = cap_n;
               for (int unsigned i = 0; i < 32; i++)
                 st_data_d[8*i +: 8] = cap_b[i];
@@ -1658,6 +1669,7 @@ module rivet_mac_os_rx #(
             st_start_d   = 1'b0;
             st_done_d    = done | len_ovf;
             st_err_d     = err | nullified | len_ovf;
+            st_null_d    = nullified;
             st_n_d       = cap_n;
             for (int unsigned i = 0; i < 32; i++)
               st_data_d[8*i +: 8] = p0_data_w[i];
@@ -1732,6 +1744,7 @@ module rivet_mac_os_rx #(
         tlp_len_d     = 13'(st_n_q);
         tlp_err_d     = st_err_q | overflow |
                         (st_done_q && (st_n_q == 6'd0)) | used_hi_q;
+        tlp_null_d    = st_null_q;
         if (st_done_q) begin
           if (!tlp_err_d && (acc_n != 3'd0)) begin
             tlp_acc_d       = acc;
@@ -1744,6 +1757,7 @@ module rivet_mac_os_rx #(
           frame_push_d      = 1'b1;
           frame_push_base_d = base_s;
           frame_push_len_d  = 13'(st_n_q);
+          frame_push_null_d = tlp_null_d;
           frame_push_err_d  = tlp_err_d;
           st_open_d         = 1'b0;
         end else begin
@@ -1772,6 +1786,7 @@ module rivet_mac_os_rx #(
         tlp_len_d = len_ovf ? 13'(TLP_FRAME_MAX) : new_len[12:0];
         tlp_err_d = tlp_err_q | st_err_q | len_ovf |
                     (done_c && (new_len == 14'd0));
+        tlp_null_d = st_null_q;
         nport  = 0;
         slot   = tlp_wr_slot_q;
         nbytes = int'(tlp_acc_cnt_q) + int'(st_n_q);
@@ -1791,12 +1806,15 @@ module rivet_mac_os_rx #(
           if (RX_CUT && live_q && !live_closed_q) begin
             live_closed_d = 1'b1;
             live_len_d    = tlp_len_d;
-            if (tlp_err_d)
-              rd_err_d = 1'b1;
+            if (tlp_err_d) begin
+              rd_err_d  = 1'b1;
+              rd_null_d = tlp_null_d;
+            end
           end else begin
             frame_push_d      = 1'b1;
             frame_push_base_d = tlp_base_q;
             frame_push_len_d  = tlp_len_d;
+            frame_push_null_d = tlp_null_d;
             frame_push_err_d  = tlp_err_d;
           end
           st_open_d = 1'b0;
@@ -1831,6 +1849,7 @@ module rivet_mac_os_rx #(
         rd_addr_d    = q_base[q_rptr_q[3:0]];
         rd_rem_d     = q_len[q_rptr_q[3:0]];
         rd_err_d     = q_err[q_rptr_q[3:0]];
+        rd_null_d    = q_null[q_rptr_q[3:0]];
         rd_sop_d     = 1'b1;
         rd_ph_d      = 2'd1;
         rd_pop       = 1'b1;
@@ -1843,6 +1862,7 @@ module rivet_mac_os_rx #(
           dll_beat_d.sop        = 1'b1;
           dll_beat_d.eop        = 1'b1;
           dll_beat_d.err        = 1'b1;
+          dll_beat_d.nullified  = rd_null_q;
           dll_beat_d.keep       = 8'hFF;
           dll_beat_valid_d      = 1'b1;
           rd_ph_d               = 2'd0;
@@ -1871,6 +1891,7 @@ module rivet_mac_os_rx #(
         dll_beat_d.sop        = 1'b1;
         dll_beat_d.eop        = 1'b1;
         dll_beat_d.err        = 1'b1;
+        dll_beat_d.nullified  = rd_null_q;
         dll_beat_d.keep       = 8'hFF;
         dll_beat_valid_d      = 1'b1;
         live_d                = 1'b0;
@@ -1998,6 +2019,7 @@ module rivet_mac_os_rx #(
       tlp_len_q        <= '0;
       tlp_tail_pend_q  <= 1'b0;
       tlp_err_q        <= 1'b0;
+      tlp_null_q       <= 1'b0;
       q_wptr_q         <= '0;
       q_rptr_q         <= '0;
       q_count_q        <= '0;
@@ -2005,6 +2027,7 @@ module rivet_mac_os_rx #(
       rd_rem_q         <= '0;
       rd_sop_q         <= 1'b0;
       rd_err_q         <= 1'b0;
+      rd_null_q        <= 1'b0;
       rd_addr_q        <= '0;
       used_q           <= '0;
       live_q           <= 1'b0;
@@ -2020,6 +2043,7 @@ module rivet_mac_os_rx #(
       st_start_q       <= 1'b0;
       st_done_q        <= 1'b0;
       st_err_q         <= 1'b0;
+      st_null_q        <= 1'b0;
       st_n_q           <= '0;
       st_data_q        <= '0;
       st_open_q        <= 1'b0;
@@ -2045,10 +2069,12 @@ module rivet_mac_os_rx #(
       tlp_len_q        <= tlp_len_d;
       tlp_tail_pend_q  <= tlp_tail_pend_d;
       tlp_err_q        <= tlp_err_d;
+      tlp_null_q       <= tlp_null_d;
       rd_ph_q          <= rd_ph_d;
       rd_rem_q         <= rd_rem_d;
       rd_sop_q         <= rd_sop_d;
       rd_err_q         <= rd_err_d;
+      rd_null_q        <= rd_null_d;
       rd_addr_q        <= rd_addr_d;
       live_q           <= live_d;
       live_closed_q    <= live_closed_d;
@@ -2063,6 +2089,7 @@ module rivet_mac_os_rx #(
       st_start_q       <= st_start_d;
       st_done_q        <= st_done_d;
       st_err_q         <= st_err_d;
+      st_null_q        <= st_null_d;
       st_n_q           <= st_n_d;
       st_data_q        <= st_data_d;
       st_open_q        <= st_open_d;
@@ -2075,6 +2102,7 @@ module rivet_mac_os_rx #(
         q_base[q_wptr_q[3:0]] <= frame_push_base_d;
         q_len[q_wptr_q[3:0]]  <= frame_push_len_d;
         q_err[q_wptr_q[3:0]]  <= frame_push_err_d;
+        q_null[q_wptr_q[3:0]] <= frame_push_null_d;
         q_wptr_q              <= q_wptr_q + 5'd1;
       end
       if (rd_pop && (q_count_q != 5'd0))

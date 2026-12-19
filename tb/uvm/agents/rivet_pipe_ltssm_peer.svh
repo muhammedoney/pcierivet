@@ -86,6 +86,12 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   bit              dut_seq_any;
   bit              stats_dirty;
   int unsigned     st_nak_rx, st_nak_tx, st_resent, st_dut_dup;
+  // peer_end_pad_go: the next TLP ends in PAD, not END. The DUT must discard
+  // it (4.2.2.3.3): an Ack that covers its sequence number is an error.
+  bit              end_pad_arm, end_pad_v;
+  bit              null_arm;     // peer_nullify_go: next TLP ends in EDB
+  logic [11:0]     end_pad_seq;
+  logic [7:0]      dut_dllp_b2, dut_dllp_b3;
   // DUT replay timer (3.5.2.1): PCLK count, each TLP's END, the last Ack
   // that advanced, and whether a Nak asked for the replay.
   longint unsigned peer_cyc;
@@ -242,6 +248,22 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   function void post_pack_frame(inout logic [8*32-1:0] f, input int unsigned n);
     bit bad;
     bad = 1'b0;
+    begin
+      bit ep;
+      ep = 1'b0;
+      void'(uvm_config_db#(bit)::get(null, "*", "peer_end_pad_go", ep));
+      if (ep) begin
+        // This TLP goes out with PAD where its END belongs: a framing error.
+        end_pad_arm = 1'b1;
+        end_pad_seq = {f[3:0], f[15:8]};
+        end_pad_v   = 1'b1;
+        good_frame   = f;
+        good_frame_n = n;
+        resend_armed = 1'b1;
+        dut_nak_seen = 1'b0;
+        uvm_config_db#(bit)::set(null, "*", "peer_end_pad_go", 1'b0);
+      end
+    end
     last_frame   = f;
     last_frame_n = n;
     void'(uvm_config_db#(bit)::get(null, "*", "peer_lcrc_bad_go", bad));
@@ -254,6 +276,22 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       uvm_config_db#(bit)::set(null, "*", "peer_lcrc_bad_go", 1'b0);
       st_lcrc_bad++;
       stats_dirty = 1'b1;
+    end
+    begin
+      bit nul;
+      nul = 1'b0;
+      void'(uvm_config_db#(bit)::get(null, "*", "peer_nullify_go", nul));
+      if (nul && (n >= 6)) begin
+        // Nullified (3.6.3.1): LCRC inverted, EDB for END. The good copy with
+        // the same sequence number follows; no Nak is due.
+        good_frame   = f;
+        good_frame_n = n;
+        resend_armed = 1'b1;
+        dut_nak_seen = 1'b1;
+        null_arm     = 1'b1;
+        f[8*(n-4) +: 32] = ~f[8*(n-4) +: 32];
+        uvm_config_db#(bit)::set(null, "*", "peer_nullify_go", 1'b0);
+      end
     end
   endfunction
 
@@ -555,10 +593,20 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       if ((is_k && (sym == rivet_pkg::RIVET_SYM_END)) || !is_k) begin
         if (!is_k) begin
           if (n == 0) dut_dllp_type = sym;
+          if (n == 2) dut_dllp_b2 = sym;
+          if (n == 3) dut_dllp_b3 = sym;
           n++;
         end
         if (is_k || (n > 6)) begin
           fc_note_dut_dllp(dut_dllp_type);
+          if ((dut_dllp_type == 8'h00) && end_pad_v && !end_pad_arm) begin
+            logic [11:0] a;
+            a = {dut_dllp_b2[3:0], dut_dllp_b3};
+            if (12'(a - end_pad_seq) < 12'd2048) begin
+              `uvm_error(get_type_name(), $sformatf("DUT Acked %0d, covering TLP %0d sent with its END as PAD (a framing error, 4.2.2.3.3)", a, end_pad_seq))
+              end_pad_v = 1'b0;
+            end
+          end
           if (dut_dllp_type == rivet_pkg::RIVET_DLLP_TYPE_NAK) begin
             dut_nak_seen = 1'b1;
             st_nak_rx++;
@@ -1531,6 +1579,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             resend_armed = 1'b0;
             dut_nak_seen = 1'b0;
             st_resent++;
+            end_pad_v    = 1'b0;  // the resent copy may be Acked
             stats_dirty = 1'b1;
           end else if (dup_go && (last_frame_n != 0)) begin
             tlp_frame  = last_frame;
@@ -1710,6 +1759,14 @@ class rivet_pipe_ltssm_peer extends uvm_component;
                         stream_idx, tlp_frame, tlp_nbytes);
                 end else
                   tlp_sym9 = {1'b0, 8'h00};
+                if (end_pad_arm && !g3_tlp && (tlp_sym9 == {1'b1, rivet_pkg::RIVET_SYM_END})) begin
+                  tlp_sym9    = {1'b1, SYM_PAD};
+                  end_pad_arm = 1'b0;
+                end
+                if (null_arm && !g3_tlp && (tlp_sym9 == {1'b1, rivet_pkg::RIVET_SYM_END})) begin
+                  tlp_sym9 = {1'b1, rivet_pkg::RIVET_SYM_EDB};
+                  null_arm = 1'b0;
+                end
                 peer_tmp = tlp_sym9;
                 if (g3_tlp) begin
                   if (phys < 4)

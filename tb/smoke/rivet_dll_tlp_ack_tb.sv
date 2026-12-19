@@ -29,11 +29,11 @@ module rivet_dll_tlp_ack_tb;
     if (corrupt_arm && txv_a && (tx_a.pkt_type == RIVET_MAC_PKT_TLP))
       rx_b.data[15:8] = tx_a.data[15:8] ^ 8'hFF;
     rx_b.keep = tx_a.keep; rx_b.sop = tx_a.sop;
-    rx_b.eop = tx_a.eop; rx_b.err = 1'b0; rx_b.pkt_type = tx_a.pkt_type;
+    rx_b.eop = tx_a.eop; rx_b.err = 1'b0; rx_b.nullified = 1'b0; rx_b.pkt_type = tx_a.pkt_type;
     rxv_b = txv_a; txr_a = rxr_b;
 
     rx_a.data = tx_b.data; rx_a.keep = tx_b.keep; rx_a.sop = tx_b.sop;
-    rx_a.eop = tx_b.eop; rx_a.err = 1'b0; rx_a.pkt_type = tx_b.pkt_type;
+    rx_a.eop = tx_b.eop; rx_a.err = 1'b0; rx_a.nullified = 1'b0; rx_a.pkt_type = tx_b.pkt_type;
     rxv_a = txv_b; txr_b = rxr_a;
   end
 

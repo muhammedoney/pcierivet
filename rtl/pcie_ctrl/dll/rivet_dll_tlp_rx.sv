@@ -75,6 +75,11 @@ module rivet_dll_tlp_rx #(
   logic [11:0]       expect_q;
   logic [11:0]       last_good_q;
   logic              lcrc_err_q;
+  // A TLP the Physical Layer flagged (a framing error) is discarded and NAKed
+  // (3.6.3.1, 4.2.2.3.3). The Nak waits here for a free queue slot.
+  // A nullified one (EDB) is dropped the same way, with no Nak.
+  logic              phy_err_beat;
+  logic              nak_pend_q;
   logic [12:0]       play_len_q;
 
   (* ram_style = "block" *) logic [63:0] word_ram [0:RAM_N-1];
@@ -147,6 +152,8 @@ module rivet_dll_tlp_rx #(
   assign nbytes    = keep_popcount(beat_i.keep);
   assign take_beat = beat_valid_i && beat_ready_o &&
                      (beat_i.pkt_type == RIVET_MAC_PKT_TLP) && !beat_i.err;
+  assign phy_err_beat = beat_valid_i && beat_ready_o &&
+                        (beat_i.pkt_type == RIVET_MAC_PKT_TLP) && beat_i.err;
   assign len_next  = beat_i.sop ? {5'd0, nbytes} : (cap_len_q + {5'd0, nbytes});
   assign crc_next  = rivet_crc32_fold(
       (take_beat && beat_i.sop) ? 32'hFFFF_FFFF : cap_crc_q,
@@ -235,6 +242,7 @@ module rivet_dll_tlp_rx #(
       expect_q       <= 12'd0;
       last_good_q    <= 12'hFFF;
       lcrc_err_q     <= 1'b0;
+      nak_pend_q     <= 1'b0;
       play_len_q     <= '0;
       rd_addr_q      <= '0;
       acc_q          <= '0;
@@ -406,6 +414,29 @@ module rivet_dll_tlp_rx #(
         end
       end
 
+      if (phy_err_beat) begin
+        // A nullified TLP (EDB) is dropped with no Nak (3.6.3.1).
+        if (!beat_i.nullified)
+          nak_pend_q <= 1'b1;
+        if (cap_st_q == CAP_RUN) begin
+          cap_st_q        <= CAP_IDLE;
+          cap_ovf_q       <= 1'b0;
+          cap_len_q       <= '0;
+          cap_crc_q       <= 32'hFFFF_FFFF;
+          wr_idx_q        <= '0;
+          if (play_open_q)
+            abort_live = 1'b1;
+        end
+      end else if (nak_pend_q && (cap_st_q != CAP_DEC) && (ack_n != 2'd2)) begin
+        ack_new         = '0;
+        ack_new.kind    = RIVET_DLLP_KIND_NAK;
+        ack_new.ack_seq = last_good_q;
+        if (ack_n == 2'd0) ack0 = ack_new;
+        else               ack1 = ack_new;
+        ack_n      = ack_n + 2'd1;
+        nak_pend_q <= 1'b0;
+      end
+
       if (play_st_q == PLAY_PREP) begin
         // The previous TLP's last beat can still be waiting here. Once
         // accepted it must drop, or the TL sees it again as a new TLP.
@@ -539,6 +570,7 @@ module rivet_dll_tlp_rx #(
       // DL_Inactive: NEXT_RCV_SEQ and the ACK/NAK state start over (3.2.1).
       if (clear_i) begin
         expect_q      <= 12'd0;
+        nak_pend_q    <= 1'b0;
         last_good_q   <= 12'hFFF;
         lcrc_err_q    <= 1'b0;
         ack_slot_q[0] <= '0;
