@@ -14,6 +14,8 @@ module rivet_dll_tlp_rx16 #(
 ) (
   input  logic        clk_i,
   input  logic        rst_ni,
+  // The link is down (DL_Inactive): sequence numbers start over.
+  input  logic        clear_i,
   input  logic        enable_i,
 
   input  rivet_pkg::rivet_dll_mac_rx_beat_t beat_i,
@@ -678,6 +680,15 @@ module rivet_dll_tlp_rx16 #(
       // Otherwise a one-beat completion is parsed again on every later idle.
       if (!emitted && tl_v_q && tl_ready_i)
         tl_v_q <= 1'b0;
+      // DL_Inactive: NEXT_RCV_SEQ and the ACK/NAK state start over (3.2.1).
+      if (clear_i) begin
+        expect_q      <= 12'd0;
+        last_good_q   <= 12'hFFF;
+        lcrc_err_q    <= 1'b0;
+        ack_slot_q[0] <= '0;
+        ack_slot_q[1] <= '0;
+        ack_n_q       <= 2'd0;
+      end
     end
   end
 

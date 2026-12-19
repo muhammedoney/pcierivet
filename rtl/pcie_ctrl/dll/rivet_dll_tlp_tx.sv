@@ -11,6 +11,8 @@ module rivet_dll_tlp_tx #(
 ) (
   input  logic        clk_i,
   input  logic        rst_ni,
+  // The link is down (DL_Inactive): sequence numbers start over.
+  input  logic        clear_i,
   input  logic        enable_i,
   input  logic        replay_en_i,
 
@@ -468,6 +470,8 @@ module rivet_dll_tlp_tx #(
         clen1_q    <= clen1;
         cnum_q     <= cnum;
       end
+      if (clear_i)
+        next_seq_q <= '0;
     end
   end
 

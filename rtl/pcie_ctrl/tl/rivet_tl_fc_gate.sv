@@ -16,6 +16,7 @@ module rivet_tl_fc_gate #(
   input  logic                           rst_ni,
 
   input  rivet_pkg::rivet_dll_tl_fc_sb_t fc_i,
+  input  logic                           link_up_i,  // MAC LinkUp (pclk)
 
   input  logic [DATA_W-1:0]              s_tdata_i,
   input  logic [KEEP_W-1:0]              s_tkeep_i,
@@ -41,6 +42,9 @@ module rivet_tl_fc_gate #(
   logic          ok;
   logic          pass;
   logic          fire_first;
+  logic          was_up_q;
+  logic          drop_pkt_q;   // the TLP in progress is being discarded
+  logic          drop_now;
 
   assign hdr0   = s_tdata_i[7:0];
   assign cls    = rivet_tlp_fc_class(hdr0);
@@ -64,20 +68,31 @@ module rivet_tl_fc_gate #(
 
   // The rest of a started TLP always follows its first beat.
   assign pass       = in_pkt_q || (fc_i.fc_init_done && ok);
+  // Once the data link has been up, a TLP that would start while the link is
+  // down is discarded (PCIe Base 2.9.1): it was meant for the link that went
+  // down. Before the first DL_Up, and from LinkUp until flow control is
+  // initialised again, TLPs wait.
+  assign drop_now   = in_pkt_q ? drop_pkt_q : (was_up_q && !link_up_i);
   assign m_tdata_o  = s_tdata_i;
   assign m_tkeep_o  = s_tkeep_i;
   assign m_tlast_o  = s_tlast_i;
-  assign m_tvalid_o = s_tvalid_i && pass;
-  assign s_tready_o = m_tready_i && pass;
-  assign fire_first = s_tvalid_i && s_tready_o && !in_pkt_q;
+  assign m_tvalid_o = s_tvalid_i && pass && !drop_now;
+  assign s_tready_o = drop_now || (m_tready_i && pass);
+  assign fire_first = s_tvalid_i && s_tready_o && !in_pkt_q && !drop_now;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      in_pkt_q <= 1'b0;
+      was_up_q   <= 1'b0;
+      drop_pkt_q <= 1'b0;
+      in_pkt_q   <= 1'b0;
       used_q   <= '0;
     end else begin
-      if (s_tvalid_i && s_tready_o)
-        in_pkt_q <= !s_tlast_i;
+      if (fc_i.dl_up)
+        was_up_q <= 1'b1;
+      if (s_tvalid_i && s_tready_o) begin
+        in_pkt_q   <= !s_tlast_i;
+        drop_pkt_q <= drop_now && !s_tlast_i;
+      end
       if (!fc_i.fc_init_done) begin
         used_q <= '0;
       end else if (fire_first) begin

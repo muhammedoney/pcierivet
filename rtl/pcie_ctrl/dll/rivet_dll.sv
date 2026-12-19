@@ -164,8 +164,11 @@ module rivet_dll #(
   logic [11:0]           tl_rx_u_seq;
 
   // The data link goes down only with the physical link (Detect, Hot Reset,
-  // Disabled). Recovery keeps the replay buffer, sequence numbers and
-  // credits: it only pauses traffic (accept_dll_tlp low).
+  // Disabled). Then (DL_Inactive, PCIe Base 3.2.1) the replay buffer is
+  // emptied, both sequence numbers start over at 0, and TLPs already stored
+  // for transmission are framed into the cleared skid buffer, so none of
+  // them reaches the link after it comes back. Recovery keeps all of this:
+  // it only pauses traffic (accept_dll_tlp low).
   assign clear_replay = !mac_to_dll_sb_i.link_up;
   assign dec_ready    = 1'b1;
 
@@ -567,7 +570,8 @@ module rivet_dll #(
       ) u_tlp_tx (
         .clk_i           (pclk_i),
         .rst_ni          (rst_ni),
-        .enable_i        (tlp_tx_en && !rep_full && !rep_active && !replay_req),
+        .clear_i         (clear_replay),
+        .enable_i        ((tlp_tx_en || clear_replay) && !rep_full && !rep_active && !replay_req),
         .replay_en_i     (rep_active),
         .tl_valid_i      (whole_tx_v),
         .tl_ready_o      (whole_tx_r),
@@ -607,7 +611,8 @@ module rivet_dll #(
       rivet_dll_tlp_tx #(.SLOT_BYTES(REPLAY_SLOT_BYTES)) u_tlp_tx (
         .clk_i           (pclk_i),
         .rst_ni          (rst_ni),
-        .enable_i        (tlp_tx_en && !rep_full && !rep_active && !replay_req),
+        .clear_i         (clear_replay),
+        .enable_i        ((tlp_tx_en || clear_replay) && !rep_full && !rep_active && !replay_req),
         .replay_en_i     (rep_active),
         .tl_valid_i      (whole_tx_v),
         .tl_ready_o      (whole_tx_r),
@@ -763,6 +768,7 @@ module rivet_dll #(
       ) u_tlp_rx (
         .clk_i           (pclk_i),
         .rst_ni          (rst_ni),
+        .clear_i         (clear_replay),
         .enable_i        (rx_enable_q),
         .beat_i          (rx_skid_beat),
         .beat_valid_i    (tlp_rx_v),
@@ -784,6 +790,7 @@ module rivet_dll #(
       rivet_dll_tlp_rx #(.SLOT_BYTES(RX_SLOT_BYTES)) u_tlp_rx (
         .clk_i           (pclk_i),
         .rst_ni          (rst_ni),
+        .clear_i         (clear_replay),
         .enable_i        (rx_enable_q),
         .beat_i          (rx_skid_beat),
         .beat_valid_i    (tlp_rx_v),
