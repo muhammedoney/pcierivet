@@ -86,6 +86,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   bit              dut_seq_any;
   bit              stats_dirty;
   int unsigned     st_nak_rx, st_nak_tx, st_resent, st_dut_dup;
+  int unsigned     st_err_cor, st_err_nf, st_err_fatal;  // DUT error Messages
   // peer_end_pad_go: the next TLP ends in PAD, not END. The DUT must discard
   // it (4.2.2.3.3): an Ack that covers its sequence number is an error.
   bit              end_pad_arm, end_pad_v;
@@ -564,6 +565,15 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             t = cur_tlp[0:$-4];
             rx_tlps.push_back(t);
           end
+          // Error Messages, routed to the Root Complex (6.2.5): codes 30h, 31h, 33h.
+          if ((cur_tlp.size() >= 16) && (cur_tlp[0] == 8'h30)) begin
+            if (cur_tlp[7] == 8'h30)      st_err_cor++;
+            else if (cur_tlp[7] == 8'h31) st_err_nf++;
+            else if (cur_tlp[7] == 8'h33) st_err_fatal++;
+            uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_err_cor", st_err_cor);
+            uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_err_nf", st_err_nf);
+            uvm_config_db#(int unsigned)::set(null, "*", "peer_stat_err_fatal", st_err_fatal);
+          end
         end
         stats_dirty = 1'b1;
         seq     = dut_next_seq - 12'd1;
@@ -944,6 +954,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     resend_armed = 1'b0; dut_dllp_type = 8'h00; dut_nak_seen = 1'b0;
     dut_next_seq = '0; dut_max_seq = '0; dut_seq_any = 1'b0;
     st_nak_rx = 0; st_nak_tx = 0; st_resent = 0; st_dut_dup = 0;
+    st_err_cor = 0; st_err_nf = 0; st_err_fatal = 0;
     peer_cyc = 0; last_ack_cyc = 0; last_train_cyc = 0; last_ack_seq = 12'hFFF;
     rpl_nak = 1'b0; rpl_run = 1'b0; st_rpl_timed = 0;
     rpl_noprog = 0; rpl_ts_since = 1'b0; rpl_prev_seq = 12'h000;

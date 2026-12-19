@@ -53,6 +53,10 @@ module rivet_tl_cfg #(
   // UR request is; ack pulses when the Message is built.
   input  logic        pme_to_req_i = 1'b0,
   output logic        pme_to_ack_o,
+  // Error Messages to send (6.2.5), {ERR_FATAL, ERR_NONFATAL, ERR_COR}: taken
+  // after a UR and a PME_TO_Ack, Fatal first; ack pulses for the one built.
+  input  logic [2:0]  err_msg_pend_i = 3'b000,
+  output logic [2:0]  err_msg_ack_o,
   output logic        ur_ack_o,
   // Pulses for every UR this block sends (Device Status UR Detected).
   output logic        ur_event_o,
@@ -130,7 +134,13 @@ module rivet_tl_cfg #(
   assign ur_event_o  = ur_event_q;
   assign poison_event_o = poison_q;
   assign pme_to_ack_o   = pme_take;
-  assign rx_tready_o = (st_q == ST_RX) && !fab_busy_i && !ur_take && !pme_take;
+  logic err_take;
+  logic [2:0] err_pick;
+  assign err_take    = (st_q == ST_RX) && (err_msg_pend_i != 3'b000) && !ur_req_i &&
+                       !pme_to_req_i && !have_lo_q;
+  assign err_pick    = err_msg_pend_i[2] ? 3'b100 : err_msg_pend_i[1] ? 3'b010 : 3'b001;
+  assign err_msg_ack_o = err_take ? err_pick : 3'b000;
+  assign rx_tready_o = (st_q == ST_RX) && !fab_busy_i && !ur_take && !pme_take && !err_take;
 
   assign tx_tdata_o  = (st_q == ST_TX1) ? tx_q[127:64] : tx_q[63:0];
   assign tx_tkeep_o  = (st_q == ST_TX1) ? (tx_has_data_q ? 8'hFF : 8'h0F) : 8'hFF;
@@ -209,6 +219,19 @@ module rivet_tl_cfg #(
             tx_q[39:32]   <= own_id_q[15:8];
             tx_q[47:40]   <= own_id_q[7:0];
             tx_q[63:56]   <= 8'h1B;
+            st_q          <= ST_TX0;
+          end
+          if (err_take) begin
+            // ERR_COR / ERR_NONFATAL / ERR_FATAL: Msg, 4-DW header without data,
+            // routed to the Root Complex (000), TC0, codes 30h, 31h, 33h.
+            is_wr_q       <= 1'b0;
+            tx_has_data_q <= 1'b1;
+            tx_len_q      <= 10'd0;
+            tx_q          <= '0;
+            tx_q[7:0]     <= RIVET_TLP_B0_MSG;
+            tx_q[39:32]   <= own_id_q[15:8];
+            tx_q[47:40]   <= own_id_q[7:0];
+            tx_q[63:56]   <= err_pick[2] ? 8'h33 : err_pick[1] ? 8'h31 : 8'h30;
             st_q          <= ST_TX0;
           end
           if (rx_tvalid_i && rx_tready_o) begin

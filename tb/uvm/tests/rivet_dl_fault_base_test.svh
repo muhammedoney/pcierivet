@@ -10,6 +10,7 @@ class rivet_dl_fault_base_test extends rivet_base_test;
   int unsigned ack_drop = 2;
   int unsigned roll_n   = 1;
   bit          expect_replay = 1;
+  bit          err_msg_en    = 0;  // enable the error Messages in Device Control
   rivet_dl_fault_vseq vseq;
 
   function new(string name, uvm_component parent);
@@ -54,6 +55,7 @@ class rivet_dl_fault_base_test extends rivet_base_test;
     vseq.ack_drop = ack_drop;
     vseq.roll_n   = roll_n;
     vseq.expect_replay = expect_replay;
+    vseq.err_msg_en    = err_msg_en;
     fork
       forever begin
         @(posedge sv.pclk);

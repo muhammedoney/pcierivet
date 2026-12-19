@@ -41,6 +41,9 @@ module rivet_tl_cfg_space #(
   output logic        bus_master_en_o,
   output logic [2:0]  max_payload_o,   // Device Control Max_Payload_Size
   output logic        ext_synch_o,     // Link Control Extended Synch
+  // Error Message enables (6.2.5): {Command SERR# Enable, Device Control
+  // UR, Fatal, Non-Fatal, Correctable Error Reporting Enable}.
+  output logic [4:0]  err_en_o,
   // Type 1 primary bus. Type 0 stays 0.
   output logic [7:0]  primary_bus_o,
 
@@ -125,7 +128,9 @@ module rivet_tl_cfg_space #(
       10'd16: return {16'h0003, RIVET_CFG_MSI_OFF, 8'h01};
       10'd20: return {16'h0080, RIVET_CFG_PCIE_OFF, 8'h05};
       10'd28: return {16'h0002, 8'h00, 8'h10};
-      10'd29: return {29'h0, RIVET_CFG_CMPS};
+      // Device Capabilities: Role-Based Error Reporting (bit 15, required
+      // since 1.1, 6.2.3.2.4) and Max_Payload_Size Supported.
+      10'd29: return {16'h0, 1'b1, 12'h0, RIVET_CFG_CMPS};
       // Device Control: Relaxed Ordering and No Snoop enabled, Max_Read_
       // Request_Size 512 bytes (7.8.4).
       10'd30: return 32'h0000_2810;
@@ -286,6 +291,7 @@ module rivet_tl_cfg_space #(
   assign bus_master_en_o = sh_cmd_q[2]; // Command.Bus Master Enable
   assign max_payload_o   = sh_dev_q[7:5];
   assign ext_synch_o     = sh_link_q[7];
+  assign err_en_o        = {sh_cmd_q[8], sh_dev_q[3:0]};
   assign primary_bus_o   = sh_pri_q;
   assign msi_enable_o    = sh_msi_ctrl_q[16]; // Message Control.MSI Enable
   assign msi_addr_o      = sh_msi_addr_q;

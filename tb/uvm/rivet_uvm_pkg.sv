@@ -184,6 +184,7 @@ package rivet_uvm_pkg;
   `include "tests/smoke_dl_lcrc_err_gen2_x4.svh"
   `include "tests/smoke_dl_end_pad_gen2_x4.svh"
   `include "tests/smoke_dl_nullify_gen2_x4.svh"
+  `include "tests/smoke_err_msg_cor_gen2_x4.svh"
   `include "tests/smoke_dl_seq_dup_gen2_x4.svh"
   `include "tests/smoke_dl_nak_rx_gen2_x4.svh"
   `include "tests/smoke_dl_ack_lost_gen2_x4.svh"

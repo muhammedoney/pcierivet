@@ -29,6 +29,9 @@ class rivet_dl_fault_vseq extends uvm_sequence;
   int unsigned ack_drop         = 2;
   int unsigned roll_n           = 1;   // F_REPLAY_ROLL: retrains to withhold ACKs through
   bit          expect_replay    = 1;   // F_NAK_RX: 0 when the Nak leaves nothing to replay
+  // 1: enable every error Message in Device Control first (6.2.5). Then a
+  // Correctable fault must bring an ERR_COR; with 0 no error Message may come.
+  bit          err_msg_en       = 0;
 
   // Results the test reads after the sequence ends.
   int unsigned recovery_entries;
@@ -138,6 +141,17 @@ class rivet_dl_fault_vseq extends uvm_sequence;
       end
       begin
         cfg_rw.start(p_sequencer.cfg_sqr);
+        if (err_msg_en) begin
+          rivet_cfg_mgmt_one_seq dc;
+          dc = rivet_cfg_mgmt_one_seq::type_id::create("dev_ctl_rd");
+          dc.wr = 1'b0;
+          dc.a  = 10'd30;
+          dc.start(p_sequencer.cfg_sqr);
+          // Status bits are RW1C: write them 0. Report enables in bits 3:0.
+          dc.d  = {16'h0, dc.rd[15:4], 4'hF};
+          dc.wr = 1'b1;
+          dc.start(p_sequencer.cfg_sqr);
+        end
         case (fault)
           F_LCRC, F_END_PAD, F_NULLIFY: begin
             cc_idle = rivet_axi_st_idle_seq::type_id::create("cc_idle");
@@ -252,6 +266,23 @@ class rivet_dl_fault_vseq extends uvm_sequence;
         `uvm_error(get_type_name(), $sformatf("Device Status 0x%04h after %s: Correctable Error Detected not set", one.rd[31:16], fault.name()))
       if ((fault == F_NULLIFY) && one.rd[16])
         `uvm_error(get_type_name(), $sformatf("Device Status 0x%04h after %s: a nullified TLP is no error, Correctable Error Detected set", one.rd[31:16], fault.name()))
+      begin
+        int unsigned n_cor, n_nf, n_fatal;
+        bit          cor_fault;
+        n_cor = 0; n_nf = 0; n_fatal = 0;
+        repeat (2000) @(posedge status_vif.pclk);
+        void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_stat_err_cor", n_cor));
+        void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_stat_err_nf", n_nf));
+        void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_stat_err_fatal", n_fatal));
+        `uvm_info(get_type_name(), $sformatf("Error Messages: ERR_COR %0d, ERR_NONFATAL %0d, ERR_FATAL %0d", n_cor, n_nf, n_fatal), UVM_LOW)
+        cor_fault = (fault == F_LCRC) || (fault == F_END_PAD) || (fault == F_ACK_LOST) || (fault == F_REPLAY_ROLL);
+        if (!err_msg_en && ((n_cor + n_nf + n_fatal) != 0))
+          `uvm_error(get_type_name(), $sformatf("%s: an error Message with every report enable off (6.2.5)", fault.name()))
+        if (err_msg_en && cor_fault && (n_cor == 0))
+          `uvm_error(get_type_name(), $sformatf("%s with Correctable Error Reporting Enable set: no ERR_COR (6.2.5)", fault.name()))
+        if ((n_nf + n_fatal) != 0)
+          `uvm_error(get_type_name(), $sformatf("%s: ERR_NONFATAL %0d, ERR_FATAL %0d for a Correctable fault", fault.name(), n_nf, n_fatal))
+      end
       if (one.rd[19:17] != 3'b000)
         `uvm_error(get_type_name(), $sformatf("Device Status 0x%04h after %s: an uncorrectable error bit set", one.rd[31:16], fault.name()))
     end

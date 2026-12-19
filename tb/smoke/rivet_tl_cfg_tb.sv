@@ -19,6 +19,8 @@ module rivet_tl_cfg_tb;
   logic        pme_ack;
   int unsigned pme_acks = 0;
   always @(posedge clk) if (pme_ack) pme_acks++;
+  logic [2:0]  err_pend = 3'b000, err_ack;
+  logic [4:0]  err_en;
   logic        sp_v = 1'b0;
   logic [7:0]  rx_k, tx_k;
   logic        rx_l, rx_v, rx_r;
@@ -55,6 +57,7 @@ module rivet_tl_cfg_tb;
     .bus_master_en_o(bus_master_en),
     .max_payload_o(),
     .ext_synch_o(ext_synch),
+    .err_en_o(err_en),
     .primary_bus_o(), .msi_enable_o(), .msi_addr_o(), .msi_data_o(),
     .aer_set_cor_i(1'b0), .aer_set_nonfatal_i(1'b0), .ur_detected_i(ur_event), .poison_detected_i(poison_event),
     .slot_pwr_valid_i(sp_v), .slot_pwr_value_i(8'hA5), .slot_pwr_scale_i(2'd1),
@@ -70,7 +73,7 @@ module rivet_tl_cfg_tb;
     .fab_req_o(fab_req), .fab_write_o(fab_write),
     .fab_addr_o(fab_addr), .fab_be_o(fab_be), .fab_wdata_o(fab_wdata),
     .fab_rdata_i(fab_rdata), .fab_ack_i(fab_ack), .fab_busy_i(fab_busy),
-    .ur_ack_o(), .pme_to_req_i(pme_req), .pme_to_ack_o(pme_ack), .ur_event_o(ur_event), .poison_event_o(poison_event),
+    .ur_ack_o(), .pme_to_req_i(pme_req), .pme_to_ack_o(pme_ack), .err_msg_pend_i(err_pend), .err_msg_ack_o(err_ack), .ur_event_o(ur_event), .poison_event_o(poison_event),
     .rx_accept_o(rx_acc), .rx_hdr0_o(rx_h0), .rx_len_dw_o(rx_ln),
     .tx_accept_o(tx_acc), .tx_hdr0_o(tx_h0), .tx_len_dw_o(tx_ln)
   );
@@ -401,6 +404,46 @@ module rivet_tl_cfg_tb;
         $display("ERROR: PME_TO_Ack: %0d acks, expected 1", pme_acks);
         $fatal(1);
       end
+    end
+
+    // Error Messages (6.2.5): ERR_FATAL goes before ERR_NONFATAL, each a 4-DW
+    // Msg routed to the Root Complex with its code, and acked once.
+    begin
+      @(posedge clk); err_pend = 3'b110;
+      wait (tx_v);
+      if ((tx_d[7:0] !== 8'h30) || (tx_d[31:8] !== 24'h0) ||
+          ({tx_d[39:32], tx_d[47:40]} !== own_id) || (tx_d[63:56] !== 8'h33)) begin
+        $display("ERROR: first error Message header DW0-1 %016h, expected b0 30, code 33 (ERR_FATAL)", tx_d);
+        $fatal(1);
+      end
+      err_pend = 3'b010;
+      wait (tx_v && tx_l && tx_r);
+      @(posedge clk); #1;
+      wait (tx_v && !tx_l);
+      if ((tx_d[7:0] !== 8'h30) || (tx_d[63:56] !== 8'h31)) begin
+        $display("ERROR: second error Message header DW0-1 %016h, expected b0 30, code 31 (ERR_NONFATAL)", tx_d);
+        $fatal(1);
+      end
+      err_pend = 3'b000;
+      wait (tx_v && tx_l && tx_r);
+      @(posedge clk); #1;
+    end
+    // Device Capabilities: Role-Based Error Reporting, MPS Supported 1024 B.
+    // Device Control report enables reach the controller.
+    begin
+      automatic logic [31:0] d;
+      mgmt_read(10'd29, d);
+      if ((d[15] !== 1'b1) || (d[2:0] !== 3'b011)) begin
+        $display("ERROR: Device Capabilities %08h: RBER (bit 15) 1 and MPS Supported 011 expected", d);
+        $fatal(1);
+      end
+      mgmt_read(10'd30, d);
+      mgmt_write(10'd30, {16'h0, d[15:4], 4'b1010}, 4'h3);
+      if (err_en[3:0] !== 4'b1010) begin
+        $display("ERROR: Device Control report enables 1010 written, err_en_o %05b", err_en);
+        $fatal(1);
+      end
+      mgmt_write(10'd30, {16'h0, d[15:0]}, 4'h3);
     end
 
     // PMCSR PowerState: D3hot is taken, D1 and D2 (not supported) are not.

@@ -451,7 +451,9 @@ package rivet_pkg;
   localparam logic [7:0]  RIVET_CFG_PM_OFF    = 8'h40;
   localparam logic [7:0]  RIVET_CFG_MSI_OFF   = 8'h50;
   localparam logic [7:0]  RIVET_CFG_PCIE_OFF  = 8'h70;
-  localparam logic [2:0]  RIVET_CFG_CMPS      = 3'b101; // Device Cap MPS = 4096 B
+  // Device Capabilities Max_Payload_Size Supported: 1024 B, what the 64
+  // posted data credits advertised hold (2.6.1).
+  localparam logic [2:0]  RIVET_CFG_CMPS      = 3'b011;
   localparam logic [3:0]  RIVET_CFG_LINK_SPEED_CAP = 4'h2; // Gen2 capable
   localparam logic [5:0]  RIVET_CFG_LINK_WIDTH_CAP = 6'h4; // x4
 

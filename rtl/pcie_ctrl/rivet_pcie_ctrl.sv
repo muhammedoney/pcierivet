@@ -399,6 +399,8 @@ module rivet_pcie_ctrl #(
 
   logic [2:0] max_payload;  // Device Control Max_Payload_Size, for the replay timer
   logic       ext_synch;    // Link Control Extended Synch, for the LTSSM
+  logic [4:0] err_en;       // {SERR#, UR, Fatal, Non-Fatal, Correctable Reporting Enable}
+  logic [2:0] err_msg_pend_q, err_msg_ack;  // {ERR_FATAL, ERR_NONFATAL, ERR_COR}
   rivet_tl_cfg_space #(.MODE(MODE)) u_cfg_space (
     .clk_i                        (pclk),
     .rst_ni                       (pclk_rst_sync_n),
@@ -426,6 +428,7 @@ module rivet_pcie_ctrl #(
     .bus_master_en_o              (bus_master_en),
     .max_payload_o                (max_payload),
     .ext_synch_o                  (ext_synch),
+    .err_en_o                     (err_en),
     .primary_bus_o                (primary_bus),
     .msi_enable_o                 (msi_enable_p),
     .msi_addr_o                   (msi_addr_p),
@@ -511,6 +514,8 @@ module rivet_pcie_ctrl #(
     .ur_lock_i       (ur_lock),
     .pme_to_req_i    (pme_to_req),
     .pme_to_ack_o    (pme_to_ack),
+    .err_msg_pend_i  (err_msg_pend_q),
+    .err_msg_ack_o   (err_msg_ack),
     .ur_ack_o        (ur_ack),
     .ur_event_o      (ur_event),
     .poison_event_o  (poison_cfg),
@@ -1485,5 +1490,30 @@ module rivet_pcie_ctrl #(
   assign _unused_tie = dll_tx_ready ^ dll_rx_valid ^
                        (|mac_to_dll_sb) ^
                        user_rst_init_n ^ pclk_rst_init_n;
+
+  // Error Messages (6.2.5, Figure 6-2), with Role-Based Error Reporting
+  // (6.2.3.2.4): an Unexpected or poisoned Completion, and a UR to a
+  // non-posted request, are Advisory Non-Fatal and reported as ERR_COR. One
+  // Message of each kind is held until rivet_tl_cfg sends it.
+  logic ev_cor, ev_nf, ev_fatal;
+  assign ev_cor   = cor_detected || aer_set_cor || rc_unexp || rc_poison ||
+                    ((ur_event || poison_cfg) && err_en[3]);
+  assign ev_nf    = aer_set_nf || poison_cq || (ur_posted && (err_en[3] || err_en[4]));
+  assign ev_fatal = malformed_cq;
+  always_ff @(posedge pclk or negedge pclk_rst_sync_n) begin
+    if (!pclk_rst_sync_n)
+      err_msg_pend_q <= 3'b000;
+    else if (cfg_soft_rst)
+      err_msg_pend_q <= 3'b000;
+    else begin
+      err_msg_pend_q <= err_msg_pend_q & ~err_msg_ack;
+      if (ev_cor && err_en[0])
+        err_msg_pend_q[0] <= 1'b1;
+      if (ev_nf && (err_en[1] || err_en[4]))
+        err_msg_pend_q[1] <= 1'b1;
+      if (ev_fatal && (err_en[2] || err_en[4]))
+        err_msg_pend_q[2] <= 1'b1;
+    end
+  end
 
 endmodule : rivet_pcie_ctrl
