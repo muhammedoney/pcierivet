@@ -87,6 +87,7 @@ module rivet_tl_cfg_space #(
   logic [9:0]  init_q;
   logic        init_done_q;
   logic        srst_pend_q;  // soft reset waiting for the access in flight
+  logic        srst_func_q;  // it is a Function reset (D3hot to D0): the link stays up
   logic        fab_pend_q;   // fabric request that arrived while busy
   logic [31:0] sh_cmd_q;
   logic [31:0] sh_bar0_q;
@@ -231,8 +232,10 @@ module rivet_tl_cfg_space #(
       masked[31:16] = cur[31:16];
     end
     if (dw == 10'd17) begin
-      // Force D0
-      masked[1:0] = 2'b00;
+      // PowerState: D0 and D3hot. D1 and D2 are not supported, so a write
+      // of either leaves the state as it was (PCI PM 1.2, 3.2.4).
+      if ((merged[1:0] == 2'b01) || (merged[1:0] == 2'b10))
+        masked[1:0] = cur[1:0];
     end
     if (dw == 10'd30) begin
       // Device Status [19:16] W1C; preserve upper sticky RO overlay bits
@@ -389,6 +392,7 @@ module rivet_tl_cfg_space #(
       init_q        <= '0;
       init_done_q   <= 1'b0;
       srst_pend_q   <= 1'b0;
+      srst_func_q   <= 1'b0;
       fab_pend_q    <= 1'b0;
       sh_cmd_q      <= cfg_reset_dw(10'd1);
       sh_bar0_q     <= '0;
@@ -415,8 +419,10 @@ module rivet_tl_cfg_space #(
       link_width_q <= link_width_i;
       fab_ack_q   <= 1'b0;
       mgmt_done_q <= 1'b0;
-      if (soft_rst_i)
+      if (soft_rst_i) begin
         srst_pend_q <= 1'b1;
+        srst_func_q <= 1'b0;
+      end
       // The completer holds fab_* steady until fab_ack, so a request that
       // arrives during an init or another access is kept and taken later.
       if (fab_req_i && !(init_done_q && (st_q == ST_IDLE)))
@@ -459,7 +465,11 @@ module rivet_tl_cfg_space #(
               sh_msi_data_q <= '0;
               sh_dev_q      <= cfg_reset_dw(10'd30);
               sh_link_q     <= '0;
-              sh_slot_q     <= '0;
+              // A Function reset keeps the captured Slot Power Limit: the link
+              // stays up, so no new Set_Slot_Power_Limit follows.
+              if (!srst_func_q)
+                sh_slot_q   <= '0;
+              srst_func_q   <= 1'b0;
             end else if (mgmt_pend_q || mgmt_pulse) begin
               addr_q  <= mgmt_pulse ? cfg_mgmt_addr_i : mgmt_addr_q;
               write_q <= mgmt_pulse ? cfg_mgmt_write_i : mgmt_write_q;
@@ -486,6 +496,14 @@ module rivet_tl_cfg_space #(
                 if (addr_q == 10'd23) sh_msi_data_q <= nxt;
                 if (addr_q == 10'd30) sh_dev_q      <= nxt;
                 if (addr_q == 10'd32) sh_link_q     <= nxt;
+                // D3hot to D0 with No_Soft_Reset 0: an internal reset of the
+                // Function; configuration space takes its reset image again
+                // after this write completes (PCI PM 1.2, 5.4.1).
+                if ((addr_q == 10'd17) && (cur[1:0] == 2'b11) &&
+                    (nxt[1:0] == 2'b00) && !cur[3] && !srst_pend_q && !soft_rst_i) begin
+                  srst_pend_q <= 1'b1;
+                  srst_func_q <= 1'b1;
+                end
               end
             end
             if (st_q == ST_FAB)

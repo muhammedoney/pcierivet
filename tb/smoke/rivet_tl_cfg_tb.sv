@@ -391,6 +391,56 @@ module rivet_tl_cfg_tb;
       end
     end
 
+    // PMCSR PowerState: D3hot is taken, D1 and D2 (not supported) are not.
+    // D3hot to D0 with No_Soft_Reset 0 is an internal reset: Command and
+    // Device Control read their reset values again (PCI PM 1.2, 5.4.1).
+    begin
+      automatic logic [31:0] d;
+      mgmt_write(10'd1, 32'h0000_0006, 4'hF);
+      mgmt_write(10'd30, 32'h0000_2830, 4'h3);
+      mgmt_write(10'd17, 32'h0000_0003, 4'h1);
+      mgmt_read(10'd17, d);
+      if (d[1:0] !== 2'b11) begin
+        $display("ERROR: PowerState %0d after a D3hot write, expected 3", d[1:0]);
+        $fatal(1);
+      end
+      if (d[3]) begin
+        $display("ERROR: No_Soft_Reset set, the reset below is not tested");
+        $fatal(1);
+      end
+      mgmt_write(10'd17, 32'h0000_0001, 4'h1);
+      mgmt_read(10'd17, d);
+      if (d[1:0] !== 2'b11) begin
+        $display("ERROR: PowerState %0d after a D1 write, expected 3 (D1 not supported)", d[1:0]);
+        $fatal(1);
+      end
+      mgmt_write(10'd17, 32'h0000_0000, 4'h1);
+      repeat (4) @(posedge clk);
+      wait (!fab_busy);
+      mgmt_read(10'd17, d);
+      if (d[1:0] !== 2'b00) begin
+        $display("ERROR: PowerState %0d after a D0 write, expected 0", d[1:0]);
+        $fatal(1);
+      end
+      mgmt_read(10'd1, d);
+      if (d[2:1] !== 2'b00) begin
+        $display("ERROR: Command %04h after D3hot to D0, expected MSE and BME clear", d[15:0]);
+        $fatal(1);
+      end
+      mgmt_read(10'd30, d);
+      if (d[15:0] !== 16'h2810) begin
+        $display("ERROR: Device Control %04h after D3hot to D0, expected 2810", d[15:0]);
+        $fatal(1);
+      end
+      // The link stayed up: no new Set_Slot_Power_Limit comes, so the
+      // captured value is kept.
+      mgmt_read(10'd29, d);
+      if (d[27:18] !== 10'h1A5) begin
+        $display("ERROR: Captured Slot Power Limit %03h after D3hot to D0, expected 1A5 kept", d[27:18]);
+        $fatal(1);
+      end
+    end
+
     // Hot Reset / DL_Down: the captured ID goes back to 0000.
     @(posedge clk); soft_rst = 1'b1;
     @(posedge clk); soft_rst = 1'b0;
@@ -406,6 +456,14 @@ module rivet_tl_cfg_tb;
     if (bar0_mem_en) begin
       $display("ERROR: MSE still set after soft reset");
       $fatal(1);
+    end
+    begin
+      automatic logic [31:0] d;
+      mgmt_read(10'd29, d);
+      if (d[27:18] !== 10'h000) begin
+        $display("ERROR: Captured Slot Power Limit %03h after soft reset, expected 000", d[27:18]);
+        $fatal(1);
+      end
     end
     beat0 = {8'h0F, 8'h11, 8'h00, 8'h01, 8'h00, 8'h01, 8'h00, RIVET_TLP_B0_CFGRD0};
     beat1 = {32'h0, 8'h10, 8'h00, 8'h00, 8'h00};
