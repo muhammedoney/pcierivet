@@ -161,6 +161,15 @@ class rivet_dl_fault_vseq extends uvm_sequence;
             wait_stat("peer_stat_seq_dup", 1, 40_000, ok);
             if (!ok) `uvm_fatal(get_type_name(), "Peer did not send the duplicate")
             repeat (2000) @(posedge status_vif.pclk);
+            // The next TLP after the duplicate must arrive alone: the dropped
+            // duplicate must leave nothing behind for the TL.
+            uvm_config_db#(bit)::set(null, "*", "peer_memrd_rearm", 1'b1);
+            repeat (200) @(posedge status_vif.pclk);
+            uvm_config_db#(bit [7:0])::set(null, "*", "peer_memrd_tag", 8'h24);
+            uvm_config_db#(bit)::set(null, "*", "peer_memrd_go", 1'b1);
+            wait_flag("peer_tlp_memrd_done", 80_000, ok);
+            if (!ok) `uvm_fatal(get_type_name(), "Peer did not send the MemRd after the duplicate")
+            repeat (2000) @(posedge status_vif.pclk);
             cc_cpl = rivet_axi_cc_cpld_seq::type_id::create("cc_cpl");
             cc_cpl.tag          = 8'h23;
             cc_cpl.requester_id = 16'h0100;
@@ -168,6 +177,14 @@ class rivet_dl_fault_vseq extends uvm_sequence;
             cc_cpl.data         = 32'hA5A5_5A5A;
             cc_cpl.lower_addr   = 7'h10;
             cc_cpl.start(p_sequencer.cc_sqr);
+            cc_cpl = rivet_axi_cc_cpld_seq::type_id::create("cc_cpl2");
+            cc_cpl.tag          = 8'h24;
+            cc_cpl.requester_id = 16'h0100;
+            cc_cpl.completer_id = 16'h0100;
+            cc_cpl.data         = 32'h5A5A_A5A5;
+            cc_cpl.lower_addr   = 7'h10;
+            cc_cpl.start(p_sequencer.cc_sqr);
+            uvm_config_db#(bit [7:0])::set(null, "*", "peer_memrd_tag", 8'h23);
           end
           F_NAK_RX, F_ACK_LOST, F_REPLAY_ROLL: begin
             int unsigned n;

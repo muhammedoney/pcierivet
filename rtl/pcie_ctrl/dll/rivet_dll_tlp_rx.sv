@@ -388,6 +388,10 @@ module rivet_dll_tlp_rx #(
           end else if (seq_dup) begin
             ack_new.kind    = RIVET_DLLP_KIND_ACK;
             ack_new.ack_seq = last_good_q;
+            // A duplicate already playing to the TL is withdrawn, as a bad
+            // TLP is: otherwise its bytes run into the next TLP (3.5.2.1).
+            if (play_open_q)
+              abort_live = 1'b1;
           end else begin
             lcrc_err_q      <= !lcrc_ok;
             ack_new.kind    = RIVET_DLLP_KIND_NAK;
