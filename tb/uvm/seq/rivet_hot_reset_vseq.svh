@@ -24,9 +24,26 @@ class rivet_hot_reset_vseq extends uvm_sequence;
 
   int unsigned watchdog_cycles = 200_000;
   int unsigned hold_l0_cycles  = 400;
+  // late: the partner sends the bit only once the DUT is in Recovery.Idle,
+  // after a plain Recovery (a Downstream Port directed late, 4.2.6.4.5).
+  bit          late            = 0;
   int unsigned retrain_watch   = 200_000;
 
   rivet_link_status_vif status_vif;
+
+  // A plain Recovery; once the DUT reaches Recovery.Idle (0x0e), TS1s with
+  // the bit at once.
+  task automatic send_late();
+    int unsigned c;
+    uvm_config_db#(bit)::set(null, "*", "peer_recovery_plain", 1'b1);
+    uvm_config_db#(bit)::set(null, "*", "peer_recovery_go", 1'b1);
+    for (c = 0; (c < 20_000) && (status_vif.cfg_ltssm_state != 6'h0E); c++)
+      @(posedge status_vif.pclk);
+    if (status_vif.cfg_ltssm_state != 6'h0E)
+      `uvm_fatal(get_type_name(), "DUT did not reach Recovery.Idle before the late bit")
+    uvm_config_db#(bit)::set(null, "*", "peer_tc_now", 1'b1);
+  endtask
+
 
   function new(string name = "rivet_hot_reset_vseq");
     super.new(name);
@@ -83,7 +100,8 @@ class rivet_hot_reset_vseq extends uvm_sequence;
       `uvm_fatal(get_type_name(), "BAR0 still 0 before Hot Reset")
 
     uvm_config_db#(bit)::set(null, "*", "peer_recovery_fired", 1'b0);
-    uvm_config_db#(bit)::set(null, "*", "peer_hot_reset_go", 1'b1);
+    if (late) send_late();
+    else uvm_config_db#(bit)::set(null, "*", "peer_hot_reset_go", 1'b1);
 
     saw_hot = 1'b0;
     back_l0 = 1'b0;

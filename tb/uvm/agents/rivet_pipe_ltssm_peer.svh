@@ -817,6 +817,9 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     logic [7:0]  peer_train_byte;
     bit          hot_reset_go;
     bit          disable_go;
+    bit          tc_hold;   // peer_tc_now: keep sending TS1s with the bit until Electrical Idle
+    int unsigned dis_ei_cyc, dis_ei_left;  // peer_dis_ei_cyc: Electrical Idle time in Disabled
+    bit          dis_ei_done;
     bit          rxstatus_err_go;
     int unsigned rxstatus_err_left;
     bit          tc_inject_active;
@@ -835,6 +838,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     int unsigned dut_ts_pos;    // DUT TS on lane 0: Symbol index after COM
     logic [7:0]  dut_ts_rate;   // its Rate ID (Symbol 4)
     bit          dut_ts1_spd;   // a DUT TS1 with speed_change since L0
+    logic [7:0]  dut_ts_tc;     // DUT TS on lane 0: Training Control
+    int unsigned dut_dis_ts1;   // DUT TS1s in a row with Disable Link, lane 0
     bit          dut_spd_err;
     int unsigned dut_eios_pos;  // symbols into the EIOS in progress, 0 outside
     bit          dut_ei_q;      // lane 0 TxElecIdle last cycle
@@ -924,6 +929,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     g3_tx_is_ts = 1'b0; g3_dir = 1'b0; g3_dir_blk = 0;
     g3_dut_eq = 8'h00; g3_dut_id = 8'h00;
     peer_train_byte = 8'h00; hot_reset_go = 1'b0; disable_go = 1'b0;
+    tc_hold = 1'b0;
+    dis_ei_cyc = 0; dis_ei_left = 0; dis_ei_done = 1'b0;
     tc_inject_active = 1'b0;
     rxstatus_err_go = 1'b0; rxstatus_err_left = 0;
     for (l = 0; l < lanes; l++) begin
@@ -955,6 +962,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     dut_eios_pos = 0;
     dut_ei_q     = 1'b1;
     dut_ts_pos = 0; dut_ts_rate = 8'h00; dut_ts1_spd = 1'b0; dut_spd_err = 1'b0;
+    dut_ts_tc = 8'h00; dut_dis_ts1 = 0;
     void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_skp_interval", skp_interval));
     skp_cnt  = 0;
     skp_left = 0;
@@ -969,6 +977,27 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         rpl_ts_since   = 1'b1;
       end
       @(posedge vif.pclk);
+      // peer_dis_ei_cyc: a Downstream Port in Disabled. Once the DUT goes
+      // electrically idle after the Disable bit, this side is idle too for
+      // that many PCLKs, then leaves Electrical Idle for its own Detect and
+      // Polling (4.2.6.9).
+      if (tc_inject_active && disable_link_enable && !dis_ei_done &&
+          (vif.txelecidle == '1) && (vif.powerdown != 2'b01)) begin
+        void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_dis_ei_cyc", dis_ei_cyc));
+        dis_ei_left = dis_ei_cyc;
+        dis_ei_done = (dis_ei_cyc != 0);
+      end
+      if (dis_ei_left != 0) begin
+        dis_ei_left--;
+        vif.rxelecidle   <= '1;
+        vif.rxvalid      <= '0;
+        vif.rxdata       <= '0;
+        vif.rxdatak      <= '0;
+        vif.rxdata_valid <= '0;
+        vif.rxstatus     <= '0;
+        vif.phystatus    <= '0;
+        continue;
+      end
       g3_frame_beat = 1'b0;
       // Gen3 is four symbols. Gen4 is eight. Both use the length-prefixed frame.
       g3_wire = (peer_gen3 && (vif.rate == 3'd2)) ||
@@ -1080,6 +1109,9 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           end else if (dut_ts_pos < 15) begin
             dut_ts_pos++;
             if (dut_ts_pos == 4) dut_ts_rate = vif.txdata[8*s +: 8];
+            if (dut_ts_pos == 5) dut_ts_tc = vif.txdata[8*s +: 8];
+            if ((dut_ts_pos == 6) && !vif.txdatak[s] && (vif.txdata[8*s +: 8] == SYM_TS1_ID))
+              dut_dis_ts1 = dut_ts_tc[1] ? dut_dis_ts1 + 1 : 0;
             if ((dut_ts_pos == 6) && !vif.txdatak[s] && dut_ts_rate[7]) begin
               if (vif.txdata[8*s +: 8] == SYM_TS1_ID)
                 dut_ts1_spd = 1'b1;
@@ -1091,6 +1123,17 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             end
           end
         end
+      end
+      // An Upstream Port in Disabled sends 16 to 32 TS1s with Disable Link,
+      // then its EIOS (4.2.6.9). Checked where the DUT goes idle after the
+      // partner's Disable bit.
+      if (!g3_wire && (PW == 16) && !dut_ei_q && vif.txelecidle[0] &&
+          (vif.powerdown != 2'b01)) begin
+        if (tc_inject_active && disable_link_enable && !peer_upstream &&
+            ((dut_dis_ts1 < 16) || (dut_dis_ts1 > 32)))
+          `uvm_error(get_type_name(),
+                     $sformatf("DUT sent %0d TS1s with Disable Link before Electrical Idle, 16 to 32 expected (4.2.6.9)", dut_dis_ts1))
+        dut_dis_ts1 = 0;
       end
       dut_ei_q = vif.txelecidle[0];
 
@@ -1181,6 +1224,24 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             peer_ptr   = '0;
             idle_seen  = '0;
             uvm_config_db#(bit)::set(null, "*", "peer_rec_ts_go", 1'b0);
+            uvm_config_db#(bit)::set(null, "*", "peer_recovery_fired", 1'b1);
+          end
+        end
+        // peer_tc_now: send TS1s with the Hot Reset or Disable bit at once,
+        // wherever training stands: a Downstream Port directed while the
+        // partner is already in Recovery.Idle (4.2.6.4.5).
+        begin
+          bit tc_now;
+          tc_now = 1'b0;
+          void'(uvm_config_db#(bit)::get(null, "*", "peer_tc_now", tc_now));
+          if (tc_now && !tlp_sending && !fc_sending) begin
+            tc_inject_active = 1'b1;
+            tc_hold          = 1'b1;
+            phase_q    = P_TS1_LANE;
+            phase_sets = '0;
+            peer_ptr   = '0;
+            idle_seen  = '0;
+            uvm_config_db#(bit)::set(null, "*", "peer_tc_now", 1'b0);
             uvm_config_db#(bit)::set(null, "*", "peer_recovery_fired", 1'b1);
           end
         end
@@ -1751,6 +1812,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         peer_ptr   = '0;
         idle_seen  = '0;
         tc_inject_active = 1'b0;
+        tc_hold    = 1'b0;
         for (l = 0; l < lanes; l++) begin
           peer_lfsr[l] = 16'hFFFF;
           dut_lfsr[l]  = 16'hFFFF;
@@ -1768,7 +1830,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           P_TS1_LINK: if (phase_sets >= 12'd16) begin
             phase_q = P_TS1_LANE; phase_sets = '0; peer_ptr = '0;
           end
-          P_TS1_LANE: if (dut_tx_ts2) begin
+          P_TS1_LANE: if (dut_tx_ts2 && !tc_hold) begin
             phase_q = P_TS2_CFG; phase_sets = '0; peer_ptr = '0;
           end
           P_TS2_CFG: begin

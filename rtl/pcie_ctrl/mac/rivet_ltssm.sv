@@ -195,6 +195,8 @@ module rivet_ltssm #(
   logic             lane_rev_q,    lane_rev_d;   // full lane reversal sticky
   logic             speed_chg_done_q, speed_chg_done_d; // Speed executed this Recovery
   logic             spd_same_q, spd_same_d;  // Recovery.Speed kept the rate: no PhyStatus
+  logic             dis_rx_ei_q, dis_rx_ei_d;  // Disabled: the receiver went electrically idle
+  logic             dis_ts_q, dis_ts_d;        // Disabled: the TS1s with Disable Link are sent
   logic [7:0]       eq_preset_q;
   logic             l0s_exit_q,    l0s_exit_d;   // Tx_L0s exit (FTS) sub-phase
   logic             tx_hot_reset_q, tx_hot_reset_d; // Downstream is sending Hot Reset
@@ -368,6 +370,8 @@ module rivet_ltssm #(
     lane_rev_d      = lane_rev_q;
     speed_chg_done_d = speed_chg_done_q;
     spd_same_d       = spd_same_q;
+    dis_rx_ei_d      = (state_q == RIVET_LTSSM_DISABLED) && dis_rx_ei_q;
+    dis_ts_d         = (state_q == RIVET_LTSSM_DISABLED) && dis_ts_q;
     l0s_exit_d      = l0s_exit_q;
     tx_hot_reset_d  = tx_hot_reset_q;
     tx_disable_d    = tx_disable_q;
@@ -811,7 +815,14 @@ module rivet_ltssm #(
           idle_rx_ok_d = 1'b1;
         if (idle_sym_any_i && !rx_seen_q)
           rx_seen_d = 1'b1;
-        if (idle_rx_ok_q && rx_seen_q &&
+        // A Downstream Port directed to Hot Reset or Disable after its
+        // Recovery.RcvrCfg sends TS1s with the bit while this side already
+        // waits for Idle data (4.2.6.4.5).
+        if (!IS_DOWNSTREAM && rx_hot_reset)
+          state_d = RIVET_LTSSM_HOT_RESET;
+        else if (!IS_DOWNSTREAM && rx_disable)
+          state_d = RIVET_LTSSM_DISABLED;
+        else if (idle_rx_ok_q && rx_seen_q &&
             (os_sent_cnt_i >= 12'(RIVET_N_TS_AFTER_RX)))
           state_d = RIVET_LTSSM_L0;
         else if (timer_expired)
@@ -846,8 +857,18 @@ module rivet_ltssm #(
         link_up_d  = 1'b0;
         link_pad_d = 1'b0;
         lane_pad_d = 1'b0;
+        // An Upstream Port sends 16 TS1s with Disable Link, then its EIOS
+        // (4.2.6.9: 16 to 32).
+        // The bit stays set in Disabled: a TS1 already started when the count
+        // is reached still carries it.
+        if (!IS_DOWNSTREAM)
+          tx_train_ctrl_o[RIVET_TS_TC_DISABLE] = 1'b1;
         if (IS_DOWNSTREAM && link_disable_req_i) begin
           os_req_o = RIVET_MAC_OS_TS1;
+        end else if (!IS_DOWNSTREAM && !dis_ts_q) begin
+          os_req_o = RIVET_MAC_OS_TS1;
+          if (os_sent_cnt_i >= 12'd16)
+            dis_ts_d = 1'b1;
         end else if (!speed_ei_q) begin
           os_req_o = RIVET_MAC_OS_EIOS;
           if (os_sent_cnt_i >= 12'd2)
@@ -856,10 +877,17 @@ module rivet_ltssm #(
           os_req_o    = RIVET_MAC_OS_NONE;
           powerdown_o = RIVET_PIPE_P1;
         end
+        // Upstream: once this side is idle and the receiver has gone
+        // electrically idle too, an Electrical Idle exit means the
+        // Downstream Port left Disabled; follow it to Detect. Without one,
+        // the 2 ms timeout (4.2.6.9).
+        if (speed_ei_q && ((rxelecidle_i & lane_en_q) == lane_en_q))
+          dis_rx_ei_d = 1'b1;
         if (IS_DOWNSTREAM) begin
           if (!link_disable_req_i && speed_ei_q)
             state_d = RIVET_LTSSM_DETECT_QUIET;
-        end else if (timer_expired) begin
+        end else if (timer_expired ||
+                     (dis_rx_ei_q && ((rxelecidle_i & lane_en_q) != lane_en_q))) begin
           state_d = RIVET_LTSSM_DETECT_QUIET;
         end
       end
@@ -955,6 +983,7 @@ module rivet_ltssm #(
   assign os_cnt_clr_o  = state_change ||
                          ((state_q == RIVET_LTSSM_HOT_RESET) && (exit_eios_d != exit_eios_q)) ||
                          ((state_q == RIVET_LTSSM_DISABLED) && IS_DOWNSTREAM && link_disable_req_i) ||
+                         ((state_q == RIVET_LTSSM_DISABLED) && (dis_ts_d != dis_ts_q)) ||
                          ((state_q == RIVET_LTSSM_TX_L0S) &&
                           ((speed_ei_d != speed_ei_q) ||
                            (l0s_exit_d != l0s_exit_q))) ||
@@ -1046,6 +1075,8 @@ module rivet_ltssm #(
       lane_rev_q      <= 1'b0;
       speed_chg_done_q <= 1'b0;
       spd_same_q       <= 1'b0;
+      dis_rx_ei_q      <= 1'b0;
+      dis_ts_q         <= 1'b0;
       eq_preset_q     <= 8'h00;
       l0s_exit_q      <= 1'b0;
       tx_hot_reset_q  <= 1'b0;
@@ -1078,6 +1109,8 @@ module rivet_ltssm #(
       lane_rev_q      <= lane_rev_d;
       speed_chg_done_q <= speed_chg_done_d;
       spd_same_q       <= spd_same_d;
+      dis_rx_ei_q      <= dis_rx_ei_d;
+      dis_ts_q         <= dis_ts_d;
       if ((rx_eq_data_i != 8'h00) &&
           ((state_q == RIVET_LTSSM_RCVRY_EQ0) ||
            (state_q == RIVET_LTSSM_RCVRY_EQ1) ||
