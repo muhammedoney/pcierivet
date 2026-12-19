@@ -274,6 +274,8 @@ module rivet_pcie_ctrl #(
   logic        err_cor_p, err_uncor_p;
   logic        aer_set_cor, aer_set_nf;
   logic        ur_event, ur_posted;   // Unsupported Request seen (Device Status)
+  logic        poison_cfg, poison_cq; // poisoned request seen (Status, Device Status)
+  logic        pme_to_req, pme_to_ack; // PME_Turn_Off seen, PME_TO_Ack built
   logic        ur_lock;
   logic        slot_pwr_valid;
   logic [7:0]  slot_pwr_value;
@@ -387,6 +389,7 @@ module rivet_pcie_ctrl #(
     .aer_set_cor_i                (aer_set_cor),
     .aer_set_nonfatal_i           (aer_set_nf),
     .ur_detected_i                (ur_event | ur_posted),
+    .poison_detected_i            (poison_cfg | poison_cq),
     .slot_pwr_valid_i             (slot_pwr_valid),
     .slot_pwr_value_i             (slot_pwr_value),
     .slot_pwr_scale_i             (slot_pwr_scale),
@@ -460,8 +463,11 @@ module rivet_pcie_ctrl #(
     .ur_byte_cnt_i   (ur_byte_cnt),
     .ur_lower_addr_i (ur_lower_addr),
     .ur_lock_i       (ur_lock),
+    .pme_to_req_i    (pme_to_req),
+    .pme_to_ack_o    (pme_to_ack),
     .ur_ack_o        (ur_ack),
     .ur_event_o      (ur_event),
+    .poison_event_o  (poison_cfg),
     .rx_accept_o  (cr_rx_acc_cfg),
     .rx_hdr0_o    (cr_rx_h0_cfg),
     .rx_len_dw_o  (cr_rx_len_cfg),
@@ -526,6 +532,8 @@ module rivet_pcie_ctrl #(
       assign slot_pwr_valid = 1'b0;
       assign slot_pwr_value = '0;
       assign slot_pwr_scale = '0;
+      assign poison_cq      = 1'b0;
+      assign pme_to_req     = 1'b0;
     end else begin : g_cq64
       rivet_tl_cq u_tl_cq (
         .clk_i              (pclk),
@@ -557,6 +565,9 @@ module rivet_pcie_ctrl #(
         .slot_pwr_valid_o   (slot_pwr_valid),
         .slot_pwr_value_o   (slot_pwr_value),
         .slot_pwr_scale_o   (slot_pwr_scale),
+        .poison_o           (poison_cq),
+        .pme_to_req_o       (pme_to_req),
+        .pme_to_ack_i       (pme_to_ack),
         .rx_accept_o        (cr_rx_acc_cq),
         .rx_hdr0_o          (cr_rx_h0_cq),
         .rx_len_dw_o        (cr_rx_len_cq)

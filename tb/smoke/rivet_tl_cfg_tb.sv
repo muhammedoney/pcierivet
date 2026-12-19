@@ -13,6 +13,11 @@ module rivet_tl_cfg_tb;
   logic [15:0] own_id;
   logic        soft_rst;
   logic        ur_event;
+  logic        poison_event;
+  logic        pme_req = 1'b0;
+  logic        pme_ack;
+  int unsigned pme_acks = 0;
+  always @(posedge clk) if (pme_ack) pme_acks++;
   logic        sp_v = 1'b0;
   logic [7:0]  rx_k, tx_k;
   logic        rx_l, rx_v, rx_r;
@@ -48,7 +53,7 @@ module rivet_tl_cfg_tb;
     .bar0_base_o(bar0_base), .bar0_mask_o(bar0_mask), .bar0_mem_en_o(bar0_mem_en),
     .bus_master_en_o(bus_master_en),
     .primary_bus_o(), .msi_enable_o(), .msi_addr_o(), .msi_data_o(),
-    .aer_set_cor_i(1'b0), .aer_set_nonfatal_i(1'b0), .ur_detected_i(ur_event),
+    .aer_set_cor_i(1'b0), .aer_set_nonfatal_i(1'b0), .ur_detected_i(ur_event), .poison_detected_i(poison_event),
     .slot_pwr_valid_i(sp_v), .slot_pwr_value_i(8'hA5), .slot_pwr_scale_i(2'd1),
     .link_up_i(1'b1), .link_speed_i(4'h1), .link_width_i(6'h4)
   );
@@ -62,7 +67,7 @@ module rivet_tl_cfg_tb;
     .fab_req_o(fab_req), .fab_write_o(fab_write),
     .fab_addr_o(fab_addr), .fab_be_o(fab_be), .fab_wdata_o(fab_wdata),
     .fab_rdata_i(fab_rdata), .fab_ack_i(fab_ack), .fab_busy_i(fab_busy),
-    .ur_ack_o(), .ur_event_o(ur_event),
+    .ur_ack_o(), .pme_to_req_i(pme_req), .pme_to_ack_o(pme_ack), .ur_event_o(ur_event), .poison_event_o(poison_event),
     .rx_accept_o(rx_acc), .rx_hdr0_o(rx_h0), .rx_len_dw_o(rx_ln),
     .tx_accept_o(tx_acc), .tx_hdr0_o(tx_h0), .tx_len_dw_o(tx_ln)
   );
@@ -322,6 +327,65 @@ module rivet_tl_cfg_tb;
       mgmt_read(10'd30, d);
       if (d[19:16] !== 4'b1010) begin
         $display("ERROR: Device Status %04h after a UR, expected UR Detected and Non-Fatal Error Detected", d[31:16]);
+        $fatal(1);
+      end
+    end
+
+    // --- A poisoned CfgWr is discarded with UR (2.7.2.2) and logged ---
+    begin
+      automatic logic [31:0] il, d;
+      mgmt_write(10'd30, 32'h000F_0000, 4'hC);   // clear Device Status (RW1C)
+      mgmt_read(10'd15, il);
+      beat0 = {8'h0F, 8'h14, 8'h00, 8'h01, 8'h00, 8'h41, 8'h00, RIVET_TLP_B0_CFGWR0};  // byte 2: EP
+      beat1 = {24'h0, ~il[7:0], 8'h3C, 8'h00, 8'h28, 8'h5A};
+      drive_two(beat0, beat1, 8'hFF);
+      wait (tx_v);
+      if ((tx_d[7:0] !== RIVET_TLP_B0_CPL) || (tx_d[55:53] !== 3'b001)) begin
+        $display("ERROR: poisoned CfgWr: completion %02h status %0d, expected Cpl with UR",
+                 tx_d[7:0], tx_d[55:53]);
+        $fatal(1);
+      end
+      @(posedge clk);
+      wait (tx_v && tx_l);
+      @(posedge clk);
+      mgmt_read(10'd15, d);
+      if (d[7:0] !== il[7:0]) begin
+        $display("ERROR: a poisoned CfgWr changed Interrupt Line %02h -> %02h", il[7:0], d[7:0]);
+        $fatal(1);
+      end
+      mgmt_read(10'd1, d);
+      if (d[31] !== 1'b1) begin
+        $display("ERROR: Status %04h after a poisoned request: Detected Parity Error 0", d[31:16]);
+        $fatal(1);
+      end
+      mgmt_read(10'd30, d);
+      if ((d[17] !== 1'b1) || (d[18] !== 1'b0)) begin
+        $display("ERROR: Device Status %04h after a poisoned request: Non-Fatal expected set, Fatal clear", d[31:16]);
+        $fatal(1);
+      end
+    end
+
+    // --- PME_TO_Ack: Msg, 4-DW header, routing 101, code 0x1B (5.3.3.2.1) ---
+    begin
+      @(posedge clk); pme_req = 1'b1;
+      wait (tx_v);
+      pme_req = 1'b0;
+      if ((tx_d[7:0] !== 8'h35) || (tx_d[31:8] !== 24'h0) ||
+          ({tx_d[39:32], tx_d[47:40]} !== own_id) || (tx_d[63:56] !== 8'h1B)) begin
+        $display("ERROR: PME_TO_Ack header DW0-1 %016h, expected b0 35, length 0, Requester ID %04h, code 1B",
+                 tx_d, own_id);
+        $fatal(1);
+      end
+      @(posedge clk);
+      wait (tx_v && tx_l);
+      if ((tx_k !== 8'hFF) || (tx_d !== 64'h0)) begin
+        $display("ERROR: PME_TO_Ack header DW2-3 %016h keep %02h, expected 0, FF", tx_d, tx_k);
+        $fatal(1);
+      end
+      @(posedge clk);
+      pme_req = 1'b0;
+      if (pme_acks != 1) begin
+        $display("ERROR: PME_TO_Ack: %0d acks, expected 1", pme_acks);
         $fatal(1);
       end
     end

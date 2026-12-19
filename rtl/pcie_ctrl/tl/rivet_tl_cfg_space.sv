@@ -53,6 +53,9 @@ module rivet_tl_cfg_space #(
   // An Unsupported Request was detected: UR Detected and Non-Fatal Error
   // Detected (UR is non-fatal by default; 6.2.5, 7.8.5).
   input  logic        ur_detected_i = 1'b0,
+  // A poisoned TLP was received: Status Detected Parity Error, and
+  // Non-Fatal Error Detected (Poisoned TLP Received is non-fatal by default).
+  input  logic        poison_detected_i = 1'b0,
   // Set_Slot_Power_Limit received: Device Capabilities Captured Slot Power
   // Limit Value [25:18] and Scale [27:26] (7.8.3).
   input  logic        slot_pwr_valid_i = 1'b0,
@@ -338,6 +341,7 @@ module rivet_tl_cfg_space #(
       dev_now_c[17] = 1'b1;
       dev_now_c[19] = 1'b1;
     end
+    if (init_done_q && poison_detected_i) dev_now_c[17] = 1'b1;
 
     mem_we    = 1'b0;
     mem_waddr = init_q;
@@ -453,7 +457,7 @@ module rivet_tl_cfg_space #(
               sh_msi_data_q <= '0;
               sh_dev_q      <= cfg_reset_dw(10'd30);
               sh_link_q     <= '0;
-      sh_slot_q     <= '0;
+              sh_slot_q     <= '0;
             end else if (mgmt_pend_q || mgmt_pulse) begin
               addr_q  <= mgmt_pulse ? cfg_mgmt_addr_i : mgmt_addr_q;
               write_q <= mgmt_pulse ? cfg_mgmt_write_i : mgmt_write_q;
@@ -490,6 +494,9 @@ module rivet_tl_cfg_space #(
           end
           default: st_q <= ST_IDLE;
         endcase
+        // After the case, so a write to Status in the same cycle cannot clear it.
+        if (init_done_q && poison_detected_i)
+          sh_cmd_q[31] <= 1'b1;   // Status.Detected Parity Error
       end
     end
   end

@@ -49,9 +49,16 @@ module rivet_tl_cfg #(
   input  logic [11:0] ur_byte_cnt_i = 12'h0,
   input  logic [6:0]  ur_lower_addr_i = 7'h0,
   input  logic        ur_lock_i = 1'b0,   // a locked read: CplLk (2.2.9)
+  // PME_Turn_Off received: answer with PME_TO_Ack (5.3.3.2.1), taken as a
+  // UR request is; ack pulses when the Message is built.
+  input  logic        pme_to_req_i = 1'b0,
+  output logic        pme_to_ack_o,
   output logic        ur_ack_o,
   // Pulses for every UR this block sends (Device Status UR Detected).
   output logic        ur_event_o,
+  // A poisoned request arrived (2.7.2): Detected Parity Error, and its
+  // severity in Device Status.
+  output logic        poison_event_o,
 
   output logic        rx_accept_o,
   output logic [7:0]  rx_hdr0_o,
@@ -87,6 +94,7 @@ module rivet_tl_cfg #(
   logic         fab_req_q;
   logic [15:0]  own_id_q;
   logic         ur_event_q;
+  logic         poison_q;
 
   logic is_cfgrd, is_cfgwr;
   logic [9:0] req_len;
@@ -116,8 +124,13 @@ module rivet_tl_cfg #(
   logic ur_take;
   assign ur_take     = (st_q == ST_RX) && ur_req_i && !have_lo_q;
   assign ur_ack_o    = ur_take;
+  // A UR goes first; PME_TO_Ack waits for it.
+  logic pme_take;
+  assign pme_take    = (st_q == ST_RX) && pme_to_req_i && !ur_req_i && !have_lo_q;
   assign ur_event_o  = ur_event_q;
-  assign rx_tready_o = (st_q == ST_RX) && !fab_busy_i && !ur_take;
+  assign poison_event_o = poison_q;
+  assign pme_to_ack_o   = pme_take;
+  assign rx_tready_o = (st_q == ST_RX) && !fab_busy_i && !ur_take && !pme_take;
 
   assign tx_tdata_o  = (st_q == ST_TX1) ? tx_q[127:64] : tx_q[63:0];
   assign tx_tkeep_o  = (st_q == ST_TX1) ? (tx_has_data_q ? 8'hFF : 8'h0F) : 8'hFF;
@@ -156,9 +169,11 @@ module rivet_tl_cfg #(
       is_wr_q       <= 1'b0;
       fab_req_q     <= 1'b0;
       ur_event_q    <= 1'b0;
+      poison_q      <= 1'b0;
     end else begin
       fab_req_q  <= 1'b0;
       ur_event_q <= 1'b0;
+      poison_q   <= 1'b0;
 
       unique case (st_q)
         ST_RX: begin
@@ -183,6 +198,19 @@ module rivet_tl_cfg #(
             tx_q[95:88]   <= {1'b0, ur_lower_addr_i};
             st_q          <= ST_TX0;
           end
+          if (pme_take) begin
+            // PME_TO_Ack: Msg, 4-DW header without data (16 bytes, no data
+            // credits), gathered and routed to the RC (101), code 0x1B.
+            is_wr_q       <= 1'b0;
+            tx_has_data_q <= 1'b1;
+            tx_len_q      <= 10'd0;
+            tx_q          <= '0;
+            tx_q[7:0]     <= 8'h35;
+            tx_q[39:32]   <= own_id_q[15:8];
+            tx_q[47:40]   <= own_id_q[7:0];
+            tx_q[63:56]   <= 8'h1B;
+            st_q          <= ST_TX0;
+          end
           if (rx_tvalid_i && rx_tready_o) begin
             if (!have_lo_q) begin
               rx_q[63:0] <= rx_tdata_i;
@@ -193,7 +221,10 @@ module rivet_tl_cfg #(
             end
             if (rx_tlast_i) begin
               automatic logic [7:0] b0;
+              automatic logic       poisoned;
               b0 = have_lo_q ? hdr0_q : rx_tdata_i[7:0];
+              // EP, header byte 2 bit 6, on a write: discard it with UR (2.7.2.2).
+              poisoned = is_cfg_wr_b0(b0) && (have_lo_q ? rx_q[22] : rx_tdata_i[22]);
               have_lo_q <= 1'b0;
               if (is_cfg_b0(b0)) begin
                 // Stash requester ID / tag for Cpl. Byte 8 of a 3DW header is the bus.
@@ -204,9 +235,10 @@ module rivet_tl_cfg #(
                 // single-function device has (7.3.1: UR to the others, and a
                 // CfgWr there captures no ID). Downstream completes only its
                 // primary bus.
-                if (IS_DOWNSTREAM ? (rx_tdata_i[7:0] == primary_bus_i)
-                                  : ((rx_tdata_i[10:8] == 3'd0) &&
-                                     ((b0 == RIVET_TLP_B0_CFGRD0) || (b0 == RIVET_TLP_B0_CFGWR0)))) begin
+                if (!poisoned &&
+                    (IS_DOWNSTREAM ? (rx_tdata_i[7:0] == primary_bus_i)
+                                   : ((rx_tdata_i[10:8] == 3'd0) &&
+                                     ((b0 == RIVET_TLP_B0_CFGRD0) || (b0 == RIVET_TLP_B0_CFGWR0))))) begin
                   // Byte 10 [3:0] is the Extended Register Number, byte 11
                   // [7:2] the Register Number: 0x100-0xFFF must not alias
                   // into the first 256 bytes.
@@ -233,6 +265,7 @@ module rivet_tl_cfg #(
                   tx_q[55:48]   <= 8'h20; // status UR in [7:5]
                   ur_event_q    <= 1'b1;
                   tx_q[63:56]   <= 8'h04;
+                  poison_q      <= poisoned;
                   tx_q[95:88]   <= 8'h00; // Lower Address
                   st_q <= ST_TX0;
                 end

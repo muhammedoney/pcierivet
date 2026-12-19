@@ -33,6 +33,10 @@ module rivet_tl_cq_cc_tb;
   logic [1:0]  sp_sc;
   logic [9:0]  sp_last;
   int unsigned sp_n;
+  logic        poison;
+  int unsigned poison_n;
+  logic        pme_req, pme_ack;
+  int unsigned pme_n, pme_wait;
   logic [15:0] ur_id;
   logic [7:0]  ur_tag;
   logic [11:0] ur_bc;
@@ -52,6 +56,8 @@ module rivet_tl_cq_cc_tb;
     .ur_byte_cnt_o(ur_bc), .ur_lower_addr_o(ur_la), .ur_ack_i(ur_ack),
     .ur_posted_o(ur_posted), .ur_lock_o(ur_lock),
     .slot_pwr_valid_o(sp_v), .slot_pwr_value_o(sp_val), .slot_pwr_scale_o(sp_sc),
+    .poison_o(poison),
+    .pme_to_req_o(pme_req), .pme_to_ack_i(pme_ack),
     .rx_accept_o(rx_acc), .rx_hdr0_o(rx_h0), .rx_len_dw_o(rx_ln)
   );
 
@@ -67,6 +73,17 @@ module rivet_tl_cq_cc_tb;
       if (rx_acc) acc_n <= acc_n + 1;
       if (ur_posted) up_n <= up_n + 1;
       if (sp_v) begin sp_n <= sp_n + 1; sp_last <= {sp_sc, sp_val}; end
+      if (poison) poison_n <= poison_n + 1;
+      // PME_TO_Ack sender stand-in: takes the request after 3 cycles.
+      pme_ack <= 1'b0;
+      if (pme_req && !pme_ack) begin
+        if (pme_wait == 3) begin
+          pme_ack  <= 1'b1;
+          pme_n    <= pme_n + 1;
+          pme_wait <= 0;
+        end else
+          pme_wait <= pme_wait + 1;
+      end
       if (ur_req && !ur_ack) begin
         if (ur_wait == 5) begin
           ur_ack  <= 1'b1;
@@ -235,6 +252,8 @@ module rivet_tl_cq_cc_tb;
     cpl_n = 0;
     ur_n = 0; acc_n = 0; up_n = 0; ur_ack = 1'b0;
     sp_n = 0;
+    poison_n = 0;
+    pme_n = 0; pme_wait = 0; pme_ack = 1'b0;
     cq_n = 0;
     dl_event = '0;
     repeat (4) @(posedge clk);
@@ -323,6 +342,23 @@ module rivet_tl_cq_cc_tb;
           errs++;
         end
       end
+    end
+
+    // --- A Completion carries its request's TC and Attr (2.2.9) ---
+    // MemRd, TC 5, Attr {IDO, RO, NS} = 3'b111.
+    repeat (8) @(posedge clk);
+    cpl.delete();
+    cpl_done = 1'b0;
+    wb = '{RIVET_TLP_B0_MEMRD32, 8'h54, 8'h30, 8'h01, 8'h01, 8'h00, 8'h5C, 8'h0F,
+           8'h00, 8'h00, 8'h00, 8'h60};
+    drive_wire();
+    for (int c = 0; c < 2000 && !cpl_done; c++) @(posedge clk);
+    if (cpl.size() < 12) begin
+      $display("ERROR: no completion to the read with TC 5");
+      errs++;
+    end else begin
+      expect8("Cpl byte 1 (TC, Attr[2])", cpl[1], 8'h54);
+      expect8("Cpl byte 2 (Attr[1:0])", cpl[2] & 8'h30, 8'h30);
     end
 
     // --- Flow control class of every request type (2.6.1) ---
@@ -424,6 +460,32 @@ module rivet_tl_cq_cc_tb;
       if ((sp_n != 1) || (sp_last != 10'h25A) || (acc_n != acc0 + 1) || (ur_n != ur0) || (up_n != up0)) begin
         $display("ERROR: Set_Slot_Power_Limit: %0d captures, last %03h (expected 1, 25A), %0d credit returns, %0d URs",
                  sp_n, sp_last, acc_n - acc0, (ur_n - ur0) + (up_n - up0));
+        errs++;
+      end
+      // A poisoned MemWr (EP, header byte 2 bit 6) is reported once (2.7.2),
+      // its credits returned, no UR.
+      repeat (8) @(posedge clk);
+      acc0 = acc_n; ur0 = ur_n; up0 = up_n;
+      wb = '{RIVET_TLP_B0_MEMWR32, 8'h00, 8'h40, 8'h01, 8'h01, 8'h00, 8'h5D, 8'h0F,
+             8'h00, 8'h00, 8'h00, 8'h70, 8'h11, 8'h22, 8'h33, 8'h44};
+      drive_wire();
+      repeat (40) @(posedge clk);
+      if ((poison_n != 1) || (acc_n != acc0 + 1) || (ur_n != ur0) || (up_n != up0)) begin
+        $display("ERROR: poisoned MemWr: %0d poison reports (expected 1), %0d credit returns, %0d URs",
+                 poison_n, acc_n - acc0, (ur_n - ur0) + (up_n - up0));
+        errs++;
+      end
+      // PME_Turn_Off (Msg, broadcast from the RC, code 0x19): one PME_TO_Ack
+      // request, held until taken; credits returned, no UR.
+      repeat (8) @(posedge clk);
+      acc0 = acc_n; ur0 = ur_n; up0 = up_n;
+      wb = '{8'h33, 8'h00, 8'h00, 8'h00, 8'h01, 8'h00, 8'h00, 8'h19,
+             8'h00, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00};
+      drive_wire();
+      repeat (40) @(posedge clk);
+      if ((pme_n != 1) || pme_req || (acc_n != acc0 + 1) || (ur_n != ur0) || (up_n != up0)) begin
+        $display("ERROR: PME_Turn_Off: %0d PME_TO_Ack requests taken (expected 1), request %0b, %0d credit returns, %0d URs",
+                 pme_n, pme_req, acc_n - acc0, (ur_n - ur0) + (up_n - up0));
         errs++;
       end
       expect_rd("BAR0 read after the URs", 32'h0000_0060, 8'h58, 32'h11BB_CC44);

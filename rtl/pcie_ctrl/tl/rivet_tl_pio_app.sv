@@ -60,6 +60,8 @@ module rivet_tl_pio_app #(
   logic [31:0]  addr_q;
   logic [15:0]  req_id_q;
   logic [7:0]   tag_q;
+  logic [2:0]   tc_q;
+  logic [2:0]   attr_q;
   logic [9:0]   len_q;
   logic [9:0]   rem_q;
   logic         is_wr_q;
@@ -109,7 +111,9 @@ module rivet_tl_pio_app #(
         s_axis_cc_tdata[63:48] = req_id_q;
       end
       // DW2: tag; Completer ID Enable 0, so the core uses its own ID.
-      ST_CC1: s_axis_cc_tdata = {dbg_q ? dbg_data_q : pio_rd_q, 24'h0, tag_q};
+      // DW2: Tag, then TC and Attr copied from the request (2.2.9).
+      ST_CC1: s_axis_cc_tdata = {dbg_q ? dbg_data_q : pio_rd_q, 1'b0, attr_q, tc_q,
+                                 17'h0, tag_q};
       ST_CCD: s_axis_cc_tdata = {((rem_q < 10'd2) || dbg_q) ? 32'h0 : pio_rd_q, lo_q};
       default: ;
     endcase
@@ -176,6 +180,8 @@ module rivet_tl_pio_app #(
       addr_q   <= '0;
       req_id_q <= '0;
       tag_q    <= '0;
+      tc_q     <= '0;
+      attr_q   <= '0;
       len_q    <= '0;
       rem_q    <= '0;
       is_wr_q  <= 1'b0;
@@ -213,6 +219,8 @@ module rivet_tl_pio_app #(
             is_wr_q  <= (m_axis_cq_tdata[14:11] == RIVET_CQ_REQ_MEMWR);
             req_id_q <= m_axis_cq_tdata[31:16];
             tag_q    <= m_axis_cq_tdata[39:32];
+            tc_q     <= m_axis_cq_tdata[59:57];
+            attr_q   <= m_axis_cq_tdata[62:60];
             if (m_axis_cq_tlast) begin
               // MemRd — no data beat
               st_q <= dbg_q ? ST_DBG : ST_CC0;

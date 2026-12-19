@@ -51,6 +51,11 @@ module rivet_tl_cq (
   output logic        slot_pwr_valid_o,
   output logic [7:0]  slot_pwr_value_o,
   output logic [1:0]  slot_pwr_scale_o,
+  // A poisoned request arrived (2.7.2); the CQ still delivers its data.
+  output logic        poison_o,
+  // PME_Turn_Off received: held until the PME_TO_Ack is built (5.3.3.2.1).
+  output logic        pme_to_req_o,
+  input  logic        pme_to_ack_i = 1'b0,
 
   // Credit pulse for TL: a TLP forwarded on CQ, or one dropped here
   output logic        rx_accept_o,
@@ -78,6 +83,10 @@ module rivet_tl_cq (
   logic [31:0]  addr_hi_q;
   logic [15:0]  req_id_q;
   logic [7:0]   tag_q;
+  logic [2:0]   tc_q;       // Traffic Class, echoed in the Completion
+  logic [2:0]   attr_q;     // {IDO, RO, NS}
+  logic         poison_q;
+  logic         pme_to_q;   // PME_Turn_Off seen, PME_TO_Ack not yet built
   logic [3:0]   fbe_q, lbe_q;
   logic         is_wr_q;
   logic         is_64_q;
@@ -137,11 +146,14 @@ module rivet_tl_cq (
       end
       ST_DESC1: begin
         // PG213 DW2: [10:0] Dword Count, [14:11] Req Type, [31:16] Requester ID.
-        // DW3: [7:0] Tag; Target Function, BAR ID and BAR Aperture are 0.
+        // DW3: [7:0] Tag, [27:25] TC, [30:28] Attr; Target Function, BAR ID
+        // and BAR Aperture are 0.
         m_axis_cq_tdata[10:0]  = {1'b0, len_q};
         m_axis_cq_tdata[14:11] = req_type_q;
         m_axis_cq_tdata[31:16] = req_id_q;
         m_axis_cq_tdata[39:32] = tag_q;
+        m_axis_cq_tdata[59:57] = tc_q;
+        m_axis_cq_tdata[62:60] = attr_q;
       end
       ST_DATA: begin
         if (cnt_q == 2'd2)
@@ -170,6 +182,8 @@ module rivet_tl_cq (
   assign slot_pwr_valid_o = slot_pwr_valid_q;
   assign slot_pwr_value_o = slot_pwr_q[7:0];
   assign slot_pwr_scale_o = slot_pwr_q[9:8];
+  assign poison_o = poison_q;
+  assign pme_to_req_o = pme_to_q;
   assign ur_req_o        = (st_q == ST_UR);
   assign ur_req_id_o     = req_id_q;
   assign ur_tag_o        = tag_q;
@@ -187,6 +201,8 @@ module rivet_tl_cq (
       addr_hi_q   <= '0;
       req_id_q    <= '0;
       tag_q       <= '0;
+      tc_q        <= '0;
+      attr_q      <= '0;
       fbe_q       <= '0;
       lbe_q       <= '0;
       is_wr_q     <= 1'b0;
@@ -199,6 +215,8 @@ module rivet_tl_cq (
       np_cnt_q    <= 6'd8;
       ur_q        <= 1'b0;
       drop_acc_q  <= 1'b0;
+      poison_q    <= 1'b0;
+      pme_to_q    <= 1'b0;
       lk_q        <= 1'b0;
       unk_q       <= 1'b0;
       sspl_q      <= 1'b0;
@@ -208,6 +226,9 @@ module rivet_tl_cq (
       ur_posted_q <= 1'b0;
     end else begin
       drop_acc_q <= 1'b0;
+      poison_q   <= 1'b0;
+      if (pme_to_ack_i)
+        pme_to_q <= 1'b0;
       ur_posted_q <= 1'b0;
       slot_pwr_valid_q <= 1'b0;
       if (cq_np_req_i != 2'b00 && np_cnt_q != 6'h3F)
@@ -220,10 +241,14 @@ module rivet_tl_cq (
         ST_IDLE: begin
           if (rx_tvalid_i && rx_tready_o) begin
             automatic logic [7:0] b0 = rx_tdata_i[7:0];
+            // EP (header byte 2 bit 6) on a TLP with data: Poisoned TLP Received.
+            poison_q <= rx_tdata_i[22] && rivet_tlp_has_data(b0);
             hdr0_q   <= b0;
             len_q    <= rivet_tlp_len_dw(rx_tdata_i[23:16], rx_tdata_i[31:24]);
             req_id_q <= {rx_tdata_i[39:32], rx_tdata_i[47:40]};  // {bus, devfn}
             tag_q    <= rx_tdata_i[55:48];
+            tc_q     <= rx_tdata_i[14:12];
+            attr_q   <= {rx_tdata_i[10], rx_tdata_i[21:20]};
             fbe_q    <= rx_tdata_i[59:56];
             lbe_q    <= rx_tdata_i[63:60];
             is_64_q  <= (b0 == RIVET_TLP_B0_MEMRD64) || (b0 == RIVET_TLP_B0_MEMWR64) ||
@@ -260,6 +285,9 @@ module rivet_tl_cq (
               // an Unsupported Request here (Type 1 is dropped silently).
               ur_posted_q <= (b0[4:3] == 2'b10) && (rx_tdata_i[63:56] == 8'h7E);
               sspl_q      <= (b0[4:3] == 2'b10) && b0[6] && (rx_tdata_i[63:56] == 8'h50);
+              // PME_Turn_Off (code 0x19, no data): PME_TO_Ack goes back.
+              if ((b0[4:3] == 2'b10) && !b0[6] && (rx_tdata_i[63:56] == 8'h19))
+                pme_to_q <= 1'b1;
               drop_n_q    <= 1'b0;
               if (!rx_tlast_i)
                 st_q <= ST_DROP;
