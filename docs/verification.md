@@ -22,6 +22,29 @@ Primary verified width: **×4** through Gen4 for EP, RC, USP, and DSP. Default e
 .\scripts\sim_bfm_pg213.ps1 -Dut rivet   # Class A+C (+ B WAIVE / D PASS|WAIVE)
 ```
 
+### openPCIE_BFM cross-check
+
+The Gen2 x4 endpoint also runs against the root-complex model of [openPCIE_BFM](https://github.com/chili-chips/openPCIE_BFM), on Verilator under WSL or Linux. The model enumerates the endpoint, moves traffic and injects faults, and its checker tests each Rivet response against a PCIe rule.
+
+```bash
+bash scripts/sim_openpcie_bfm.sh --pipe-scramble RUN_US=6000
+```
+
+`scripts/bfm_openpcie/fetch.sh` clones the BFM at commit `e38f4cc8829700c186deb464cb13fe9311be24ee` into `build/openpcie_bfm/` and builds it. The BFM is GPL-3.0-or-later and BSD-3-Clause licensed, so none of its files are committed here. Rivet's bench (`tb/openpcie/`) and scripts are Apache-2.0 and reference the BFM only by path. The log is `build/openpcie_rivet/run.scr.log`.
+
+**Status: the run does not pass yet.** The model stops at its loopback stage (about 3.6 ms), because Rivet has no Loopback slave. Before that stage, the checker reports these findings (profile `full`):
+
+| Rule group | Findings | Cause |
+|---|---|---|
+| Power management (PM.L23, PM.L1-ENTRY) | 2 | L2/L3 Ready and L1 entry in D3hot are not implemented |
+| Error messages (TL.ERR-MSG) | 5 | ERR_COR, ERR_NONFATAL and ERR_FATAL Messages are not sent; Device Status records the errors |
+| Error status (CFG.ERR-STATUS) | 1 | UR Detected is set with no Unsupported Request since it was cleared |
+| Completions (TL.CPL-MATCH) | 1 | A completion with tag 0 and Requester ID 0 that the model does not expect |
+| Digest receive (TL.DIGEST-RX) | 1 | Credit return for posted writes that carry a digest |
+| Physical layer (PL.TS-SHORT) | 1 | Recovery.RcvrCfg counts the partner's TS2s across a TS that was cut short |
+
+All other rule groups report no findings up to the loopback stage. These include DLLP and Ack/Nak rules, replay, flow control, configuration, Hot Reset, Disabled, framing errors, nullified TLPs, Malformed and poisoned requests, and Unexpected Completions. Each Rivet bug the run found has a UVM test in the regression.
+
 ---
 
 ## Regression
