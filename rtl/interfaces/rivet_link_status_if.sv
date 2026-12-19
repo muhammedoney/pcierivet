@@ -16,6 +16,9 @@ interface rivet_link_status_if (
   logic       aspm_l1_req;
   logic       hot_reset_req;
   logic       link_disable_req;
+  // PERST#: while 1 rivet_tb_top holds the controller and its user-side
+  // interfaces in reset (default 0). The link partner is not reset.
+  logic       perst_assert;
   // Directed inject of one config TLP into rivet_tl_cfg. rivet_tb_top owns the handshake.
   logic       cfg_inj_go;
   logic [7:0] cfg_inj_bus;

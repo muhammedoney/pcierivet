@@ -56,6 +56,42 @@ class rivet_phy_vseq extends uvm_sequence;
     return v;
   endfunction
 
+  // From reset to L0 at Gen2 with credits settled, then the partner's
+  // Type 0 CfgWr that assigns the endpoint its bus and device.
+  task bring_up();
+    bit ok;
+    wait (status_vif.preset_n === 1'b1);
+    // First L0 is at Gen1. The partner, as a root port would, then forces
+    // Recovery so both sides move to Gen2.
+    for (int unsigned c = 0; c < watchdog_cycles; c++) begin
+      @(posedge status_vif.pclk);
+      if ((status_vif.cfg_ltssm_state == 6'h10) && status_vif.link_up) break;
+    end
+    if (status_vif.pipe_rate == 3'd0) begin
+      repeat (200) @(posedge status_vif.pclk);
+      uvm_config_db#(bit)::set(null, "*", "peer_recovery_fired", 1'b0);
+      uvm_config_db#(bit)::set(null, "*", "peer_recovery_go", 1'b1);
+      repeat (50) @(posedge status_vif.pclk);
+    end
+    wait_l0_gen2(watchdog_cycles, ok);
+    if (!ok)
+      `uvm_fatal(get_type_name(), "Did not reach L0 at Gen2")
+    width_at_l0 = status_vif.negotiated_width;
+    rate_at_l0  = status_vif.pipe_rate;
+    repeat (fc_settle_cycles) @(posedge status_vif.pclk);
+    uvm_config_db#(bit [15:0])::set(null, "*", "peer_cfgwr_bdf", cfg_bdf);
+    uvm_config_db#(bit)::set(null, "*", "peer_cfgwr_go", 1'b1);
+    for (int unsigned c = 0; c < 20_000; c++) begin
+      bit go;
+      @(posedge status_vif.pclk);
+      go = 1'b1;
+      void'(uvm_config_db#(bit)::get(null, "*", "peer_cfgwr_go", go));
+      if (!go) break;
+    end
+    // Time for the DUT to take the write and return its Cpl.
+    repeat (2000) @(posedge status_vif.pclk);
+  endtask
+
   // L0 at Gen2: the speed change through Recovery is part of training.
   task wait_l0_gen2(int unsigned max_cyc, output bit ok);
     logic [5:0] prev;
@@ -162,36 +198,7 @@ class rivet_phy_vseq extends uvm_sequence;
     if (!uvm_config_db#(rivet_link_status_vif)::get(null, "uvm_test_top", "status_vif", status_vif))
       `uvm_fatal(get_type_name(), "rivet_link_status_if not set")
 
-    wait (status_vif.preset_n === 1'b1);
-    // First L0 is at Gen1. The partner, as a root port would, then forces
-    // Recovery so both sides move to Gen2.
-    for (int unsigned c = 0; c < watchdog_cycles; c++) begin
-      @(posedge status_vif.pclk);
-      if ((status_vif.cfg_ltssm_state == 6'h10) && status_vif.link_up) break;
-    end
-    if (status_vif.pipe_rate == 3'd0) begin
-      repeat (200) @(posedge status_vif.pclk);
-      uvm_config_db#(bit)::set(null, "*", "peer_recovery_fired", 1'b0);
-      uvm_config_db#(bit)::set(null, "*", "peer_recovery_go", 1'b1);
-      repeat (50) @(posedge status_vif.pclk);
-    end
-    wait_l0_gen2(watchdog_cycles, ok);
-    if (!ok)
-      `uvm_fatal(get_type_name(), "Did not reach L0 at Gen2")
-    width_at_l0 = status_vif.negotiated_width;
-    rate_at_l0  = status_vif.pipe_rate;
-    repeat (fc_settle_cycles) @(posedge status_vif.pclk);
-    uvm_config_db#(bit [15:0])::set(null, "*", "peer_cfgwr_bdf", cfg_bdf);
-    uvm_config_db#(bit)::set(null, "*", "peer_cfgwr_go", 1'b1);
-    for (int unsigned c = 0; c < 20_000; c++) begin
-      bit go;
-      @(posedge status_vif.pclk);
-      go = 1'b1;
-      void'(uvm_config_db#(bit)::get(null, "*", "peer_cfgwr_go", go));
-      if (!go) break;
-    end
-    // Time for the DUT to take the write and return its Cpl.
-    repeat (2000) @(posedge status_vif.pclk);
+    bring_up();
 
     cq_idle    = rivet_axi_st_idle_seq::type_id::create("cq_idle");
     rc_idle    = rivet_axi_st_idle_seq::type_id::create("rc_idle");

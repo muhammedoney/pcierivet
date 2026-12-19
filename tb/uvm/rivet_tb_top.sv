@@ -104,17 +104,23 @@ module rivet_tb_top;
     .out_rxstatus (ch_rxstatus)
   );
   rivet_link_status_if status_if (.pclk(pclk), .preset_n(preset_n));
+  // PERST# (status_if.perst_assert) resets the controller and the user logic
+  // on its AXI ports, as a vendor core's user_reset does. The link partner
+  // keeps running.
+  logic dut_user_resetn, dut_preset_n;
+  assign dut_user_resetn = user_resetn & ~status_if.perst_assert;
+  assign dut_preset_n    = preset_n & ~status_if.perst_assert;
   rivet_axi_st_if #(.DATA_WIDTH(AXI_W), .KEEP_WIDTH(KEEP_W), .USER_WIDTH(88), .READY_WIDTH(4))
-    cq_if (.aclk(user_clk), .aresetn(user_resetn));
+    cq_if (.aclk(user_clk), .aresetn(dut_user_resetn));
   rivet_axi_st_if #(.DATA_WIDTH(AXI_W), .KEEP_WIDTH(KEEP_W), .USER_WIDTH(88), .READY_WIDTH(4))
-    cc_if (.aclk(user_clk), .aresetn(user_resetn));
+    cc_if (.aclk(user_clk), .aresetn(dut_user_resetn));
   rivet_axi_st_if #(.DATA_WIDTH(AXI_W), .KEEP_WIDTH(KEEP_W), .USER_WIDTH(88), .READY_WIDTH(4))
-    rq_if (.aclk(user_clk), .aresetn(user_resetn));
+    rq_if (.aclk(user_clk), .aresetn(dut_user_resetn));
   rivet_axi_st_if #(.DATA_WIDTH(AXI_W), .KEEP_WIDTH(KEEP_W), .USER_WIDTH(88), .READY_WIDTH(4))
-    rc_if (.aclk(user_clk), .aresetn(user_resetn));
-  rivet_cfg_mgmt_if cfg_if (.aclk(user_clk), .aresetn(user_resetn));
-  rivet_companion_if comp_if (.aclk(user_clk), .aresetn(user_resetn));
-  rivet_interrupt_if intr_if (.aclk(user_clk), .aresetn(user_resetn));
+    rc_if (.aclk(user_clk), .aresetn(dut_user_resetn));
+  rivet_cfg_mgmt_if cfg_if (.aclk(user_clk), .aresetn(dut_user_resetn));
+  rivet_companion_if comp_if (.aclk(user_clk), .aresetn(dut_user_resetn));
+  rivet_interrupt_if intr_if (.aclk(user_clk), .aresetn(dut_user_resetn));
 
   // cq_np_req driven by companion_agent (defaults to 2'b01 in driver).
 
@@ -137,9 +143,9 @@ module rivet_tb_top;
     .N_TS1_POLLING(N_TS1_POLLING)
   ) dut (
     .user_clk(user_clk),
-    .user_resetn(user_resetn),
+    .user_resetn(dut_user_resetn),
     .pclk(pclk),
-    .preset_n(preset_n),
+    .preset_n(dut_preset_n),
     .m_axis_cq_tdata(cq_if.tdata),
     .m_axis_cq_tkeep(cq_if.tkeep),
     .m_axis_cq_tlast(cq_if.tlast),
@@ -262,6 +268,7 @@ module rivet_tb_top;
     status_if.aspm_l1_req      = 1'b0;
     status_if.hot_reset_req    = 1'b0;
     status_if.link_disable_req = 1'b0;
+    status_if.perst_assert     = 1'b0;
     status_if.cfg_inj_go       = 1'b0;
     status_if.cfg_inj_bus      = 8'h00;
     status_if.cfg_inj_done     = 1'b0;

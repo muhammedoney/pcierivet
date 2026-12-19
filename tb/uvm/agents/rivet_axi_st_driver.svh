@@ -46,11 +46,19 @@ class rivet_axi_st_driver extends uvm_driver #(rivet_axi_st_item);
     end
   endtask
 
+  // The user logic is reset with the core (PERST#): a packet in flight is
+  // dropped, the port goes idle, and the item ends when reset is released.
+  task abort_on_reset();
+    drive_reset_idle();
+    wait (vif.aresetn === 1'b1);
+  endtask
+
   task drive_item(rivet_axi_st_item req);
     if (is_master && req.use_burst) begin
       int unsigned i;
       if (req.burst_data.size() == 0)
         return;
+      if (vif.aresetn !== 1'b1) begin abort_on_reset(); return; end
       @(posedge vif.aclk);
       vif.tdata  <= $bits(vif.tdata)'(req.burst_data[0]);
       vif.tkeep  <= $bits(vif.tkeep)'(req.burst_keep[0]);
@@ -63,6 +71,7 @@ class rivet_axi_st_driver extends uvm_driver #(rivet_axi_st_item);
         do begin
           @(posedge vif.aclk);
           guard++;
+          if (vif.aresetn !== 1'b1) begin abort_on_reset(); return; end
           if (guard > 100_000)
             `uvm_fatal(get_type_name(),
               $sformatf("RQ burst beat %0d waited 100000 cycles", i))
@@ -73,9 +82,10 @@ class rivet_axi_st_driver extends uvm_driver #(rivet_axi_st_item);
         vif.tlast <= req.burst_last[i];
         vif.tuser <= (req.burst_user_q.size() > i) ? req.burst_user_q[i] : req.burst_user;
       end
-      do
+      do begin
         @(posedge vif.aclk);
-      while ((vif.tready & 4'hF) == 4'h0);
+        if (vif.aresetn !== 1'b1) begin abort_on_reset(); return; end
+      end while ((vif.tready & 4'hF) == 4'h0);
       vif.tvalid <= 1'b0;
       vif.tlast  <= 1'b0;
     end else if (is_master) begin
@@ -88,6 +98,7 @@ class rivet_axi_st_driver extends uvm_driver #(rivet_axi_st_item);
       if (req.tvalid) begin
         forever begin
           @(posedge vif.aclk);
+          if (vif.aresetn !== 1'b1) begin abort_on_reset(); return; end
           if ((vif.tready & 4'hF) != 4'h0)
             break;
         end

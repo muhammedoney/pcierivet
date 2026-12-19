@@ -87,7 +87,8 @@ foreach ($n in @(
     "smoke_dl_ack_lost_gen2_x4", "smoke_dl_replay_roll_gen2_x4",
     "smoke_lane_skew_gen2_x4", "smoke_polarity_gen2_x4", "smoke_skp_eb_gen2_x4",
     "smoke_credit_starve_gen2_x4",
-    "smoke_backpressure_gen2_x4"
+    "smoke_backpressure_gen2_x4",
+    "smoke_perst_traffic_gen2_x4", "smoke_recovery_traffic_gen2_x4", "smoke_hot_reset_traffic_gen2_x4"
   )) { Add-Test $n 2 4 0 "g2ep" "smoke" }
 foreach ($s in 1..5) { Add-Test "soak_mixed_gen2_x4" 2 4 0 "g2ep" "smoke" $s }
 

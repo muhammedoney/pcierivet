@@ -22,6 +22,10 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   bit            tlp_cpld_enable = 0;
   bit            speed_change_enable = 0; // set TS rate-ID bit 7 in Recovery
   bit            hot_reset_enable = 0;    // set TS training-control Hot Reset
+  // One Recovery without the speed-change bit: a plain retrain at the current
+  // rate. Armed by peer_recovery_plain with peer_recovery_go, cleared at L0.
+  bit            plain_rec = 0;
+  bit            plain_rec_left_idle = 0;
   bit            disable_link_enable = 0; // set TS training-control Disable Link
   bit            gen3_block_only = 0;     // drive blocks, do not run the LTSSM
   bit            peer_gen3 = 0;           // advertise 8 GT/s and send blocks after Recovery.Speed
@@ -900,7 +904,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       send_os       = peer_active && (phase_q != P_IDLE);
       // Advertise Gen2, or 8 GT/s when peer_gen3. Speed-change bit in Recovery TS.
       peer_rate_byte = peer_gen4 ? 8'h1E : (peer_gen3 ? 8'h0E : PEER_RATE);
-      if ((speed_change_enable || peer_gen3 || peer_gen4) && send_os && !send_link_pad)
+      if ((speed_change_enable || peer_gen3 || peer_gen4) && send_os && !send_link_pad && !plain_rec)
         peer_rate_byte = peer_rate_byte | 8'h80;
       peer_train_byte = 8'h00;
       if (tc_inject_active && send_os && !send_link_pad) begin
@@ -1006,6 +1010,16 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           end
           if (hot_reset_go || disable_go)
             tc_inject_active = 1'b1;
+          begin
+            bit plain;
+            plain = 1'b0;
+            void'(uvm_config_db#(bit)::get(null, "*", "peer_recovery_plain", plain));
+            if (plain && recovery_go) begin
+              plain_rec           = 1'b1;
+              plain_rec_left_idle = 1'b0;
+              uvm_config_db#(bit)::set(null, "*", "peer_recovery_plain", 1'b0);
+            end
+          end
           uvm_config_db#(bit)::set(null, "*", "peer_recovery_go", 1'b0);
           uvm_config_db#(bit)::set(null, "*", "peer_hot_reset_go", 1'b0);
           uvm_config_db#(bit)::set(null, "*", "peer_disable_go", 1'b0);
@@ -1519,6 +1533,13 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           end
           default: ;
         endcase
+      end
+
+      if (plain_rec) begin
+        if (phase_q != P_IDLE)
+          plain_rec_left_idle = 1'b1;
+        else if (plain_rec_left_idle)
+          plain_rec = 1'b0;
       end
 
       // After the PIPE rate is 8 GT/s or 16 GT/s, replace the 8b/10b symbols
