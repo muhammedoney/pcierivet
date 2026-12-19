@@ -109,13 +109,13 @@ module rivet_tl_rq_g4 #(
                       s_axis_rq_tuser[RIVET_RQ_TUSER_NEXT_SOP];
   // PAY can take another 32 bytes after one drain. TAIL can take the next
   // descriptor only when the whole tail leaves in this cycle.
-  assign s_axis_rq_tready = bus_master_en_i &&
-                            ((st_q == ST_IDLE) ||
+  // BME gates the start of a request only (see rivet_tl_rq).
+  assign s_axis_rq_tready = ((bus_master_en_i && (st_q == ST_IDLE)) ||
                              ((st_q == ST_PAY) && !split_beat &&
                               ((res_n_q <= 7'd32) || slot_free)) ||
                              ((st_q == ST_PAY) && split_beat && slot_free &&
                               (res_n_q <= 7'd16)) ||
-                             ((st_q == ST_TAIL) && slot_free &&
+                             ((st_q == ST_TAIL) && bus_master_en_i && slot_free &&
                               (res_n_q <= 7'd32)));
   assign accept = s_axis_rq_tvalid && s_axis_rq_tready;
 

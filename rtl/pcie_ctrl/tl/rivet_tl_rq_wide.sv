@@ -81,7 +81,8 @@ module rivet_tl_rq_wide #(
   assign rq_tag_av_o      = tag_av_q;
 
   assign slot_free = !tx_v_q || tx_tready_i;
-  assign s_axis_rq_tready = bus_master_en_i && slot_free &&
+  // BME gates the start of a request only (see rivet_tl_rq).
+  assign s_axis_rq_tready = (bus_master_en_i || (st_q != ST_IDLE)) && slot_free &&
                             ((st_q == ST_IDLE) || (st_q == ST_DW0) ||
                              ((st_q == ST_PAY) && (res_n_q < 5'd16)));
   assign accept = s_axis_rq_tvalid && s_axis_rq_tready;

@@ -87,6 +87,17 @@ of the function: configuration space walks back to its reset image (it holds
 no sticky registers) and the captured ID returns to 0x0000. The walk takes
 1024 pclk cycles; configuration requests wait for it.
 
+What the user gave the controller before such a reset does not reach the
+link after it. Both sequence numbers start over at 0 and the replay buffer is
+emptied. TLPs already queued for transmission are discarded, and so is any
+TLP that would start while the data link is down. On RQ, every request is
+accepted and discarded until software sets Bus Master Enable again. A request
+whose first beat was taken before the reset is taken to its end and
+discarded, so `s_axis_rq_tready` never stops inside a packet. Before the
+first enumeration after power-on, requests wait for Bus Master Enable as
+before. A Recovery does none of this: a TLP cut off on the link by Recovery
+is replayed from the replay buffer and reaches the partner once.
+
 Limits: at 128 bits CQ and CC still use the 64-bit layout in the low half of
 the beat (RC uses the full 128 bits). The 256-bit CQ delivers one write data
 DW.

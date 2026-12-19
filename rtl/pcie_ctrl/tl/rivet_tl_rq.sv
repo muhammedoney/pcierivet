@@ -130,7 +130,10 @@ module rivet_tl_rq #(
   assign more_fire = (st_q == ST_MORE) && more_beat && tx_tready_i;
   assign more_room = more_fire ? (sh_n_q - more_take) : sh_n_q;
 
-  assign s_axis_rq_tready = bus_master_en_i && !cfg_stall &&
+  // Bus Master Enable gates the start of a request only. A request whose
+  // first beat was taken is taken to its end, so clearing BME (a Hot Reset)
+  // never leaves the user port stopped inside a packet.
+  assign s_axis_rq_tready = (bus_master_en_i || (st_q != ST_D0)) && !cfg_stall &&
                             ((st_q == ST_D0) || (st_q == ST_D1) || (st_q == ST_DAT) ||
                              ((st_q == ST_MORE) && (dw_left_q != 10'd0) &&
                               (more_room <= 4'd4)));

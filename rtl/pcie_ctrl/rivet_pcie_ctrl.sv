@@ -630,6 +630,7 @@ module rivet_pcie_ctrl #(
   logic [AXI_KEEP_WIDTH-1:0] rq_u_tkeep, rq_p_tkeep;
   logic                      rq_u_tlast, rq_u_tvalid, rq_u_tready;
   logic                      rq_p_tlast, rq_p_tvalid, rq_p_tready;
+  logic                      rq_f_tvalid, rq_f_tready;
   logic [AXI_RQ_USER_W-1:0]  rq_u_tuser, rq_p_tuser;
   // 0 = descriptor beat 0, 1 = descriptor beat 1, 2 = payload.
   logic [1:0]                rq_ph_q;
@@ -695,10 +696,37 @@ module rivet_pcie_ctrl #(
     .m_tdata_o  (rq_p_tdata),
     .m_tkeep_o  (rq_p_tkeep),
     .m_tlast_o  (rq_p_tlast),
-    .m_tvalid_o (rq_p_tvalid),
-    .m_tready_i (rq_p_tready),
+    .m_tvalid_o (rq_f_tvalid),
+    .m_tready_i (rq_f_tready),
     .m_tuser_o  (rq_p_tuser)
   );
+
+  // After a conventional reset (cfg_soft_rst) the function may not use a
+  // request the user gave before it, and may not start one until software
+  // sets Bus Master Enable again. Whole packets from the RQ FIFO are dropped
+  // in that window. A packet the RQ already started is passed to its end, so
+  // the RQ never waits inside a packet.
+  logic rq_in_pkt_q, rq_drop_pkt_q, rq_flush_q, rq_drop_now;
+  assign rq_drop_now = rq_in_pkt_q ? rq_drop_pkt_q : rq_flush_q;
+  assign rq_p_tvalid = rq_f_tvalid && !rq_drop_now;
+  assign rq_f_tready = rq_drop_now || rq_p_tready;
+  always_ff @(posedge pclk or negedge pclk_rst_sync_n) begin
+    if (!pclk_rst_sync_n) begin
+      rq_in_pkt_q   <= 1'b0;
+      rq_drop_pkt_q <= 1'b0;
+      rq_flush_q    <= 1'b0;
+    end else begin
+      if (cfg_soft_rst)
+        rq_flush_q <= 1'b1;
+      else if (bus_master_en)
+        rq_flush_q <= 1'b0;
+      if (rq_f_tvalid && rq_f_tready) begin
+        if (!rq_in_pkt_q)
+          rq_drop_pkt_q <= rq_flush_q;
+        rq_in_pkt_q <= !rq_p_tlast;
+      end
+    end
+  end
 
   generate
     if (AXI_DATA_WIDTH >= 256) begin : g_rq256
@@ -1059,6 +1087,7 @@ module rivet_pcie_ctrl #(
     .clk_i      (pclk),
     .rst_ni     (pclk_rst_sync_n),
     .fc_i       (dll_to_tl_fc),
+    .link_up_i  (link_up),
     .s_tdata_i  (tlm_tx_tdata),
     .s_tkeep_i  (tlm_tx_tkeep),
     .s_tlast_i  (tlm_tx_tlast),
