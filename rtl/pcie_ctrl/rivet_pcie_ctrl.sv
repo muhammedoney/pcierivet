@@ -398,6 +398,7 @@ module rivet_pcie_ctrl #(
   );
 
   logic [2:0] max_payload;  // Device Control Max_Payload_Size, for the replay timer
+  logic       ext_synch;    // Link Control Extended Synch, for the LTSSM
   rivet_tl_cfg_space #(.MODE(MODE)) u_cfg_space (
     .clk_i                        (pclk),
     .rst_ni                       (pclk_rst_sync_n),
@@ -424,6 +425,7 @@ module rivet_pcie_ctrl #(
     .bar0_mem_en_o                (bar0_mem_en),
     .bus_master_en_o              (bus_master_en),
     .max_payload_o                (max_payload),
+    .ext_synch_o                  (ext_synch),
     .primary_bus_o                (primary_bus),
     .msi_enable_o                 (msi_enable_p),
     .msi_addr_o                   (msi_addr_p),
@@ -1430,6 +1432,7 @@ module rivet_pcie_ctrl #(
     .dll_rx_ready_i          (dll_rx_ready),
     .mac_to_dll_sb_o         (mac_to_dll_sb),
     .dll_to_mac_sb_i         (dll_to_mac_sb),
+    .ext_synch_i             (ext_synch),
     .ltssm_state_o           (ltssm_state),
     .link_up_o               (link_up),
     .pipe_txdata_o           (pipe_txdata),

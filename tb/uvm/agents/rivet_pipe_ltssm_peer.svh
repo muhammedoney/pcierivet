@@ -888,6 +888,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     bit          dut_ts1_spd;   // a DUT TS1 with speed_change since L0
     logic [7:0]  dut_ts_tc;     // DUT TS on lane 0: Training Control
     int unsigned dut_dis_ts1;   // DUT TS1s in a row with Disable Link, lane 0
+    int unsigned dut_ts1_run;   // DUT TS1s in a row, lane 0; published at its next TS2
     bit          dut_spd_err;
     int unsigned dut_eios_pos;  // symbols into the EIOS in progress, 0 outside
     bit          dut_ei_q;      // lane 0 TxElecIdle last cycle
@@ -1010,7 +1011,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     dut_eios_pos = 0;
     dut_ei_q     = 1'b1;
     dut_ts_pos = 0; dut_ts_rate = 8'h00; dut_ts1_spd = 1'b0; dut_spd_err = 1'b0;
-    dut_ts_tc = 8'h00; dut_dis_ts1 = 0;
+    dut_ts_tc = 8'h00; dut_dis_ts1 = 0; dut_ts1_run = 0;
     void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_skp_interval", skp_interval));
     skp_cnt  = 0;
     skp_left = 0;
@@ -1160,6 +1161,15 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             if (dut_ts_pos == 5) dut_ts_tc = vif.txdata[8*s +: 8];
             if ((dut_ts_pos == 6) && !vif.txdatak[s] && (vif.txdata[8*s +: 8] == SYM_TS1_ID))
               dut_dis_ts1 = dut_ts_tc[1] ? dut_dis_ts1 + 1 : 0;
+            if ((dut_ts_pos == 6) && !vif.txdatak[s]) begin
+              if (vif.txdata[8*s +: 8] == SYM_TS1_ID)
+                dut_ts1_run++;
+              else if (vif.txdata[8*s +: 8] == SYM_TS2_ID) begin
+                if (dut_ts1_run != 0)
+                  uvm_config_db#(int unsigned)::set(null, "*", "peer_dut_ts1_run", dut_ts1_run);
+                dut_ts1_run = 0;
+              end
+            end
             if ((dut_ts_pos == 6) && !vif.txdatak[s] && dut_ts_rate[7]) begin
               if (vif.txdata[8*s +: 8] == SYM_TS1_ID)
                 dut_ts1_spd = 1'b1;

@@ -68,6 +68,8 @@ module rivet_mac #(
   input  logic [18*LANES-1:0]              pipe_rxeq_new_txcoeff_i,
   input  logic [LANES-1:0]                 pipe_rxeq_adapt_done_i,
   input  logic [LANES-1:0]                 pipe_rxeq_done_i,
+  // Link Control Extended Synch: 1024 TS1s in Recovery.RcvrLock (4.2.6.4.1).
+  input  logic                             ext_synch_i = 1'b0,
   output logic                             pipe_as_mac_in_detect_o,
   output logic                             pipe_as_cdr_hold_req_o,
   output logic                             pipe_as_mac_in_L0_o,
@@ -280,6 +282,7 @@ module rivet_mac #(
     .nak_storm_i          (dll_to_mac_sb_i.nak_storm),
     .aspm_l0s_req_i       (aspm_l0s_req),
     .aspm_l1_req_i        (aspm_l1_req),
+    .ext_synch_i          (ext_synch_i),
     .hot_reset_req_i      (hot_reset_req),
     .link_disable_req_i   (link_disable_req),
     .eq_search_i          (eq_search),

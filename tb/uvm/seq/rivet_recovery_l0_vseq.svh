@@ -15,6 +15,11 @@ class rivet_recovery_l0_vseq extends uvm_sequence;
   // 1: the peer sends TS1s with RxValid held high (peer_rec_ts_go), as a
   // host starts a retrain or a speed change.
   bit          ts_entry        = 0;
+  // 1: set Extended Synch in Link Control first. The DUT must send at least
+  // ext_synch_ts1 TS1s in Recovery.RcvrLock before its first TS2 (4.2.6.4.1):
+  // 1024 in the spec, the bench's N_TS1_POLLING here, as its timers are scaled.
+  bit          ext_synch       = 0;
+  int unsigned ext_synch_ts1   = 32;
 
   rivet_link_status_vif status_vif;
 
@@ -51,6 +56,15 @@ class rivet_recovery_l0_vseq extends uvm_sequence;
       `uvm_fatal(get_type_name(), "Did not reach L0")
 
     repeat (hold_l0_cycles) @(posedge status_vif.pclk);
+    if (ext_synch) begin
+      rivet_cfg_mgmt_one_seq lc;
+      lc = rivet_cfg_mgmt_one_seq::type_id::create("link_ctl");
+      lc.wr = 1'b1;
+      lc.a  = 10'd32;
+      lc.d  = 32'h0000_0080;
+      lc.start(p_sequencer.cfg_sqr);
+      uvm_config_db#(int unsigned)::set(null, "*", "peer_dut_ts1_run", 0);
+    end
 
     if (ts_entry) begin
       uvm_config_db#(bit)::set(null, "*", "peer_recovery_fired", 1'b0);
@@ -95,6 +109,14 @@ class rivet_recovery_l0_vseq extends uvm_sequence;
     if (!back_l0)
       `uvm_fatal(get_type_name(), "Did not return to L0 after Recovery")
 
+    if (ext_synch) begin
+      int unsigned run;
+      run = 0;
+      void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_dut_ts1_run", run));
+      `uvm_info(get_type_name(), $sformatf("DUT TS1s before its first TS2 in Recovery: %0d", run), UVM_LOW)
+      if (run < ext_synch_ts1)
+        `uvm_error(get_type_name(), $sformatf("Extended Synch set: the DUT sent %0d TS1s before its first TS2, at least %0d (4.2.6.4.1)", run, ext_synch_ts1))
+    end
     `uvm_info(get_type_name(), "Recovery L0 round-trip OK", UVM_LOW)
   endtask
 endclass : rivet_recovery_l0_vseq

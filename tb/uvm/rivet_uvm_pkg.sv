@@ -131,6 +131,7 @@ package rivet_uvm_pkg;
   `include "tests/smoke_tlp_rq_rc_gen2_x4.svh"
   `include "tests/smoke_tlp_cpl_unexp_gen2_x4.svh"
   `include "tests/smoke_recovery_l0_gen2_x4.svh"
+  `include "tests/smoke_recovery_ext_synch_gen2_x4.svh"
   `include "tests/smoke_recovery_ts_gen2_x4.svh"
   `include "tests/smoke_recovery_speed_gen2_x4.svh"
   `include "tests/smoke_gen3_l0_x4.svh"

@@ -77,6 +77,9 @@ module rivet_ltssm #(
   // Minimal ASPM requests (level): L0 → Tx_L0s / L1 while asserted.
   input  logic             aspm_l0s_req_i,
   input  logic             aspm_l1_req_i,
+  // Link Control Extended Synch: N_TS1_POLLING (1024, as Polling.Active)
+  // TS1s in Recovery.RcvrLock before RcvrCfg (4.2.6.4.1).
+  input  logic             ext_synch_i = 1'b0,
   // Downstream only. Level requests; Upstream ignores them.
   input  logic             hot_reset_req_i,
   input  logic             link_disable_req_i,
@@ -739,7 +742,8 @@ module rivet_ltssm #(
           state_d = RIVET_LTSSM_HOT_RESET;
         else if (!IS_DOWNSTREAM && rx_disable)
           state_d = RIVET_LTSSM_DISABLED;
-        else if (rx_seen_q && (os_sent_cnt_i >= 12'(RIVET_N_TS_AFTER_RX)))
+        else if (rx_seen_q && (os_sent_cnt_i >= 12'(RIVET_N_TS_AFTER_RX)) &&
+                 (!ext_synch_i || (os_sent_cnt_i >= 12'(N_TS1_POLLING))))
           state_d = RIVET_LTSSM_RECOVERY_RCVRCFG;
         else if (timer_expired)
           state_d = RIVET_LTSSM_DETECT_QUIET;

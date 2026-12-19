@@ -11,6 +11,7 @@ module rivet_tl_cfg_tb;
   logic clk, rst_n;
   logic [63:0] rx_d, tx_d;
   logic [15:0] own_id;
+  logic        ext_synch;
   logic        soft_rst;
   logic        ur_event;
   logic        poison_event;
@@ -53,6 +54,7 @@ module rivet_tl_cfg_tb;
     .bar0_base_o(bar0_base), .bar0_mask_o(bar0_mask), .bar0_mem_en_o(bar0_mem_en),
     .bus_master_en_o(bus_master_en),
     .max_payload_o(),
+    .ext_synch_o(ext_synch),
     .primary_bus_o(), .msi_enable_o(), .msi_addr_o(), .msi_data_o(),
     .aer_set_cor_i(1'b0), .aer_set_nonfatal_i(1'b0), .ur_detected_i(ur_event), .poison_detected_i(poison_event),
     .slot_pwr_valid_i(sp_v), .slot_pwr_value_i(8'hA5), .slot_pwr_scale_i(2'd1),
@@ -262,6 +264,16 @@ module rivet_tl_cfg_tb;
       mgmt_read(10'd32, d);
       if (d[15:0] !== 16'h00C0) begin
         $display("ERROR: Link Control %04h after writing 01F0, expected 00C0", d[15:0]);
+        $fatal(1);
+      end
+      // Extended Synch (bit 7) goes to the LTSSM.
+      if (ext_synch !== 1'b1) begin
+        $display("ERROR: Extended Synch set in Link Control, ext_synch_o %b", ext_synch);
+        $fatal(1);
+      end
+      mgmt_write(10'd32, 32'h0000_0040, 4'h3);
+      if (ext_synch !== 1'b0) begin
+        $display("ERROR: Extended Synch cleared in Link Control, ext_synch_o %b", ext_synch);
         $fatal(1);
       end
       // Link Control 2: Target Link Speed starts at the highest speed in Link

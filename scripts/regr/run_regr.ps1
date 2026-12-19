@@ -78,7 +78,7 @@ foreach ($n in @(
     "smoke_tlp_rq_rc_gen2_x4", "smoke_tlp_cpl_unexp_gen2_x4", "smoke_tlp_cq_cc_mem64_gen2_x4", "smoke_cfg_mgmt_gen2_x4",
     "smoke_msi_gen2_x4", "smoke_msix_gen2_x4", "smoke_aer_gen2_x4",
     "smoke_companion_gen2_x4", "ltssm_l0_gen2_x4", "smoke_gen2_x4",
-    "smoke_recovery_l0_gen2_x4", "smoke_recovery_ts_gen2_x4", "smoke_recovery_speed_gen2_x4",
+    "smoke_recovery_l0_gen2_x4", "smoke_recovery_ext_synch_gen2_x4", "smoke_recovery_ts_gen2_x4", "smoke_recovery_speed_gen2_x4",
     "smoke_recovery_downshift_gen2_x4", "smoke_aspm_l0s_gen2_x4",
     "smoke_aspm_l1_gen2_x4", "smoke_rxstatus_err_gen2_x4",
     "smoke_linkwidth_peer_x2_dut_x4", "smoke_linkwidth_peer_x1_dut_x4",
