@@ -217,28 +217,34 @@ module rivet_dll_tlp_rx #(
     logic [3:0]  skip;
     logic [3:0]  avail;
     logic [4:0]  n_after;
-    logic [13:0] left_after;
     logic        want;
+    logic        pld_small;   // pld_left_q fits in this word's bytes
+    logic        left_zero;   // left_after == 0, without the subtract
     word_off   = {word_idx_q, 3'b000};
-    bytes_here = (({1'b0, word_off} + 13'd8) <= {1'b0, play_len_q})
-                 ? 4'd8 : 4'(play_len_q - word_off);
+    // word_off is a multiple of 8: word_off + 8 <= play_len is
+    // word_idx < play_len[12:3], and the low 4 bits of play_len - word_off
+    // are {play_len[3] ^ word_idx[0], play_len[2:0]}. Same values as the
+    // 13-bit add and subtract, two carry chains shorter.
+    bytes_here = (word_idx_q < play_len_q[12:3])
+                 ? 4'd8 : {play_len_q[3] ^ word_idx_q[0], play_len_q[2:0]};
     skip       = (word_idx_q == '0) ? 4'd2 : 4'd0;
     avail      = (bytes_here > skip) ? (bytes_here - skip) : 4'd0;
-    take_n     = (14'(avail) > pld_left_q) ? pld_left_q[3:0] : avail;
+    pld_small  = (pld_left_q[13:4] == 10'd0) && (pld_left_q[3:0] <= avail);
+    take_n     = pld_small ? pld_left_q[3:0] : avail;   // min(avail, pld_left)
+    left_zero  = pld_small;
     take_skip  = skip;
     n_after    = acc_n_q + 5'(take_n);
-    left_after = pld_left_q - 14'(take_n);
     can_send   = !tl_v_q || tl_ready_i;
     want       = (play_st_q == PLAY_RUN) && fresh_q && (pld_left_q != 14'd0) &&
                  (acc_n_q <= 5'd6);
     words_ok   = !play_open_q || (play_bank_q != cap_bank_q) ||
                  (word_idx_q < wr_idx_q);
-    hold_tail  = play_open_q && (pld_left_q != 14'd0) && (pld_left_q <= 14'(avail));
+    hold_tail  = play_open_q && (pld_left_q != 14'd0) && pld_small;
     play_stall = want && (!words_ok || hold_tail ||
                           (((n_after >= 5'd8) ||
-                            ((left_after == 14'd0) && (n_after != 5'd0))) && !can_send));
+                            (left_zero && (n_after != 5'd0))) && !can_send));
     play_consume = want && !play_stall;
-    more_after = play_consume && (left_after != 14'd0);
+    more_after = play_consume && !left_zero;
     rd_issue   = (play_st_q == PLAY_PREP) || more_after;
   end
 
