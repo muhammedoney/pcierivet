@@ -5,11 +5,11 @@
 
 .DESCRIPTION
   Does not copy .cache / .runs / .hw. Overwrites the in-repo copies.
-  Sources default to C:\Users\tosba\vivado\... or RIVET_*_EX_SRC if set.
+  Sources default to $HOME\vivado\... or RIVET_*_EX_SRC if set.
 #>
 param(
-  [string]$Pg239Src = $(if ($env:RIVET_PG239_EX_SRC) { $env:RIVET_PG239_EX_SRC } else { "C:\Users\tosba\vivado\pcie_phy_0_ex" }),
-  [string]$Pg213Src = $(if ($env:RIVET_PG213_EX_SRC) { $env:RIVET_PG213_EX_SRC } else { "C:\Users\tosba\vivado\pcie4_uscale_plus_0_ex" })
+  [string]$Pg239Src = $(if ($env:RIVET_PG239_EX_SRC) { $env:RIVET_PG239_EX_SRC } else { Join-Path $HOME "vivado\pcie_phy_0_ex" }),
+  [string]$Pg213Src = $(if ($env:RIVET_PG213_EX_SRC) { $env:RIVET_PG213_EX_SRC } else { Join-Path $HOME "vivado\pcie4_uscale_plus_0_ex" })
 )
 
 $ErrorActionPreference = "Stop"

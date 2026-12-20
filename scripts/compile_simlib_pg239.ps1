@@ -17,7 +17,7 @@ $LocalPaths = Join-Path $RepoRoot "scripts\local_paths.ps1"
 if (Test-Path $LocalPaths) { . $LocalPaths }
 
 if (-not $env:QUESTA_HOME) { $env:QUESTA_HOME = "C:\questasim64_2024.1" }
-if (-not $env:RIVET_PG239_EX) { $env:RIVET_PG239_EX = "C:\Users\tosba\vivado\pcie_phy_0_ex" }
+if (-not $env:RIVET_PG239_EX) { $env:RIVET_PG239_EX = (Join-Path $HOME "vivado\pcie_phy_0_ex") }
 if (-not $env:RIVET_QUESTA_SIMLIB) {
   $env:RIVET_QUESTA_SIMLIB = Join-Path $env:RIVET_PG239_EX "pcie_phy_0_ex.cache\compile_simlib\questa"
 }

@@ -6,7 +6,7 @@ $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
 $Warn = "-Wall -Wno-DECLFILENAME -Wno-UNUSED -Wno-WIDTHTRUNC -Wno-TIMESCALEMOD"
-$Sources = "rtl/pcie_ctrl/rivet_pkg.sv rtl/pcie_ctrl/dll/rivet_dll_crc16.sv tb/smoke/rivet_dll_crc16_tb.sv --top-module rivet_dll_crc16_tb"
+$Sources = "+incdir+rtl/pcie_ctrl rtl/pcie_ctrl/rivet_pkg.sv rtl/pcie_ctrl/dll/rivet_dll_crc16.sv tb/smoke/rivet_dll_crc16_tb.sv --top-module rivet_dll_crc16_tb"
 
 if (Get-Command verilator -ErrorAction SilentlyContinue) {
   $Out = Join-Path $Root "build/dll_crc16"

@@ -7,6 +7,7 @@ Set-Location $Root
 
 $Warn = "-Wall -Wno-DECLFILENAME -Wno-UNUSED -Wno-WIDTHTRUNC -Wno-TIMESCALEMOD"
 $Sources = @"
++incdir+rtl/pcie_ctrl
 rtl/pcie_ctrl/rivet_pkg.sv
 rtl/pcie_ctrl/dll/rivet_dll_lcrc32.sv
 tb/smoke/rivet_dll_lcrc32_tb.sv

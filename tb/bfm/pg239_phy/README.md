@@ -75,7 +75,7 @@ $env:QUESTA_HOME = "C:\questasim64_2024.1"
 $env:PATH = "$env:QUESTA_HOME\win64;$env:PATH"
 $env:XILINX_VIVADO = "C:\Xilinx\Vivado\2024.2"
 $env:RIVET_PG239_EX = "...\rivet\third_party\xilinx_ip\pcie_phy_0_ex"
-$env:RIVET_QUESTA_SIMLIB = "C:\Users\tosba\vivado\pcie_phy_0_ex\...\compile_simlib\questa"
+$env:RIVET_QUESTA_SIMLIB = "$HOME\vivado\pcie_phy_0_ex\...\compile_simlib\questa"
 ```
 
 Refresh example trees: `.\scripts\sync_xilinx_examples.ps1`
@@ -180,7 +180,7 @@ Do **not** commit `pcie_phy_0` netlists, encrypted IP, or `compile_simlib` outpu
 
 ## Gen3 and Gen4 local examples
 
-`scripts/gen_pg239_speed.tcl` builds two more PG239 example trees on XCVU9P. They stay under `C:/Users/tosba/vivado` and are not committed.
+`scripts/gen_pg239_speed.tcl` builds two more PG239 example trees on XCVU9P. They stay under `$HOME/vivado` (or `RIVET_VIVADO_OUT`) and are not committed.
 
 | Tree | `phy_max_speed` | Example traffic |
 |------|-----------------|-----------------|
@@ -188,8 +188,8 @@ Do **not** commit `pcie_phy_0` netlists, encrypted IP, or `compile_simlib` outpu
 | `rivet_phy_gen4_ex` | `16.0_GT/s` | up to Gen4. Log: `PHY Traffic Has Tested @ 16.0 Gbps` |
 
 ```powershell
-.\scripts\sim_bfm_pg239.ps1 -ExampleRoot C:\Users\tosba\vivado\rivet_phy_gen3_ex\pcie_phy_0_ex
-.\scripts\sim_bfm_pg239.ps1 -ExampleRoot C:\Users\tosba\vivado\rivet_phy_gen4_ex\pcie_phy_0_ex
+.\scripts\sim_bfm_pg239.ps1 -ExampleRoot $HOME\vivado\rivet_phy_gen3_ex\pcie_phy_0_ex
+.\scripts\sim_bfm_pg239.ps1 -ExampleRoot $HOME\vivado\rivet_phy_gen4_ex\pcie_phy_0_ex
 ```
 
 2026-11-24: both example sims printed `Test Completed Successfully`. This is the Xilinx PHY pattern, not a Rivet Gen3/Gen4 link.

@@ -1,11 +1,15 @@
 # Generate local PG239 PHYs for Gen3 (8.0 GT/s) and Gen4 (16.0 GT/s).
 # Vivado 2024.2, part xcvu9p-flga2104-2L-e. Output stays under
-# C:/Users/tosba/vivado and is not committed.
+# $HOME/vivado (or RIVET_VIVADO_OUT) and is not committed.
 #
 #   vivado -mode batch -source scripts/gen_pg239_speed.tcl
 
 set part      xcvu9p-flga2104-2L-e
-set out_root  C:/Users/tosba/vivado
+if {[info exists ::env(RIVET_VIVADO_OUT)]} {
+  set out_root $::env(RIVET_VIVADO_OUT)
+} else {
+  set out_root [file join [file normalize ~] vivado]
+}
 set log_path  $out_root/rivet_phy_speed/result.txt
 
 proc rivet_try {obj name value} {

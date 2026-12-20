@@ -30,7 +30,7 @@ if (-not $env:RIVET_PG239_EX) {
   $env:RIVET_PG239_EX = Join-Path $RepoRoot "third_party\xilinx_ip\pcie_phy_0_ex"
 }
 if (-not $env:RIVET_QUESTA_SIMLIB) {
-  $shared = "C:\Users\tosba\vivado\pcie_phy_0_ex\pcie_phy_0_ex.cache\compile_simlib\questa"
+  $shared = Join-Path $HOME "vivado\pcie_phy_0_ex\pcie_phy_0_ex.cache\compile_simlib\questa"
   if (Test-Path (Join-Path $shared "modelsim.ini")) {
     $env:RIVET_QUESTA_SIMLIB = $shared
   }
