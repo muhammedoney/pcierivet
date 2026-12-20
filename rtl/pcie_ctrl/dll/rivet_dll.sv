@@ -205,17 +205,28 @@ module rivet_dll #(
 
   // Symbol Times to PCLKs at this rate (rivet_pipe_nsym), rounded up, plus
   // 8 PCLKs: the timer starts as the TLP enters the MAC, a few PCLKs
-  // before its END is on the wire.
+  // before its END is on the wire. The limit depends only on Max_Payload_Size,
+  // link width and rate, so it is a table folded at elaboration, indexed by
+  // {mps, width, rate}: no arithmetic in the PCLK domain.
+  logic [15:0] timer_tab [512];
+  for (genvar gi = 0; gi < 512; gi++) begin : g_timer_tab
+    localparam logic [2:0] TM = 3'((gi >> 6) & 7);
+    localparam logic [2:0] TW = 3'((gi >> 3) & 7);
+    localparam logic [2:0] TR = 3'(gi & 7);
+    localparam int unsigned TV =
+        (rivet_replay_limit_sym(TM, {1'b0, TW}, TR) + rivet_pipe_nsym(TR) - 1) /
+        rivet_pipe_nsym(TR) + 8;
+    assign timer_tab[gi] = 16'(TV);
+  end
+
   always_ff @(posedge pclk_i or negedge rst_ni) begin
     if (!rst_ni)
       timer_load_q <= 16'hFFFF;
     else if (REPLAY_TIMER_CYC != 0)
       timer_load_q <= REPLAY_TIMER_CYC[15:0];
     else
-      timer_load_q <= 16'((rivet_replay_limit_sym(mps_i, {1'b0, mac_to_dll_sb_i.negotiated_width},
-                                                   mac_to_dll_sb_i.pipe_rate) +
-                             rivet_pipe_nsym(mac_to_dll_sb_i.pipe_rate) - 1) /
-                            rivet_pipe_nsym(mac_to_dll_sb_i.pipe_rate) + 8);
+      timer_load_q <= timer_tab[{mps_i, mac_to_dll_sb_i.negotiated_width,
+                                 mac_to_dll_sb_i.pipe_rate}];
   end
 
   assign ack_to_buf     = dec_valid && dec.crc_ok && (dec.kind == RIVET_DLLP_KIND_ACK);
