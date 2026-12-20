@@ -34,6 +34,8 @@ More detail: [docs/architecture.md](docs/architecture.md).
 
 ## Getting started
 
+To set up the full verification environment (lint, unit benches, UVM regression and the openPCIE_BFM cross-check), follow [docs/verification-setup.md](docs/verification-setup.md).
+
 ### Requirements
 
 | Task | Tool |
@@ -96,6 +98,7 @@ At 4096-byte payloads, posted writes reach about 1990 MB/s (Gen2), 3970 MB/s (Ge
 | [mac.md](docs/mac.md), [dll.md](docs/dll.md), [pipe-notes.md](docs/pipe-notes.md) | Physical and data link layer design |
 | [pg213-interface.md](docs/pg213-interface.md) | User interface compared with the AMD PG213 hard block |
 | [gen-evolution.md](docs/gen-evolution.md) | What changes from Gen2 to Gen3 to Gen4 |
+| [verification-setup.md](docs/verification-setup.md) | Setting up the verification environment on your machine |
 | [verification.md](docs/verification.md) | Test plan and how to run each test |
 | [performance.md](docs/performance.md) | Throughput measurements |
 | [hardware.md](docs/hardware.md), [boards.md](docs/boards.md) | Target boards and PHY choices |

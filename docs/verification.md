@@ -1,5 +1,7 @@
 # Verification
 
+To install the tools and run these tests on your own machine, start with [verification-setup.md](verification-setup.md).
+
 ## Principle
 
 **Verification before features.** Primary DUT is **`rivet_pcie_ctrl`** at PIPE (Questa UVM). Verilator is lint/elaborate; Vivado BFM is complementary. Default elaboration is **Gen2**. Gen3 and Gen4 x4 are closed for EP, RC, USP, and DSP, including Phase 8 config, CplD, directed reset, the posted forwarder, and opt-in equalization. Next is the Gen5 backlog — [gen-evolution.md](gen-evolution.md).

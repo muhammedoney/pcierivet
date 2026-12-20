@@ -11,6 +11,8 @@ Thanks for your interest. Bug reports, protocol review, and patches are all welc
 
 ## Development loop
 
+Set up the tools first: [docs/verification-setup.md](docs/verification-setup.md).
+
 1. Make the RTL or testbench change.
 2. Lint: `scripts/lint.sh` (or `scripts\lint.ps1` on Windows).
 3. Run the relevant Questa tests with `scripts/sim_questa.sh <test> <lanes> [mode]`. The test list is in [docs/verification.md](docs/verification.md).
