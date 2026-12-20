@@ -253,6 +253,9 @@ module rivet_pcie_ctrl #(
   logic [TL_W-1:0] tlm_tx_tdata;
   logic [TL_K-1:0] tlm_tx_tkeep;
   logic            tlm_tx_tlast, tlm_tx_tvalid, tlm_tx_tready;
+  logic [TL_W-1:0] tls_tx_tdata;   // after the register slice
+  logic [TL_K-1:0] tls_tx_tkeep;
+  logic            tls_tx_tlast, tls_tx_tvalid, tls_tx_tready;
 
   logic [63:0] cfg_rx_d, cq_rx_d, cfg_tx_d, cc_tx_d, msi_tx_d;
   logic [7:0]  cfg_rx_k, cq_rx_k, cfg_tx_k, cc_tx_k, msi_tx_k;
@@ -1220,6 +1223,27 @@ module rivet_pcie_ctrl #(
     .m_tready_i   (tlm_tx_tready)
   );
 
+  // One register stage between the source arbiter and the credit gate: the
+  // gate decodes the header of what the mux picked, and both in one PCLK do
+  // not fit the 4 ns Gen2 clock.
+  rivet_tl_tx_slice #(
+    .DATA_W (TL_W),
+    .KEEP_W (TL_K)
+  ) u_tl_tx_slice (
+    .clk_i      (pclk),
+    .rst_ni     (pclk_rst_sync_n),
+    .s_tdata_i  (tlm_tx_tdata),
+    .s_tkeep_i  (tlm_tx_tkeep),
+    .s_tlast_i  (tlm_tx_tlast),
+    .s_tvalid_i (tlm_tx_tvalid),
+    .s_tready_o (tlm_tx_tready),
+    .m_tdata_o  (tls_tx_tdata),
+    .m_tkeep_o  (tls_tx_tkeep),
+    .m_tlast_o  (tls_tx_tlast),
+    .m_tvalid_o (tls_tx_tvalid),
+    .m_tready_i (tls_tx_tready)
+  );
+
   // A TLP leaves for the DLL only when the partner's credits cover it.
   rivet_tl_fc_gate #(
     .DATA_W (TL_W),
@@ -1229,11 +1253,11 @@ module rivet_pcie_ctrl #(
     .rst_ni     (pclk_rst_sync_n),
     .fc_i       (dll_to_tl_fc),
     .link_up_i  (link_up),
-    .s_tdata_i  (tlm_tx_tdata),
-    .s_tkeep_i  (tlm_tx_tkeep),
-    .s_tlast_i  (tlm_tx_tlast),
-    .s_tvalid_i (tlm_tx_tvalid),
-    .s_tready_o (tlm_tx_tready),
+    .s_tdata_i  (tls_tx_tdata),
+    .s_tkeep_i  (tls_tx_tkeep),
+    .s_tlast_i  (tls_tx_tlast),
+    .s_tvalid_i (tls_tx_tvalid),
+    .s_tready_o (tls_tx_tready),
     .m_tdata_o  (tl_tx_tdata),
     .m_tkeep_o  (tl_tx_tkeep),
     .m_tlast_o  (tl_tx_tlast),

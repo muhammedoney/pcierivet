@@ -21,6 +21,7 @@ rtl/pcie_ctrl/dll/rivet_dll_tl_unpack.sv
 rtl/pcie_ctrl/dll/rivet_dll.sv
 rtl/pcie_ctrl/tl/rivet_tl_fc_stub.sv
 rtl/pcie_ctrl/tl/rivet_tl_credit.sv
+rtl/pcie_ctrl/tl/rivet_tl_tx_slice.sv
 rtl/pcie_ctrl/tl/rivet_tl_fc_gate.sv
 rtl/pcie_ctrl/tl/rivet_tl_cfg_space.sv
 rtl/pcie_ctrl/tl/rivet_tl_cfg.sv
