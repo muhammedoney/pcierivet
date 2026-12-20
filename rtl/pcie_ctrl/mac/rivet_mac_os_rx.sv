@@ -179,85 +179,85 @@ module rivet_mac_os_rx #(
   // ---------------------------------------------------------------------------
   // TS classification
   // ---------------------------------------------------------------------------
-  logic [LANES-1:0] hit_ts1_pad;
-  logic [LANES-1:0] hit_ts2_pad;
-  logic [LANES-1:0] hit_ts1_link;
-  logic [LANES-1:0] hit_ts1_lane;
-  logic [LANES-1:0] hit_ts2_cfg;
-  logic [LANES-1:0] hit_any_ts;
-  logic [LANES-1:0] hit_ts_cut;    // a TS cut short: COM again at its symbol 15
-  logic [LANES-1:0] hit_inverted;
-  logic [LANES-1:0] hit_idle;
-  logic [LANES-1:0] hit_k;
+  logic [LANES-1:0] det_ts1_pad;
+  logic [LANES-1:0] det_ts2_pad;
+  logic [LANES-1:0] det_ts1_link;
+  logic [LANES-1:0] det_ts1_lane;
+  logic [LANES-1:0] det_ts2_cfg;
+  logic [LANES-1:0] det_any_ts;
+  logic [LANES-1:0] det_ts_cut;    // a TS cut short: COM again at its symbol 15
+  logic [LANES-1:0] det_inverted;
+  logic [LANES-1:0] det_idle;
+  logic [LANES-1:0] det_k;
 
-  logic [7:0]       cap_link_num [LANES];
-  logic [7:0]       cap_lane_num [LANES];
-  logic [7:0]       cap_n_fts    [LANES];
-  logic [7:0]       cap_rate_id  [LANES];
-  logic [7:0]       cap_train    [LANES];
-  logic [7:0]       cap_eq_ctrl  [LANES];
-  logic [7:0]       cap_eq_data  [LANES];
+  logic [7:0]       dcap_link_num [LANES];
+  logic [7:0]       dcap_lane_num [LANES];
+  logic [7:0]       dcap_n_fts    [LANES];
+  logic [7:0]       dcap_rate_id  [LANES];
+  logic [7:0]       dcap_train    [LANES];
+  logic [7:0]       dcap_eq_ctrl  [LANES];
+  logic [7:0]       dcap_eq_data  [LANES];
 
   always_comb begin
-    hit_ts1_pad  = '0;
-    hit_ts2_pad  = '0;
-    hit_ts1_link = '0;
-    hit_ts1_lane = '0;
-    hit_ts2_cfg  = '0;
-    hit_any_ts   = '0;
-    hit_ts_cut   = '0;
-    hit_inverted = '0;
-    hit_idle     = '0;
-    hit_k        = '0;
+    det_ts1_pad  = '0;
+    det_ts2_pad  = '0;
+    det_ts1_link = '0;
+    det_ts1_lane = '0;
+    det_ts2_cfg  = '0;
+    det_any_ts   = '0;
+    det_ts_cut   = '0;
+    det_inverted = '0;
+    det_idle     = '0;
+    det_k        = '0;
 
     for (int unsigned l = 0; l < LANES; l++) begin
-      cap_link_num[l] = '0;
-      cap_lane_num[l] = '0;
-      cap_n_fts[l]    = '0;
-      cap_rate_id[l]  = '0;
-      cap_train[l]    = '0;
-      cap_eq_ctrl[l]  = '0;
-      cap_eq_data[l]  = '0;
+      dcap_link_num[l] = '0;
+      dcap_lane_num[l] = '0;
+      dcap_n_fts[l]    = '0;
+      dcap_rate_id[l]  = '0;
+      dcap_train[l]    = '0;
+      dcap_eq_ctrl[l]  = '0;
+      dcap_eq_data[l]  = '0;
 
       if (rivet_pkg::rivet_pipe_block_rate(rate_i) && sym_valid_i[l] && os_block_i[l] &&
           !block_start_i[l] &&
           (((rate_i == RIVET_PIPE_RATE_GEN3) && (blk_n_q[l] == 5'd12)) ||
            ((rate_i == RIVET_PIPE_RATE_GEN4) && (blk_n_q[l] == 5'd8))) &&
           ((blk_q[l][0] == RIVET_SYM_TS1_BLK) || (blk_q[l][0] == RIVET_SYM_TS2_BLK))) begin
-        hit_any_ts[l]   = 1'b1;
-        cap_link_num[l] = blk_q[l][1];
-        cap_lane_num[l] = blk_q[l][2];
-        cap_n_fts[l]    = blk_q[l][3];
-        cap_rate_id[l]  = blk_q[l][4];
-        cap_train[l]    = blk_q[l][5];
-        cap_eq_ctrl[l]  = blk_q[l][6];
-        cap_eq_data[l]  = blk_q[l][7];
+        det_any_ts[l]   = 1'b1;
+        dcap_link_num[l] = blk_q[l][1];
+        dcap_lane_num[l] = blk_q[l][2];
+        dcap_n_fts[l]    = blk_q[l][3];
+        dcap_rate_id[l]  = blk_q[l][4];
+        dcap_train[l]    = blk_q[l][5];
+        dcap_eq_ctrl[l]  = blk_q[l][6];
+        dcap_eq_data[l]  = blk_q[l][7];
         if (blk_q[l][0] == RIVET_SYM_TS1_BLK) begin
           if ((blk_q[l][1] == RIVET_SYM_PAD) && (blk_q[l][2] == RIVET_SYM_PAD))
-            hit_ts1_pad[l] = 1'b1;
+            det_ts1_pad[l] = 1'b1;
           else if ((blk_q[l][1] != RIVET_SYM_PAD) && (blk_q[l][2] == RIVET_SYM_PAD))
-            hit_ts1_link[l] = 1'b1;
+            det_ts1_link[l] = 1'b1;
           else if ((blk_q[l][1] != RIVET_SYM_PAD) && (blk_q[l][2] != RIVET_SYM_PAD))
-            hit_ts1_lane[l] = 1'b1;
+            det_ts1_lane[l] = 1'b1;
         end else if ((blk_q[l][1] == RIVET_SYM_PAD) && (blk_q[l][2] == RIVET_SYM_PAD)) begin
-          hit_ts2_pad[l] = 1'b1;
+          det_ts2_pad[l] = 1'b1;
         end else if ((blk_q[l][1] != RIVET_SYM_PAD) && (blk_q[l][2] != RIVET_SYM_PAD)) begin
-          hit_ts2_cfg[l] = 1'b1;
+          det_ts2_cfg[l] = 1'b1;
         end
       end
 
       // A Gen3 data block (sync header 01) is logical idle for Recovery.Idle.
       if (rivet_pkg::rivet_pipe_block_rate(rate_i) && sym_valid_i[l] && !os_block_i[l])
-        hit_idle[l] = 1'b1;
+        det_idle[l] = 1'b1;
 
       // Idle / K activity on the newest symbols of this lane.
       for (int unsigned s = 0; s < SYMS; s++) begin
         if (s >= rivet_pkg::rivet_pipe_nsym(rate_i))
           continue;
         if (sym_valid_i[l]) begin
-          if ((s < 2) && sym_datak_i[2*l + s]) hit_k[l] = 1'b1;
+          if ((s < 2) && sym_datak_i[2*l + s]) det_k[l] = 1'b1;
           else if (sym_data_i[PIPE_DATA_WIDTH*l + 8*s +: 8] == 8'h00)
-            hit_idle[l] = 1'b1;
+            det_idle[l] = 1'b1;
         end
       end
 
@@ -315,31 +315,94 @@ module rivet_mac_os_rx #(
         end
         if (!rivet_pkg::rivet_pipe_block_rate(rate_i) && all_valid && com_ok && id_cut &&
             win_q[l][a][8])
-          hit_ts_cut[l] = 1'b1;
+          det_ts_cut[l] = 1'b1;
 
         if (!rivet_pkg::rivet_pipe_block_rate(rate_i) && all_valid && com_ok) begin
           is_ts1 = id_ts1 || id_ts1_inv;
           is_ts2 = id_ts2 || id_ts2_inv;
 
           if (is_ts1 || is_ts2) begin
-            hit_any_ts[l]   = 1'b1;
-            cap_link_num[l] = win_q[l][a + 14][7:0];
-            cap_lane_num[l] = win_q[l][a + 13][7:0];
-            cap_n_fts[l]    = win_q[l][a + 12][7:0];
-            cap_rate_id[l]  = win_q[l][a + 11][7:0];
-            cap_train[l]    = win_q[l][a + 10][7:0];
-            if (id_ts1_inv || id_ts2_inv) hit_inverted[l] = 1'b1;
+            det_any_ts[l]   = 1'b1;
+            dcap_link_num[l] = win_q[l][a + 14][7:0];
+            dcap_lane_num[l] = win_q[l][a + 13][7:0];
+            dcap_n_fts[l]    = win_q[l][a + 12][7:0];
+            dcap_rate_id[l]  = win_q[l][a + 11][7:0];
+            dcap_train[l]    = win_q[l][a + 10][7:0];
+            if (id_ts1_inv || id_ts2_inv) det_inverted[l] = 1'b1;
 
             if (is_ts1) begin
-              if (link_pad && lane_pad)        hit_ts1_pad[l]  = 1'b1;
-              else if (!link_pad && lane_pad)  hit_ts1_link[l] = 1'b1;
-              else if (!link_pad && !lane_pad) hit_ts1_lane[l] = 1'b1;
+              if (link_pad && lane_pad)        det_ts1_pad[l]  = 1'b1;
+              else if (!link_pad && lane_pad)  det_ts1_link[l] = 1'b1;
+              else if (!link_pad && !lane_pad) det_ts1_lane[l] = 1'b1;
             end else begin
-              if (link_pad && lane_pad)        hit_ts2_pad[l]  = 1'b1;
-              else if (!link_pad && !lane_pad) hit_ts2_cfg[l]  = 1'b1;
+              if (link_pad && lane_pad)        det_ts2_pad[l]  = 1'b1;
+              else if (!link_pad && !lane_pad) det_ts2_cfg[l]  = 1'b1;
             end
           end
         end
+      end
+    end
+  end
+
+  // ---------------------------------------------------------------------------
+  // Detection stage: one register between TS detection and everything that
+  // counts or captures it. The window compare and the per-lane counter
+  // enables do not fit one 4 ns PCLK together. A hit seen in the cycle of
+  // capture_clr_i is dropped here, as the clear wins over it unstaged.
+  // ---------------------------------------------------------------------------
+  logic [LANES-1:0] hit_ts1_pad, hit_ts2_pad, hit_ts1_link, hit_ts1_lane, hit_ts2_cfg;
+  logic [LANES-1:0] hit_any_ts, hit_ts_cut, hit_inverted, hit_idle, hit_k;
+  logic [LANES-1:0] sym_valid_q;
+  logic [7:0]       cap_link_num [LANES];
+  logic [7:0]       cap_lane_num [LANES];
+  logic [7:0]       cap_n_fts    [LANES];
+  logic [7:0]       cap_rate_id  [LANES];
+  logic [7:0]       cap_train    [LANES];
+  logic [7:0]       cap_eq_ctrl  [LANES];
+  logic [7:0]       cap_eq_data  [LANES];
+
+  always_ff @(posedge pclk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      hit_ts1_pad  <= '0;
+      hit_ts2_pad  <= '0;
+      hit_ts1_link <= '0;
+      hit_ts1_lane <= '0;
+      hit_ts2_cfg  <= '0;
+      hit_any_ts   <= '0;
+      hit_ts_cut   <= '0;
+      hit_inverted <= '0;
+      hit_idle     <= '0;
+      hit_k        <= '0;
+      sym_valid_q  <= '0;
+      for (int unsigned l = 0; l < LANES; l++) begin
+        cap_link_num[l] <= '0;
+        cap_lane_num[l] <= '0;
+        cap_n_fts[l]    <= '0;
+        cap_rate_id[l]  <= '0;
+        cap_train[l]    <= '0;
+        cap_eq_ctrl[l]  <= '0;
+        cap_eq_data[l]  <= '0;
+      end
+    end else begin
+      hit_ts1_pad  <= capture_clr_i ? '0 : det_ts1_pad;
+      hit_ts2_pad  <= capture_clr_i ? '0 : det_ts2_pad;
+      hit_ts1_link <= capture_clr_i ? '0 : det_ts1_link;
+      hit_ts1_lane <= capture_clr_i ? '0 : det_ts1_lane;
+      hit_ts2_cfg  <= capture_clr_i ? '0 : det_ts2_cfg;
+      hit_any_ts   <= capture_clr_i ? '0 : det_any_ts;
+      hit_ts_cut   <= capture_clr_i ? '0 : det_ts_cut;
+      hit_inverted <= capture_clr_i ? '0 : det_inverted;
+      hit_idle     <= capture_clr_i ? '0 : det_idle;
+      hit_k        <= capture_clr_i ? '0 : det_k;
+      sym_valid_q  <= capture_clr_i ? '0 : sym_valid_i;
+      for (int unsigned l = 0; l < LANES; l++) begin
+        cap_link_num[l] <= dcap_link_num[l];
+        cap_lane_num[l] <= dcap_lane_num[l];
+        cap_n_fts[l]    <= dcap_n_fts[l];
+        cap_rate_id[l]  <= dcap_rate_id[l];
+        cap_train[l]    <= dcap_train[l];
+        cap_eq_ctrl[l]  <= dcap_eq_ctrl[l];
+        cap_eq_data[l]  <= dcap_eq_data[l];
       end
     end
   end
@@ -445,7 +508,7 @@ module rivet_mac_os_rx #(
         end
 
         // Idle Symbol Times: descrambled 00h only; any K or non-zero D restarts.
-        if (hit_k[l] || (sym_valid_i[l] && !hit_idle[l] && !hit_any_ts[l]))
+        if (hit_k[l] || (sym_valid_q[l] && !hit_idle[l] && !hit_any_ts[l]))
           c_idle_q[l] <= 4'd0;
         else if (hit_idle[l])
           c_idle_q[l] <= (c_idle_q[l] >= (CNT_MAX - IDLE_STEP)) ? CNT_MAX
