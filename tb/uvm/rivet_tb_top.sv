@@ -312,6 +312,17 @@ module rivet_tb_top;
     end
   end
 
+`ifdef RIVET_GATE_NETLIST
+  // The netlist splits the flow-control struct into one escaped net per field.
+  `define RIVET_FC_INIT_DONE dut.\dll_to_tl_fc[fc_init_done] 
+  `define RIVET_FC_CPLH_INF  dut.\dll_to_tl_fc[cl][cplh_inf] 
+  `define RIVET_FC_CPLD_INF  dut.\dll_to_tl_fc[cl][cpld_inf] 
+`else
+  `define RIVET_FC_INIT_DONE dut.dll_to_tl_fc.fc_init_done
+  `define RIVET_FC_CPLH_INF  dut.dll_to_tl_fc.cl.cplh_inf
+  `define RIVET_FC_CPLD_INF  dut.dll_to_tl_fc.cl.cpld_inf
+`endif
+
   // Push one CfgRd0 at cfg_inj_bus into the completer and publish the Cpl header.
   // tx_tready is held low so the header beat stays visible.
   initial begin
@@ -346,13 +357,13 @@ module rivet_tb_top;
       status_if.cfg_inj_done = 1'b0;
       // No link partner, so flow control never initializes: open the credit
       // gate (completion credits infinite) long enough for this completion.
-      force dut.dll_to_tl_fc.fc_init_done = 1'b1;
-      force dut.dll_to_tl_fc.cl.cplh_inf  = 1'b1;
-      force dut.dll_to_tl_fc.cl.cpld_inf  = 1'b1;
+      force `RIVET_FC_INIT_DONE = 1'b1;
+      force `RIVET_FC_CPLH_INF = 1'b1;
+      force `RIVET_FC_CPLD_INF = 1'b1;
       repeat (16) @(posedge pclk);
-      release dut.dll_to_tl_fc.fc_init_done;
-      release dut.dll_to_tl_fc.cl.cplh_inf;
-      release dut.dll_to_tl_fc.cl.cpld_inf;
+      release `RIVET_FC_INIT_DONE ;
+      release `RIVET_FC_CPLH_INF ;
+      release `RIVET_FC_CPLD_INF ;
     end
   end
 
