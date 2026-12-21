@@ -61,8 +61,7 @@ $BfmRoot  = Join-Path $Root "tb\bfm\pg213_ep"
 $WorkDir  = Join-Path $BfmRoot "work_gate"
 $LibDir   = Join-Path $WorkDir "questa_lib\msim\xil_defaultlib"
 $Netlist  = Join-Path $Root "fpga\vcu118\build\bfm_funcsim\sim\rivet_vcu118_ep_bfm_funcsim.v"
-# Patched copy (see New-GateNetlist): the funcsim dump connects a synthesized
-# .lopt port on pcie_phy_0 that the behavioral PG239 model does not have.
+# Checked copy of the netlist (see New-GateNetlist).
 $GateNetlist = Join-Path $Root "fpga\vcu118\build\bfm_funcsim\sim\rivet_vcu118_ep_bfm_funcsim.gate.v"
 $BoardSv  = Join-Path $BfmRoot "rtl\rivet_pg213_board_impl.sv"
 $Summary  = Join-Path $Out "gate_summary.txt"
@@ -89,63 +88,32 @@ $WorkUnix  = ($WorkDir -replace '\\', '/')
 $Imp213    = "$Ex213Unix/imports"
 $Imp239    = "$Ex239Unix/imports"
 
-# ------------------------------------------------------------- netlist fix ---
-# write_verilog -mode funcsim emits synthesized `lopt` ports (Vivado's
-# replicated high-fanout register nets). The stripped pcie_phy_0 module is
-# replaced by the behavioral PG239 model, which has no lopt port -> vopt-2912.
-#
-# In this design the whole lopt chain ends at exactly one load: the top-level
-# OBUF for led[1] (phy_ready). Vivado's output SWEEP replaced the original
-# ep.led[1] net with the lopt chain, so by function-preserving optimization
-# lopt == rivet_pcie_phy_wrap.phy_ready. Patch the netlist accordingly:
-#   1. drop .lopt(...) from the pcie_phy_0 instance (port does not exist)
-#   2. drive the wrap's lopt wire from phy_ready instead
+# ----------------------------------------------------------- netlist check ---
+# The funcsim dump black-boxes pcie_phy_0 and this flow drops in the behavioral
+# PG239 model, so the PHY pins must keep their RTL meaning. If opt_design
+# optimizes across that boundary it pushes inverters into the IP netlist
+# (phy_rst_n and phy_phystatus_rst flip polarity) and adds a synthesized
+# `lopt` pin; the model then sits in reset forever. vcu118_bfm_funcsim.xdc
+# sets DONT_TOUCH on the PHY cell to stop that. A `lopt` pin on the PHY
+# instance means the constraint did not take: refuse the netlist.
 function New-GateNetlist {
   $lines = Get-Content $Netlist
-  $out = New-Object System.Collections.Generic.List[string]
   $inPhy = $false
-  $inWrap = $false
-  $loptDropped = 0
-  $assignAdded = 0
-
+  $lopt = 0
   foreach ($line in $lines) {
-    if ($line -match '^\s*module\s+rivet_pcie_phy_wrap\b') { $inWrap = $true }
-    elseif ($inWrap -and $line -match '^\s*endmodule') { $inWrap = $false }
-
-    if (-not $inPhy -and $line -match '^\s*pcie_phy_0\s+\S+\s*$') {
-      $inPhy = $true
-      $out.Add($line)
-      continue
-    }
+    if (-not $inPhy -and $line -match '^\s*pcie_phy_0\s+\S+') { $inPhy = $true; continue }
     if ($inPhy) {
-      if ($line -match '^\s*\.lopt\([^)]*\),?\s*$') {
-        $loptDropped++
-        # If lopt was the LAST port the previous line keeps a dangling comma.
-        if ($line -match '\)\);?\s*$' -and $out.Count -gt 0) {
-          $prev = $out[$out.Count - 1]
-          $out[$out.Count - 1] = $prev -replace ',\s*$', ''
-        }
-        if ($line -match '\)\);?\s*$') { $inPhy = $false }
-        continue
-      }
+      if ($line -match '^\s*\.lopt\(') { $lopt++ }
       if ($line -match '\)\);?\s*$') { $inPhy = $false }
-      $out.Add($line)
-      continue
-    }
-
-    $out.Add($line)
-    if ($inWrap -and $assignAdded -eq 0 -and $line -match '^\s*assign\s+phy_ready\s*=') {
-      $out.Add("  assign lopt = phy_ready;")
-      $assignAdded++
     }
   }
-
-  if ($loptDropped -ne 1 -or $assignAdded -ne 1) {
-    Fail (("netlist patch failed (loptDropped={0} assignAdded={1}, expected 1/1) - " +
-           "funcsim layout changed, update New-GateNetlist") -f $loptDropped, $assignAdded)
+  if ($lopt -ne 0) {
+    Fail ("pcie_phy_0 has a synthesized lopt pin: its boundary was optimized and " +
+          "the behavioral PHY would not match. Rebuild with DONT_TOUCH on the PHY " +
+          "(fpga/vcu118/constraints/vcu118_bfm_funcsim.xdc).")
   }
-  Set-Content -Path $GateNetlist -Value $out -Encoding ASCII
-  Write-Result ("netlist patched: dropped {0} pcie_phy_0 .lopt conn, added assign lopt = phy_ready" -f $loptDropped)
+  Set-Content -Path $GateNetlist -Value $lines -Encoding ASCII
+  Write-Result "netlist checked: pcie_phy_0 boundary intact"
 }
 
 # ------------------------------------------------------------- compile.do ---
@@ -252,8 +220,10 @@ function New-GateCompileDo {
     [void]$sb.AppendLine("$($phyCore[$i])$suffix")
   }
   [void]$sb.AppendLine("")
-  # PG213 RP model (+ board_common macros via -mfcu prelude)
-  [void]$sb.AppendLine(('vlog -work xil_defaultlib -incr -mfcu "+incdir+{0}" \' -f $Imp213))
+  # PG213 RP model (+ board_common macros via -mfcu prelude). The repo's
+  # tb/bfm/pg213_ep/rtl comes first on +incdir so its tests.vh (example tests
+  # plus rivet_board_test0) shadows the example's.
+  [void]$sb.AppendLine(('vlog -work xil_defaultlib -incr -mfcu "+incdir+{0}/tb/bfm/pg213_ep/rtl" "+incdir+{1}" \' -f $RepoUnix, $Imp213))
   for ($i = 0; $i -lt $rpFiles.Count; $i++) {
     $suffix = if ($i -lt $rpFiles.Count - 1) { " \" } else { "" }
     [void]$sb.AppendLine("$($rpFiles[$i])$suffix")
@@ -283,7 +253,7 @@ onerror {quit -f}
 vmap xil_defaultlib questa_lib/msim/xil_defaultlib
 vmap gtwizard_ultrascale_v1_7_19 questa_lib/msim/gtwizard_ultrascale_v1_7_19
 
-vsim -c -suppress 7061 -lib xil_defaultlib board_opt
+vsim -c -suppress 7061 -lib xil_defaultlib board_opt +TESTNAME=rivet_board_test0
 
 set NumericStdNoWarnings 1
 set StdArithNoWarnings 1
@@ -331,9 +301,11 @@ function Get-LogText([string]$LogFile) {
 
 # --- compile -----------------------------------------------------------------
 if ($Step -eq "all" -or $Step -eq "compile") {
-  $fp = "GATEPATCH=1 NETLIST={0}/{1} BOARD={2}/{3}" -f `
+  $testsVh = Join-Path $BfmRoot "rtl\tests.vh"
+  $fp = "GATECHECK=2 NETLIST={0}/{1} BOARD={2}/{3} TESTS={4}/{5}" -f `
     (Get-Item $Netlist).LastWriteTimeUtc.Ticks, (Get-Item $Netlist).Length,
-    (Get-Item $BoardSv).LastWriteTimeUtc.Ticks, (Get-Item $BoardSv).Length
+    (Get-Item $BoardSv).LastWriteTimeUtc.Ticks, (Get-Item $BoardSv).Length,
+    (Get-Item $testsVh).LastWriteTimeUtc.Ticks, (Get-Item $testsVh).Length
   $fpFile = Join-Path $WorkDir "defines.txt"
   $libOk = Test-Path (Join-Path $LibDir "_info")
   if (-not $Force -and $libOk -and (Test-Path $fpFile) -and
@@ -389,8 +361,11 @@ if ($Step -eq "all" -or $Step -eq "simulate") {
     $status = "TIMEOUT"; $reason = "wall clock > ${TimeoutSec}s"
   } elseif (-not $text) {
     $status = "NORUN"; $reason = "empty log - vsim never ran"
-  } elseif ($text -match "Test Completed Successfully \(PG213 RP \+ VCU118 funcsim EP Class A\)") {
-    $status = "PASS"; $reason = "Class A (Cfg + BAR0 PIO 1DW)"
+  } elseif ($text -match "Rivet FAIL|FAIL - Test FAILED") {
+    $status = "FAIL"; $reason = "rivet_board_test0 check failed"
+  } elseif (($text -match "Class A PASS") -and ($text -match "Rivet PASS --- debug ID") -and
+            ($text -match "PASS - Test Completed Successfully")) {
+    $status = "PASS"; $reason = "Class A, BAR0 readback, debug ID"
   } elseif ($text -match "Class A FAIL|Cfg Vendor/Device incomplete") {
     $status = "FAIL"; $reason = "Class A / Cfg incomplete"
   } elseif ($text -match "link training timeout|Config reached then back to Detect|TIMEOUT") {

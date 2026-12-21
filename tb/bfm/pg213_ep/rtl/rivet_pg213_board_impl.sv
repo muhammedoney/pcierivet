@@ -7,6 +7,8 @@
 // EP is the post-route functional netlist of rivet_vcu118_ep_bfm (scaled
 // LTSSM, SPEED_CHANGE_EN=0). PHY/GTY come from the PG239 sim model, not SDF.
 // Class C/D/E WAIVE: the FPGA shell ties RQ idle. Class A is RP Cfg + BAR0 PIO.
+// The Root Port runs rivet_board_test0 from tests.vh in this directory: BAR0
+// write and readback, then the debug page ID at BAR0 + 0x8000.
 
 `timescale 1ps/1ps
 
@@ -109,7 +111,18 @@ module board;
   initial begin
     wait (sys_rst_n === 1'b1);
     $display("[%t] : Waiting for VCU118 funcsim EP phy_ready (LED1)...", $realtime);
-    wait (ep_phy_ready === 1'b1);
+    fork : phy_wd
+      wait (ep_phy_ready === 1'b1);
+      begin
+        // The behavioral PG239 PHY is ready well inside this. A PHY that never
+        // leaves reset (netlist pins no longer match the model) fails here
+        // instead of running to the global timeout.
+        #(64'd2_000_000_000); // 2 ms
+        $display("[%t] : TIMEOUT - EP phy_ready never asserted (PHY held in reset?)", $realtime);
+        $finish(2);
+      end
+    join_any
+    disable phy_wd;
     $display("[%t] : EP phy_ready - waiting link_up (LED0) + RP user_lnk_up", $realtime);
 
     wait (ep_link_up === 1'b1);
@@ -160,9 +173,8 @@ module board;
     $display("[%t] : Class D WAIVE — FPGA shell RQ is idle; UVM smoke_tlp_rq_rc_gen2_x4",
              $realtime);
 
-    $display("[%t] : Test Completed Successfully (PG213 RP + VCU118 funcsim EP Class A)",
-             $realtime);
-    $finish;
+    // rivet_board_test0 (tests.vh) ends the run once its debug ID read is done.
+    $display("[%t] : Class A done - waiting for rivet_board_test0", $realtime);
   end
 
   initial begin
