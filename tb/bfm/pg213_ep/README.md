@@ -71,10 +71,15 @@ Work dir: `tb/bfm/pg213_ep/work/`.
 | Token in `simulate.log` | Script result |
 |-------------------------|---------------|
 | `Class A+C+E` / `Class E PASS` | PASS (Gen1 ×N + MemWr/MemRd app) |
+| `Test FAIL ---` / `Rivet FAIL` / `FAIL - Test FAILED` | FAIL (Root Port read-back check) |
 | `Class A PASS` / `Class A+C` / `PIO 1DW` | PASS (BAR0 Mem32; Class C = EP RQ MemWr) |
 | `Class A FAIL` / `PIO 1DW incomplete` | FAIL |
 | `Cfg Vendor/Device incomplete` | FAIL (link trained, Cfg path not closed) |
 | `TIMEOUT` / Detect loop | FAIL |
+
+A PASS also needs `PASS - Test Completed Successfully` from the Root Port test
+program. `TEST FAIL` in capitals is the example's system check against its own
+endpoint's Max Link Speed and Device ID; Rivet differs, so it is expected.
 
 ## Traffic classes (Questa RC↔EP apps)
 
@@ -100,23 +105,22 @@ Link Status **NLW**. Gen1-only (`RP` speed cap 1, EP `SPEED_CHANGE_EN=0`).
 | ×4 reversed | **PASS** — `lane_reversed` + NLW=4 + Class A+B+C+E |
 | ×2    | **PASS** — NLW=2 + Class A+B+C+E |
 | ×2 reversed | **PASS** — `lane_reversed` + NLW=2 + Class A+B+C+E |
-| ×1    | TIMEOUT (UVM width SoT) |
+| ×1    | **PASS** — NLW=1 + Class A+B+C+E |
 
 EP dual-role app: `rtl/rivet_ep_dual_app.sv` (CQ/CC completer + RQ/RC bus-master).
 
 ## Observed bring-up (Rivet DUT)
 
-L0 + InitFC + `dl_up` already proven. EP is **GEN=2** with `SPEED_CHANGE_EN=0` (TS rate ID Gen1) so the Gen1-capped RP stays stable; negotiated Gen2 / Recovery.Speed remains a UVM gate (`smoke_recovery_speed_gen2_x4`). After `user_lnk_up` the board forces RP `cfg_ltssm_state` **0x0B → 0x10** once so the PG213 usrapp Gen2 `wait(Recovery)` does not hang. Type 0 Cfg and BAR scan close; then Class A PIO, Class B multi-DW CQ inject, Class C EP RQ MemWr, and Class D/E MemRd scored against RP `DATA_STORE`.
+L0 + InitFC + `dl_up` already proven. EP is **GEN=2** with `SPEED_CHANGE_EN=0` (TS rate ID Gen1) so the Gen1-capped RP stays stable; negotiated Gen2 / Recovery.Speed remains a UVM gate (`smoke_recovery_speed_gen2_x4`). After `user_lnk_up` the board forces RP `cfg_ltssm_state` **0x0B → 0x10** once so the PG213 usrapp Gen2 `wait(Recovery)` does not hang. Type 0 Cfg and BAR scan close. The Root Port runs `rivet_pio_classes_test0` (`rtl/tests.vh`): BAR0 writes of 1, 2 and 8 DW, every DW read back, and one 8-DW read. Class A passes on its first PIO Completion. Classes B to E (multi-DW CQ inject, EP RQ MemWr, EP MemRd) share the Root Port's `DATA_STORE` and read-data register, so the board starts them only after the test program's checks, and the program reports its verdict after them.
 
 ## Known gaps
 
 | Gap | Notes |
 |-----|--------|
-| Class B multi-DW usrapp | Board CQ inject proves completer; usrapp remains 1DW |
+| Multi-DW write data | The RP model sends `DATA_STORE[3:0]` in every DW of a multi-DW write. The test checks burst length (the DW after each burst stays 0); distinct data per DW comes from the Class B CQ inject |
 | AXI width | RP usrapp expects wide AXI-ST; do not force 64-bit on RP |
 | Negotiated Gen2 on serial | EP GEN=2 but `SPEED_CHANGE_EN=0` + RP max Gen1; enable Speed Change after PG239 rate-change bring-up |
-| BFM Gen1 ×1 | ×2 serial passes; ×1 still times out — UVM remains SoT for ×1 |
-| ×1 lane reverse | N/A (single pair). ×1 forward serial still times out |
+| ×1 lane reverse | N/A (single pair). |
 
 ## Layout
 
@@ -124,7 +128,7 @@ L0 + InitFC + `dl_up` already proven. EP is **GEN=2** with `SPEED_CHANGE_EN=0` (
 tb/bfm/pg213_ep/
   README.md
   rtl/
-    rivet_pg213_board.sv      # module board: RP BFM + Rivet EP (Class A/C)
+    rivet_pg213_board.sv      # module board: RP BFM + Rivet EP (Class A to E)
     rivet_pg213_ep_swap.sv    # EP pin shell → Rivet+PG239
     rivet_ep_dual_app.sv      # CQ/CC completer + RQ/RC bus-master
     board_common_inc.v        # prelude for -mfcu usrapp macros

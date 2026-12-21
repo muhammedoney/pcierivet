@@ -16,7 +16,7 @@ Shippable functional EP in sim:
 
 - L0 + VC0 FC + Mem32 CQ/CC + RQ/RC + Type0 `cfg_mgmt` + PIO
 - UVM gates @ ×4 (see [verification.md](verification.md) MVP table)
-- BFM: PG213 Class A+C (+ Class B WAIVE / Class D PASS); PG239 Stage-2 dual `link_up`
+- BFM: PG213 BAR0 PIO readback and Class A to E; PG239 Stage-2 dual `link_up`
 
 FPGA / bitstream is **not** part of this gate.
 

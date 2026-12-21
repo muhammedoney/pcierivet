@@ -358,7 +358,9 @@ function New-RivetCompileDo {
   }
   [void]$sb.AppendLine("")
   # PG213 RP model (+ board_common macros via -mfcu prelude)
-  [void]$sb.AppendLine(('vlog -work xil_defaultlib -incr -mfcu "+incdir+{0}" \' -f $Imp213))
+  # tb/bfm/pg213_ep/rtl comes first on +incdir so its tests.vh (the example's
+  # tests plus rivet_pio_classes_test0, which simulate_rivet.do selects) wins.
+  [void]$sb.AppendLine(('vlog -work xil_defaultlib -incr -mfcu "+incdir+{0}/tb/bfm/pg213_ep/rtl" "+incdir+{1}" "+define+RIVET_BFM_CLASSES" \' -f $RepoUnix, $Imp213))
   for ($i = 0; $i -lt $rpFiles.Count; $i++) {
     $suffix = if ($i -lt $rpFiles.Count - 1) { " \" } else { "" }
     [void]$sb.AppendLine("$($rpFiles[$i])$suffix")
@@ -438,6 +440,14 @@ if ($Step -eq "all" -or $Step -eq "simulate") {
       Write-Host "FAIL: PG213 RP + Rivet EP - timeout or failed class, see $log"
       exit 1
     }
+    # The Root Port test program checks the data it reads back. TEST FAIL in
+    # capitals is the example's system check against its own endpoint's IDs,
+    # which Rivet does not share, so the match is case-sensitive.
+    if ($text -cmatch "Test FAIL ---|Test FAILED ---|Rivet FAIL|FAIL - Test FAILED|TIMEOUT WARNING") {
+      Write-Host ""
+      Write-Host "FAIL: Root Port data check, see $log"
+      exit 1
+    }
     if ($text -match "Class E FAIL") {
       Write-Host ""
       Write-Host "FAIL: MemWr/MemRd app score - see $log"
@@ -445,6 +455,10 @@ if ($Step -eq "all" -or $Step -eq "simulate") {
     }
     if ($text -match "Class A\+C\+E|Class A\+C|Class A PASS|PG213 RP \+ Rivet EP PIO 1DW") {
       Write-Host ""
+      if (-not ($text -cmatch "PASS - Test Completed Successfully")) {
+        Write-Host "FAIL: the Root Port test program did not finish, see $log"
+        exit 1
+      }
       if ($text -match "Class E PASS") {
         Write-Host "PASS: PG213 RP + Rivet EP Class A+C+E (Gen1 x$Lanes $RevTag)"
       } elseif ($text -match "Class C PASS") {

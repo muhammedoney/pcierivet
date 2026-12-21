@@ -83,6 +83,14 @@ module board;
   logic        saw_tlp, saw_cpl, stay_l0, saw_memwr, saw_pio;
   logic        saw_ep_rq_memwr, class_c_pass, saw_ep_rc_done;
   logic        class_e_pass, width_ok;
+  // Handshake with the Root Port test program (tests.vh, rivet_pio_classes_test0).
+  // Classes B to E share the Root Port's DATA_STORE and read-data register with
+  // that program, so they start only once its BAR0 checks are done, and the
+  // program reports its verdict only once the classes are done.
+  logic        host_pio_done = 1'b0;
+  logic        classes_done  = 1'b0;
+  logic        classes_ok    = 1'b0;
+  logic        class_b_pass;
   int unsigned tlp_n, cpl_n;
   int unsigned perf_rq_accept, perf_rq_stall, perf_rc_accept;
   int unsigned perf_cq_accept, perf_cc_accept;
@@ -311,6 +319,17 @@ module board;
     end
     $display("[%t] : Class A PASS — PG213 RP + Rivet EP PIO 1DW", $realtime);
 
+    fork
+      wait (host_pio_done === 1'b1);
+      #(64'd5_000_000_000); // 5 ms
+    join_any
+    disable fork;
+    if (host_pio_done !== 1'b1) begin
+      $display("[%t] : Class B FAIL — Root Port test program never finished its BAR0 checks",
+               $realtime);
+      $finish;
+    end
+
     // Class B: multi-DW BAR0 MemWr into completer via CQ inject (usrapp is 1DW-only).
     begin
       automatic logic b_ok;
@@ -320,7 +339,8 @@ module board;
       cb_d2 = 32'h3333_0003;
       cb_d3 = 32'h4444_0004;
       cb_cq_tuser = '0;
-      cb_cq_tuser[3:0] = 4'hF;
+      cb_cq_tuser[3:0] = 4'hF;   // First DW BE
+      cb_cq_tuser[7:4] = 4'hF;   // Last DW BE: must be nonzero above 1 DW (2.2.5)
       cb_cq_tkeep = 2'b11;
       @(posedge EP.u_rivet_ep.user_clk);
       cb_cq_tdata  = {32'h0, 32'h0000_0040};
@@ -361,6 +381,7 @@ module board;
           (EP.u_rivet_ep.u_app.u_pio.pio_q[18] === cb_d2) &&
           (EP.u_rivet_ep.u_app.u_pio.pio_q[19] === cb_d3))
         b_ok = 1'b1;
+      class_b_pass = b_ok;
       if (b_ok)
         $display("[%t] : Class B PASS — multi-DW BAR0 CQ inject (4 DW)", $realtime);
       else
@@ -515,7 +536,9 @@ module board;
     // Beat counts of the TLPs this bench already moves. Not a sustained-rate run.
     $display("PERF bfm=pg213 rq_accept=%0d rq_stall=%0d rc_accept=%0d cq_accept=%0d cc_accept=%0d note=existing_class_traffic",
              perf_rq_accept, perf_rq_stall, perf_rc_accept, perf_cq_accept, perf_cc_accept);
-    $finish;
+    classes_ok   = saw_pio && stay_l0 && RP.user_lnk_up && width_ok &&
+                   class_b_pass && class_c_pass && class_e_pass;
+    classes_done = 1'b1;   // the Root Port test program reports and finishes
   end
 
   // PG213 usrapp (LINK_CAP_MAX_LINK_SPEED>1 hardcoded) waits Recovery then L0
@@ -546,6 +569,7 @@ module board;
     saw_ep_rc_done  = 1'b0;
     class_e_pass    = 1'b0;
     width_ok        = 1'b0;
+    class_b_pass    = 1'b0;
     neg_width       = '0;
     bm_expect       = '0;
     tlp_n     = 0;

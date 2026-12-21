@@ -21,7 +21,7 @@ Primary verified width: **×4** through Gen4 for EP, RC, USP, and DSP. Default e
 
 ```powershell
 .\scripts\sim_bfm_pg239.ps1 -Dut rivet   # Stage-2 dual link_up @ ×4
-.\scripts\sim_bfm_pg213.ps1 -Dut rivet   # Class A+C (+ B WAIVE / D PASS|WAIVE)
+.\scripts\sim_bfm_pg213.ps1 -Dut rivet   # BAR0 PIO readback and Class A to E
 ```
 
 ### openPCIE_BFM cross-check
@@ -102,9 +102,8 @@ Differences between the simulated board top (`rivet_vcu118_ep_bfm`) and the lab 
 | RQ MemWr | `.\scripts\sim_questa.ps1 smoke_tlp_rq_memwr_gen2_x4 4` | PASS |
 | CQ↔CC | `.\scripts\sim_questa.ps1 smoke_tlp_cq_cc_gen2_x4 4` | PASS |
 | RQ↔RC | `.\scripts\sim_questa.ps1 smoke_tlp_rq_rc_gen2_x4 4` | PASS |
-| PG213 Class A+C | `.\scripts\sim_bfm_pg213.ps1 -Dut rivet` → `Class A PASS` / `Class C PASS` | PASS |
-| PG213 Class B | usrapp 1DW-only; MAC buf=160 + multi-DW PIO ready | **WAIVE** (UVM CQ/CC) |
-| PG213 Class D | EP MemRd + RC | PASS (or WAIVE → UVM RQ↔RC) |
+| PG213 BAR0 PIO | `.\scripts\sim_bfm_pg213.ps1 -Dut rivet`: Root Port test `rivet_pio_classes_test0` writes 1, 2 and 8 DW, reads every DW back and reads 8 DW in one request | PASS |
+| PG213 Class A to E | same run: `Class A` to `Class E PASS`, then `PASS - Test Completed Successfully` | PASS |
 | PG239 Stage-2 | `.\scripts\sim_bfm_pg239.ps1 -Dut rivet` → `Test Completed Successfully (Rivet+PG239 link_up)` | PASS |
 
 ```powershell
