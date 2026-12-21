@@ -603,8 +603,20 @@ module rivet_dll #(
   assign pm_l0          = (mac_to_dll_sb_i.ltssm_state == RIVET_LTSSM_L0);
   assign pm_ack_out     = tl_tx_tvalid_i && tl_tx_tready_o && !pm_tl_in_q &&
                           (tl_tx_tdata_i[7:0] == 8'h35) && (tl_tx_tdata_i[63:56] == 8'h1B);
-  assign pm_enter_l1_o  = (pm_st_q == PM_LINK) && !pm_l23_q;
-  assign pm_enter_l23_o = (pm_st_q == PM_LINK) && pm_l23_q;
+  // Registered: the LTSSM's next-state logic and the ordered-set capture
+  // it clears sit behind these, and PM entry can wait one PCLK.
+  logic pm_enter_l1_q, pm_enter_l23_q;
+  always_ff @(posedge pclk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      pm_enter_l1_q  <= 1'b0;
+      pm_enter_l23_q <= 1'b0;
+    end else begin
+      pm_enter_l1_q  <= (pm_st_q == PM_LINK) && !pm_l23_q;
+      pm_enter_l23_q <= (pm_st_q == PM_LINK) && pm_l23_q;
+    end
+  end
+  assign pm_enter_l1_o  = pm_enter_l1_q;
+  assign pm_enter_l23_o = pm_enter_l23_q;
 
   always_ff @(posedge pclk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -799,7 +811,11 @@ module rivet_dll #(
         .clk_i           (pclk_i),
         .rst_ni          (rst_ni),
         .clear_i         (clear_replay),
-        .enable_i        ((tlp_tx_en || clear_replay) && !rep_full && !rep_active && !replay_req),
+        .enable_i        ((tlp_tx_en || clear_replay) && !rep_full && !rep_active),
+        // Between TLPs only: replay_req carries the same-cycle Ack compare,
+        // too late for TL ready at 4 ns. The registered pending flag holds
+        // new TLPs back; an open one finishes so its frame never pauses.
+        .start_hold_i    (replay_pend_q),
         .replay_en_i     (rep_active),
         .tl_valid_i      (whole_tx_v),
         .tl_ready_o      (whole_tx_r),

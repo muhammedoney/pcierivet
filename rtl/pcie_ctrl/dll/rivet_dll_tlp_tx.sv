@@ -14,6 +14,7 @@ module rivet_dll_tlp_tx #(
   // The link is down (DL_Inactive): sequence numbers start over.
   input  logic        clear_i,
   input  logic        enable_i,
+  input  logic        start_hold_i = 1'b0,  // no new TLP may start; an open one finishes
   input  logic        replay_en_i,
 
   input  logic        tl_valid_i,
@@ -152,7 +153,7 @@ module rivet_dll_tlp_tx #(
   always_comb begin
     logic tl_base;
     third_frame = !pkt_q && (eop2_n_q != 6'd0);
-    tl_base     = enable_i && !replay_en_i && !start_rp && !lcrc_pend_q &&
+    tl_base     = enable_i && (pkt_q || !start_hold_i) && !replay_en_i && !start_rp && !lcrc_pend_q &&
                   (state_q != ST_EMIT) && !third_frame &&
                   ((pay_q + room_add) <= 16'(SLOT_BYTES));
     tl_ready_nt = tl_base && (({2'b0, acc_n_q} + room_add[7:0]) <= 8'(ACC_B));
