@@ -70,7 +70,7 @@ PM and the Loopback slave have no UVM test, because the UVM link partner has no 
 
 Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per test and a final `SUMMARY pass=… fail=…` line.
 
-Latest gate-level result (2026-12-20): 110 of 110 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set.
+Latest gate-level result (2026-12-21): 110 of 110 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set.
 
 ### Board netlist against the PG213 Root Port
 

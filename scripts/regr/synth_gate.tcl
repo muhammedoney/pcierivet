@@ -2,7 +2,7 @@
 # Invoked from the repo root by run_regr.ps1 -Gate:
 #
 #   vivado -mode batch -nojournal -log <log> -source build/questa_regr/synth_gate.tcl \
-#          -tclargs <gen> <lanes> <mode> <axi_w> <pipe_w> <outdir> <patched_rivet_mac.sv>
+#          -tclargs <gen> <lanes> <mode> <axi_w> <pipe_w> <outdir> <patched_rivet_mac.sv> [<patched_rivet_pcie_ctrl.sv>]
 #
 # Reads the same RTL as rtl/filelist_core.f (rivet_mac.sv replaced by the
 # keep-patched copy so TB force/probe nets survive synthesis), synthesizes
@@ -45,6 +45,13 @@ set files [read_flist rtl/filelist_core.f]
 set idx [lsearch -exact $files rtl/pcie_ctrl/mac/rivet_mac.sv]
 if {$idx < 0} { error "rivet_mac.sv not found in rtl/filelist_core.f" }
 lset files $idx $macsv
+# Optional 8th argument: keep-patched rivet_pcie_ctrl.sv (dll_to_tl_fc kept).
+set ctrlsv [lindex $argv 7]
+if {$ctrlsv ne ""} {
+  set idx [lsearch -exact $files rtl/pcie_ctrl/rivet_pcie_ctrl.sv]
+  if {$idx < 0} { error "rivet_pcie_ctrl.sv not found in rtl/filelist_core.f" }
+  lset files $idx $ctrlsv
+}
 
 catch {set_property include_dirs [list third_party/ref/common_cells/include] [current_fileset]}
 # NOTE: do NOT set verilog_define {SYNTHESIS} here — on Vivado 2024.2 it

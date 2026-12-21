@@ -272,6 +272,25 @@ function New-KeepMac([string]$dst) {
   return $dst
 }
 
+# Copy rivet_pcie_ctrl.sv with (* keep *) on dll_to_tl_fc. The TB forces
+# dll_to_tl_fc.fc_init_done / .cl.cpl[hd]_inf; on some configs synthesis merges
+# fc_init_done into an equivalent net (tx_gate_ready) and the force target
+# disappears. Patched copy lives in the netlist dir; the tracked RTL is
+# untouched. Returns the copy path, or $null on a count mismatch.
+function New-KeepCtrl([string]$dst) {
+  $src = Join-Path $Root "rtl\pcie_ctrl\rivet_pcie_ctrl.sv"
+  $text = Get-Content -Path $src -Raw
+  $re = [regex]'(?m)^(\s*)(rivet_dll_tl_fc_sb_t\s+dll_to_tl_fc\s*;)'
+  $n = $re.Matches($text).Count
+  if ($n -ne 1) {
+    Write-Result ("SYNTH FAIL rivet_pcie_ctrl keep patch matched {0} of 1 signals - layout changed, update New-KeepCtrl" -f $n)
+    return $null
+  }
+  $new = $re.Replace($text, '$1(* keep = "true" *) $2')
+  Set-Content -Path $dst -Value $new -Encoding ASCII
+  return $dst
+}
+
 # write_verilog bakes the generics in and emits no parameter ports, but
 # rivet_tb_top instantiates with #(MODE(...), GEN(...), ...) — named override
 # of a nonexistent parameter is a compile error. Re-add them as inert dummies
@@ -312,7 +331,8 @@ function New-GateParams([string]$raw, [string]$net, [int]$axiw) {
   if ($axiw -ge 256) { $rq = "g_rq256" }
   elseif ($axiw -ge 128) { $rq = "g_rq128" }
   foreach ($needle in @("u_tl_cfg", "u_mac", "u_pipe_adapter", $rq,
-                        "aspm_l0s_req", "sym_rx_valid_raw", "parameter LTSSM_TIMER_SCALE")) {
+                        "aspm_l0s_req", "sym_rx_valid_raw", "dll_to_tl_fc[fc_init_done]",
+                        "parameter LTSSM_TIMER_SCALE")) {
     if ($text -notmatch [regex]::Escape($needle)) {
       Write-Result ("SYNTH FAIL netlist: expected '{0}' missing after synth (hierarchy/keep lost - check synth log)" -f $needle)
       return $null
@@ -327,7 +347,7 @@ function New-GateParams([string]$raw, [string]$net, [int]$axiw) {
 function Invoke-GateSynth([int]$g, [int]$l, [int]$m, [int]$axiw, [int]$pw) {
   $nd  = Join-Path $Out ("gate_netlists\g{0}_x{1}_m{2}" -f $g, $l, $m)
   $net = Join-Path $nd "rivet_pcie_ctrl.v"
-  $fp  = "SYNTH GEN=$g LANES=$l MODE=$m AXI=$axiw PIPE=$pw " + (Get-RtlFingerprint)
+  $fp  = "SYNTH KEEP=2 GEN=$g LANES=$l MODE=$m AXI=$axiw PIPE=$pw " + (Get-RtlFingerprint)
   $fpFile = Join-Path $nd "synth.txt"
   if (-not $Force -and (Test-Path $net) -and (Test-Path $fpFile) -and
       ((Get-Content $fpFile -Raw -ErrorAction SilentlyContinue) -replace "`r|`n", "") -eq $fp) {
@@ -339,9 +359,11 @@ function Invoke-GateSynth([int]$g, [int]$l, [int]$m, [int]$axiw, [int]$pw) {
   $raw = Join-Path $nd "rivet_pcie_ctrl.raw.v"
   $ok  = Join-Path $nd "synth.ok"
   $mac = Join-Path $nd "rivet_mac_keep.sv"
+  $ctrl = Join-Path $nd "rivet_pcie_ctrl_keep.sv"
   Remove-Item $raw, $ok, $net -Force -ErrorAction SilentlyContinue
 
   if (-not (New-KeepMac $mac)) { return $null }
+  if (-not (New-KeepCtrl $ctrl)) { return $null }
 
   $tcl = Join-Path $PSScriptRoot "synth_gate.tcl"
   $vivado = Join-Path $env:XILINX_VIVADO "bin\vivado.bat"
@@ -355,7 +377,7 @@ function Invoke-GateSynth([int]$g, [int]$l, [int]$m, [int]$axiw, [int]$pw) {
   # Transient - retry up to 3 times before giving up.
   $vargs = @("-mode", "batch", "-nojournal", "-log", $vlog,
              "-source", $tcl, "-tclargs",
-             "$g", "$l", "$m", "$axiw", "$pw", $nd, $mac)
+             "$g", "$l", "$m", "$axiw", "$pw", $nd, $mac, $ctrl)
   $okRun = $false
   for ($attempt = 1; $attempt -le 3; $attempt++) {
     Remove-Item "$vlog.out", "$vlog.err" -Force -ErrorAction SilentlyContinue
@@ -417,7 +439,7 @@ function Invoke-Compile([int]$g, [int]$l, [int]$m, [string]$work) {
   # Reuse a work library only if the defines and every compiled source
   # (RTL, interfaces, UVM bench) are unchanged.
   $fp = $d.Fingerprint + " SRC=" + (Get-SrcHash)
-  if ($Gate) { $fp += " GATE=1" }   # gate libs never reuse an RTL (or pre-gate) lib
+  if ($Gate) { $fp += " GATE=2" }   # gate libs never reuse an RTL (or pre-gate) lib; bump with the synth keep set
   $fpFile = Join-Path $work "defines.txt"
   if (-not $Force -and (Test-Path (Join-Path $work "_info")) -and (Test-Path $fpFile)) {
     if (((Get-Content $fpFile -Raw) -replace "`r|`n", "").Trim() -eq $fp) {
