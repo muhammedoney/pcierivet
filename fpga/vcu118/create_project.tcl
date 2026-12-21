@@ -168,6 +168,8 @@ set_property include_dirs [list \
 
 set xdc [file join $script_dir constraints vcu118_pcie.xdc]
 add_files -fileset constrs_1 -norecurse $xdc
+add_files -fileset constrs_1 -norecurse \
+  [file join $script_dir constraints vcu118_waivers.xdc]
 if {$bfm_funcsim} {
   add_files -fileset constrs_1 -norecurse \
     [file join $script_dir constraints vcu118_bfm_funcsim.xdc]

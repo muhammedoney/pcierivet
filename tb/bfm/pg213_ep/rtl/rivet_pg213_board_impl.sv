@@ -81,12 +81,22 @@ module board;
     sys_rst_n = 1'b1;
   end
 
-  // Post-impl funcsim EP. cpu_reset is SW9 (active-high); hold released.
+  // cpu_reset is SW9 (active-high). It is pressed once at power-up, while
+  // PERST# is still low: the debug page resets only from this button, and its
+  // RTL starts as X without it (FPGA flops start at 0, so the netlist and the
+  // board do not need it).
+  logic cpu_reset = 1'b0;
+  initial begin
+    #(100ns) cpu_reset = 1'b1;
+    #(1us)   cpu_reset = 1'b0;
+  end
+
+  // EP: the VCU118 top, as post-route netlist or RTL (run_gate.ps1 -Rtl).
   rivet_vcu118_ep_bfm EP (
     .sys_clk_p    (ep_sys_clk_p),
     .sys_clk_n    (ep_sys_clk_n),
     .pcie_perst_n (sys_rst_n),
-    .cpu_reset    (1'b0),
+    .cpu_reset    (cpu_reset),
     .pci_exp_txp  (ep_pci_exp_txp),
     .pci_exp_txn  (ep_pci_exp_txn),
     .pci_exp_rxp  (ep_pci_exp_rxp),

@@ -14,6 +14,13 @@
 #   powershell -ExecutionPolicy Bypass -File run_gate.ps1 -Step simulate
 #   powershell -ExecutionPolicy Bypass -File run_gate.ps1 -Force           # recompile work lib
 #   powershell -ExecutionPolicy Bypass -File run_gate.ps1 -TimeoutSec 7200 # per-step watchdog
+#   powershell -ExecutionPolicy Bypass -File run_gate.ps1 -Rtl             # same board, top from RTL
+#
+# -Rtl compiles rivet_vcu118_ep_bfm and everything under it from source
+# (with RIVET_PG239_SIM, so rivet_pcie_phy_wrap uses the PG239 model, not its stub)
+# (work dir tb/bfm/pg213_ep/work_rtlboard, logs rtlboard_*.log) instead of
+# the netlist. It needs no Vivado build, and it runs the top's simulation-only
+# checks (the reset-order check in rivet_vcu118_ep), which synthesis removes.
 #
 # Work library: tb/bfm/pg213_ep/work_gate (kept apart from the RTL BFM
 # flow's work/). Sources: PG213 RP model + behavioral PG239 + funcsim
@@ -24,6 +31,7 @@ param(
   [ValidateSet("all", "compile", "elaborate", "simulate")]
   [string]$Step = "all",
   [switch]$Force,
+  [switch]$Rtl,
   [int]$TimeoutSec = 7200
 )
 
@@ -58,15 +66,16 @@ $Ex213    = $env:RIVET_PG213_EX
 $Ex239    = $env:RIVET_PG239_EX
 $SimLib   = $env:RIVET_QUESTA_SIMLIB
 $BfmRoot  = Join-Path $Root "tb\bfm\pg213_ep"
-$WorkDir  = Join-Path $BfmRoot "work_gate"
+$WorkDir  = Join-Path $BfmRoot $(if ($Rtl) { "work_rtlboard" } else { "work_gate" })
+$Pfx      = $(if ($Rtl) { "rtlboard" } else { "gate" })
 $LibDir   = Join-Path $WorkDir "questa_lib\msim\xil_defaultlib"
 $Netlist  = Join-Path $Root "fpga\vcu118\build\bfm_funcsim\sim\rivet_vcu118_ep_bfm_funcsim.v"
 # Checked copy of the netlist (see New-GateNetlist).
 $GateNetlist = Join-Path $Root "fpga\vcu118\build\bfm_funcsim\sim\rivet_vcu118_ep_bfm_funcsim.gate.v"
 $BoardSv  = Join-Path $BfmRoot "rtl\rivet_pg213_board_impl.sv"
-$Summary  = Join-Path $Out "gate_summary.txt"
+$Summary  = Join-Path $Out "${Pfx}_summary.txt"
 
-function Write-Result([string]$Msg) { Write-Host ("[gate] " + $Msg) }
+function Write-Result([string]$Msg) { Write-Host ("[$Pfx] " + $Msg) }
 function Fail([string]$Msg) { Write-Result "FAIL $Msg"; exit 1 }
 function Require-Path([string]$Path, [string]$Hint) {
   if (-not (Test-Path $Path)) { Fail ("Missing: {0}`n{1}" -f $Path, $Hint) }
@@ -79,7 +88,9 @@ Require-Path (Join-Path $Ex213 "imports\board.v") "Set RIVET_PG213_EX in scripts
 Require-Path (Join-Path $Ex239 "imports\sys_clk_gen_ds.v") "Set RIVET_PG239_EX in scripts/local_paths.ps1"
 Require-Path (Join-Path $SimLib "modelsim.ini") "compile_simlib missing. Run .\scripts\compile_simlib_pg239.ps1"
 Require-Path $BoardSv "Missing gate board rivet_pg213_board_impl.sv"
-Require-Path $Netlist "Run fpga\vcu118\export_funcsim.cmd first (Vivado synth+impl+export)"
+if (-not $Rtl) {
+  Require-Path $Netlist "Run fpga\vcu118\export_funcsim.cmd first (Vivado synth+impl+export)"
+}
 
 $Ex213Unix = ((Resolve-Path $Ex213).Path -replace '\\', '/')
 $Ex239Unix = ((Resolve-Path $Ex239).Path -replace '\\', '/')
@@ -114,6 +125,28 @@ function New-GateNetlist {
   }
   Set-Content -Path $GateNetlist -Value $lines -Encoding ASCII
   Write-Result "netlist checked: pcie_phy_0 boundary intact"
+}
+
+# Source list of the VCU118 BFM top (-Rtl), relative to the repository root:
+# the controller file lists, then the board-level RTL in dependency order.
+function Get-RtlBoardFiles {
+  function Expand-FileList([string]$List) {
+    foreach ($line in Get-Content (Join-Path $Root $List)) {
+      $t = $line.Trim()
+      if ($t -eq "" -or $t.StartsWith("#")) { continue }
+      if ($t.StartsWith("-f ")) { Expand-FileList $t.Substring(3).Trim(); continue }
+      $t
+    }
+  }
+  @(Expand-FileList "rtl/filelist_core.f") + @(
+    "rtl/phy/rivet_pipe_pg239_pad.sv",
+    "rtl/phy/rivet_pcie_phy_wrap.sv",
+    "fpga/common/rivet_fpga_pio256.sv",
+    "fpga/common/rivet_dbg_regs.sv",
+    "fpga/common/rivet_ltssm_dwell.sv",
+    "fpga/vcu118/rtl/rivet_vcu118_ep.sv",
+    "fpga/vcu118/rtl/rivet_vcu118_ep_bfm.sv"
+  )
 }
 
 # ------------------------------------------------------------- compile.do ---
@@ -190,6 +223,10 @@ function New-GateCompileDo {
     ('"{0}/fpga/vcu118/build/bfm_funcsim/sim/rivet_vcu118_ep_bfm_funcsim.gate.v"' -f $RepoUnix),
     ('"{0}/tb/bfm/pg213_ep/rtl/rivet_pg213_board_impl.sv"' -f $RepoUnix)
   )
+  if ($Rtl) {
+    $gateSv = @(Get-RtlBoardFiles | ForEach-Object { ('"{0}/{1}"' -f $RepoUnix, $_) }) +
+               @(('"{0}/tb/bfm/pg213_ep/rtl/rivet_pg213_board_impl.sv"' -f $RepoUnix))
+  }
 
   $glblSrc = Join-Path $Ex239 "sim\questa\glbl.v"
   if (-not (Test-Path $glblSrc)) {
@@ -234,7 +271,11 @@ function New-GateCompileDo {
   [void]$sb.AppendLine("")
   # Fabric netlist + gate board. No Rivet RTL, no +define+RIVET_BFM_* —
   # rivet_pg213_board_impl.sv hardcodes x4 forward.
-  [void]$sb.AppendLine("vlog -work xil_defaultlib -sv -incr -mfcu \")
+  if ($Rtl) {
+    [void]$sb.AppendLine(('vlog -work xil_defaultlib -sv -incr -mfcu -timescale 1ps/1ps +define+RIVET_PG239_SIM "+incdir+{0}/rtl/pcie_ctrl" "+incdir+{0}/third_party/ref/common_cells/include" \' -f $RepoUnix))
+  } else {
+    [void]$sb.AppendLine("vlog -work xil_defaultlib -sv -incr -mfcu \")
+  }
   for ($i = 0; $i -lt $gateSv.Count; $i++) {
     $suffix = if ($i -lt $gateSv.Count - 1) { " \" } else { "" }
     [void]$sb.AppendLine("$($gateSv[$i])$suffix")
@@ -306,21 +347,22 @@ if ($Step -eq "all" -or $Step -eq "compile") {
     (Get-Item $Netlist).LastWriteTimeUtc.Ticks, (Get-Item $Netlist).Length,
     (Get-Item $BoardSv).LastWriteTimeUtc.Ticks, (Get-Item $BoardSv).Length,
     (Get-Item $testsVh).LastWriteTimeUtc.Ticks, (Get-Item $testsVh).Length
+  if ($Rtl) { $fp = "RTL " + (Get-Date -Format o) }   # sources change often: always compile
   $fpFile = Join-Path $WorkDir "defines.txt"
   $libOk = Test-Path (Join-Path $LibDir "_info")
   if (-not $Force -and $libOk -and (Test-Path $fpFile) -and
       ((Get-Content $fpFile -Raw) -replace "`r|`n", "").Trim() -eq $fp) {
     Write-Result "COMPILE REUSE (netlist + board unchanged)"
   } else {
-    Write-Result "=== compile (gate) ==="
+    Write-Result "=== compile ($Pfx) ==="
     if (Test-Path (Join-Path $WorkDir "questa_lib")) {
       Remove-Item -Recurse -Force (Join-Path $WorkDir "questa_lib")
     }
     New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
     Copy-Item -Force (Join-Path $SimLib "modelsim.ini") (Join-Path $WorkDir "modelsim.ini")
-    New-GateNetlist
+    if (-not $Rtl) { New-GateNetlist }
     New-GateCompileDo
-    $log = Join-Path $Out "gate_compile.log"
+    $log = Join-Path $Out "${Pfx}_compile.log"
     Invoke-Do "compile.do" $log
     $text = Get-LogText $log
     if ($script:TimedOut) { Fail "compile timeout (${TimeoutSec}s) - see $log" }
@@ -333,9 +375,9 @@ if ($Step -eq "all" -or $Step -eq "compile") {
 
 # --- elaborate ---------------------------------------------------------------
 if ($Step -eq "all" -or $Step -eq "elaborate") {
-  Write-Result "=== elaborate (gate) ==="
+  Write-Result "=== elaborate ($Pfx) ==="
   Copy-Item -Force (Join-Path $BfmRoot "questa\elaborate_rivet.do") (Join-Path $WorkDir "elaborate.do")
-  $log = Join-Path $Out "gate_elaborate.log"
+  $log = Join-Path $Out "${Pfx}_elaborate.log"
   Invoke-Do "elaborate.do" $log
   $text = Get-LogText $log
   if ($script:TimedOut) { Fail "elaborate timeout (${TimeoutSec}s) - see $log" }
@@ -346,9 +388,9 @@ if ($Step -eq "all" -or $Step -eq "elaborate") {
 
 # --- simulate ----------------------------------------------------------------
 if ($Step -eq "all" -or $Step -eq "simulate") {
-  Write-Result "=== simulate (gate) ==="
+  Write-Result "=== simulate ($Pfx) ==="
   New-GateSimulateDo
-  $log = Join-Path $Out "gate_simulate.log"
+  $log = Join-Path $Out "${Pfx}_simulate.log"
   Invoke-Do "simulate.do" $log
   $text = Get-LogText $log
   $wall = ""

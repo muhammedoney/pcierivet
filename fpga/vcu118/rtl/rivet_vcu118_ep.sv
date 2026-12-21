@@ -184,12 +184,25 @@ module rivet_vcu118_ep #(
     .pcie_link_reach_target (link_up)
   );
 
-  // Synchronize active-low reset release into user_clk for the PIO app so a
-  // combinational LUT on pipe_clk phy_ready never drives async reset pins.
+  // PERST# and CPU_RESET reach these flops through one LUT. Each clock gets a
+  // plain reset synchronizer (asserts at once, releases on the second edge),
+  // and only its output drives asynchronous resets in that clock.
+  (* ASYNC_REG = "TRUE" *) logic [1:0] prst_sync_q;   // pipe_clk
+  (* ASYNC_REG = "TRUE" *) logic [1:0] urst_sync_q;   // user_clk
+  always_ff @(posedge pipe_clk or negedge sys_rst_n) begin
+    if (!sys_rst_n) prst_sync_q <= 2'b00;
+    else            prst_sync_q <= {prst_sync_q[0], 1'b1};
+  end
+  always_ff @(posedge user_clk or negedge sys_rst_n) begin
+    if (!sys_rst_n) urst_sync_q <= 2'b00;
+    else            urst_sync_q <= {urst_sync_q[0], 1'b1};
+  end
+
+  // The PIO app leaves reset once the PHY is ready, in user_clk.
   (* ASYNC_REG = "TRUE" *) logic [3:0] pio_rst_sync_q;
   logic pio_rst_n;
-  always_ff @(posedge user_clk or negedge sys_rst_n) begin
-    if (!sys_rst_n)
+  always_ff @(posedge user_clk or negedge urst_sync_q[1]) begin
+    if (!urst_sync_q[1])
       pio_rst_sync_q <= 4'b0000;
     else if (!phy_ready)
       pio_rst_sync_q <= 4'b0000;
@@ -277,6 +290,11 @@ module rivet_vcu118_ep #(
     .cnt_recovery_o (dbg_cnt_recovery)
   );
 
+  // The controller's PIPE-side reset: released once the PHY reports ready
+  // (PG239 holds phy_ready low until its clocks and GT reset are done).
+  logic ctrl_preset_n;
+  assign ctrl_preset_n = phy_ready;
+
   rivet_pcie_ctrl #(
     .MODE              (0),
     .GEN               (GEN),
@@ -290,7 +308,7 @@ module rivet_vcu118_ep #(
     .user_clk    (user_clk),
     .user_resetn (sys_rst_n),
     .pclk        (pipe_clk),
-    .preset_n    (phy_ready),
+    .preset_n    (ctrl_preset_n),
 
     .m_axis_cq_tdata  (cq_tdata),
     .m_axis_cq_tkeep  (cq_tkeep),
@@ -410,8 +428,8 @@ module rivet_vcu118_ep #(
     .dbg_dl_event_o  (dl_event)
   );
 
-  always_ff @(posedge pipe_clk or negedge sys_rst_n) begin
-    if (!sys_rst_n) hb_q <= '0;
+  always_ff @(posedge pipe_clk or negedge prst_sync_q[1]) begin
+    if (!prst_sync_q[1]) hb_q <= '0;
     else            hb_q <= hb_q + 24'd1;
   end
 
@@ -485,6 +503,47 @@ module rivet_vcu118_ep #(
       assign ila_recov_cnt4 = 1'b0;
     end
   endgenerate
+
+`ifndef SYNTHESIS
+  // Reset order. The controller's preset_n rises only while the PHY reports
+  // ready. The controller leaves reset in pipe_clk (its synchronized reset,
+  // u_ctrl.pclk_rst_sync_n) no sooner than 2 pipe_clk cycles after PERST#
+  // rises: preset_n itself may rise with PERST#, because the PHY can report
+  // ready as soon as its reset input is released, and the controller
+  // synchronizes it. Failures print "Rivet FAIL", which the board runs
+  // (scripts/regr/run_gate.ps1 -Rtl) treat as a failure.
+  int unsigned perst_hi_cycles = 0;
+  logic        preset_q        = 1'b0;
+  logic        ctrl_rst_q      = 1'b0;
+  always @(posedge pipe_clk) begin
+    perst_hi_cycles <= !pcie_perst_n ? 0 : (perst_hi_cycles < 255) ? perst_hi_cycles + 1 : 255;
+    preset_q        <= ctrl_preset_n;
+    ctrl_rst_q      <= u_ctrl.pclk_rst_sync_n;
+    if ((ctrl_preset_n === 1'b1) && (preset_q === 1'b0) && (phy_ready !== 1'b1)) begin
+      $display("[%t] : Rivet FAIL --- reset order: preset_n rose before phy_ready", $realtime);
+      $error("preset_n rose before phy_ready");
+    end
+    if ((u_ctrl.pclk_rst_sync_n === 1'b1) && (ctrl_rst_q !== 1'b1)) begin
+      if ((pcie_perst_n !== 1'b1) || (phy_ready !== 1'b1) || (perst_hi_cycles < 2)) begin
+        $display("[%t] : Rivet FAIL --- reset order: controller left reset %0d pipe_clk cycles after PERST# (needs 2, PHY ready)",
+                 $realtime, perst_hi_cycles);
+        $error("controller left reset too early");
+      end else
+        $display("[%t] : reset order OK: controller left reset %0d pipe_clk cycles after PERST#",
+                 $realtime, perst_hi_cycles);
+    end
+  end
+
+  // Clock-free half of the same rule: whenever PERST# is low the controller
+  // is in reset (pipe_clk may be stopped then, so no cycle count applies).
+  always @(pcie_perst_n or u_ctrl.pclk_rst_sync_n) begin
+    #1;
+    if ((pcie_perst_n === 1'b0) && (u_ctrl.pclk_rst_sync_n !== 1'b0)) begin
+      $display("[%t] : Rivet FAIL --- reset order: controller out of reset while PERST# is low", $realtime);
+      $error("controller out of reset while PERST# is low");
+    end
+  end
+`endif
 
   // GPIO LEDs, DS37..DS30. L0 is 6'h10, so led[4] is the L0 bit of LTSSM.
   assign led[0]   = link_up;

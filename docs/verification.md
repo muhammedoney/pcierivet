@@ -67,6 +67,7 @@ PM and the Loopback slave have no UVM test, because the UVM link partner has no 
 | `scripts\regr\run_regr.ps1 -Gen 2 -Mode 0 -Test memwr` | A filtered subset (generation, mode, lanes, name substring, `-Group`) |
 | `scripts\regr\run_regr.ps1 -Gate` | The same tests with `rivet_pcie_ctrl` replaced by its out-of-context **post-synthesis** netlist (`synth_gate.tcl`, Vivado). This catches synthesis mismatches and X-propagation; it is not a post-route or timing simulation |
 | `scripts\regr\run_gate.ps1` | The implemented VCU118 top (post-route functional netlist from `fpga\vcu118\export_funcsim.cmd`, no SDF) against the AMD PG213 Root Port model |
+| `scripts\regr\run_gate.ps1 -Rtl` | The same board bench with the VCU118 top compiled from RTL. It needs no Vivado build and runs the top's simulation-only reset-order check |
 
 Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per test and a final `SUMMARY pass=… fail=…` line.
 
@@ -76,9 +77,9 @@ Latest gate-level result (2026-12-21): 110 of 110 pass, the same tests as the RT
 
 `scripts\regr\run_gate.ps1` runs the routed VCU118 image as built by `fpga\vcu118\create_project.cmd bfm_funcsim` and `fpga\vcu118\export_funcsim.cmd` (Gen2 x4, 250 MHz PIPE clock). The PG239 PHY stays a black box in that netlist and the flow drops in its behavioral model. The funcsim XDC sets `DONT_TOUCH` on the PHY cell so its pins keep their RTL meaning. Without it, `opt_design` pushes inverters into the PHY netlist and the model sits in reset. The script refuses a netlist whose PHY has gained a synthesized `lopt` pin.
 
-The test, `rivet_board_test0` in `tb/bfm/pg213_ep/rtl/tests.vh`, runs after the bench's Class A check. It enumerates the endpoint, writes and reads back one DW of BAR0 (32-bit, 64 KiB), and reads the debug page ID at BAR0 + `0x8000`.
+The test, `rivet_board_test0` in `tb/bfm/pg213_ep/rtl/tests.vh`, runs after the bench's Class A check. It enumerates the endpoint, writes and reads back one DW of BAR0 (32-bit, 64 KiB), and reads the debug page ID at BAR0 + `0x8000`. The bench presses CPU_RESET (SW9) once at power-up, while PERST# is low. The debug page resets only from that button. In the RTL run its registers would otherwise stay X, while FPGA flops, and so the netlist, start at 0.
 
-Latest result (2026-12-21): post-route WNS +0.042 ns, WHS +0.010 ns. Link up to L0, Class A PASS, BAR0 readback `0f96c35a`, debug ID `52495654`, `PASS - Test Completed Successfully`. The Root Port's stock system check also prints two `TEST FAIL` lines: Max Link Speed and Device/Vendor ID. Both compare against the AMD sample endpoint's values, not Rivet's, so they are expected. Class C and D (endpoint-initiated requests) are waived because the lab shell has no bus-master application. UVM and the RTL PG213 flow cover them.
+Latest result (2026-12-21, after the reset synchronizers of the strategy sweep below): post-route WNS +0.002 ns, WHS +0.013 ns. Link up to L0, Class A PASS, BAR0 readback `0f96c35a`, debug ID `52495654`, `PASS - Test Completed Successfully`. The Root Port's stock system check also prints two `TEST FAIL` lines: Max Link Speed and Device/Vendor ID. Both compare against the AMD sample endpoint's values, not Rivet's, so they are expected. Class C and D (endpoint-initiated requests) are waived because the lab shell has no bus-master application. UVM and the RTL PG213 flow cover them.
 
 Differences between the simulated board top (`rivet_vcu118_ep_bfm`) and the lab top (`rivet_vcu118_ep`):
 
@@ -91,6 +92,40 @@ Differences between the simulated board top (`rivet_vcu118_ep_bfm`) and the lab 
 | PHY | PG239 behavioral model | PG239 netlist and GTY | GT analog behavior, CDR lock, and the real reset sequence are not simulated |
 | `DONT_TOUCH` on the PHY cell | set | not set | The lab build may optimize across the PHY boundary. Function is the same; placement and timing differ slightly from the simulated build |
 | No SDF | functional only | real delays | Timing is covered by the post-route timing report, not by this simulation |
+
+### Implementation strategy sweep
+
+`fpga/vcu118/sweep_impl.tcl` implements the Gen2 x4 lab image (with the link ILA) with five Vivado strategies from one synthesis. The bar is WNS of at least +0.100 ns and WHS of at least 0 on every strategy, so a hardware build does not depend on one lucky placement.
+
+Latest result (2026-12-21): **fails the bar.** Every run routes, but none has the margin, and two miss timing.
+
+| Strategy | WNS (ns) | TNS (ns) | WHS (ns) | Meets bar |
+|---|---|---|---|---|
+| Vivado Implementation Defaults | +0.013 | 0 | +0.012 | no |
+| Performance_Explore | +0.011 | 0 | +0.005 | no |
+| Performance_ExtraTimingOpt | −0.296 | −54.5 | +0.010 | no |
+| Performance_NetDelay_high | +0.031 | 0 | +0.011 | no |
+| Congestion_SpreadLogic_high | −0.184 | −13.5 | +0.010 | no |
+
+The worst paths are all inside the controller on the 250 MHz PIPE clock (`txoutclk`, 4 ns):
+
+| Path | Logic levels | Worst slack |
+|---|---|---|
+| MAC receive: `u_pipe_adapter/rxdata_q` to `u_rx_deskew/dly_q` | 17 | +0.013 (defaults) |
+| DLL x8 TLP receive: `u_tlp_rx/word_idx_q` to `acc_q`, `pld_left_q` | 13 | −0.296 (ExtraTimingOpt) |
+| DLL x8 TLP transmit: `u_tlp_tx/eop_n_q` to `crc_q`, `acc_q` | 13–14 | −0.173 (SpreadLogic) |
+| DLL x8 TLP transmit to the config space RAM: `u_tlp_tx/eop_n_q` to `u_cfg_space/mem_q_reg_bram_0` | 13–14 | −0.184 (SpreadLogic) |
+
+Each needs a pipeline stage or a shallower decode. That work is tracked on its own. Until it is done, a lab bitstream should come from a run that meets timing, and the timing summary should be checked before loading it.
+
+CDC and methodology review of the same build: no unwaived critical item.
+
+- `report_cdc` had found 28 critical CDC-7 endpoints: PERST# reached the heartbeat counter and the PIO reset synchronizer through one LUT, as an asynchronous reset. Each clock now has its own two-flop reset synchronizer (`prst_sync_q` in the PIPE clock, `urst_sync_q` in the user clock), and only its output drives asynchronous resets in that clock.
+- `report_methodology` lists eight critical warnings. All come from the AMD PG239 PHY's own constraints: TIMING-1 and TIMING-3 for `txoutclk` and `intclk`, and TIMING-54 for its scoped clock groups. They are waived in `fpga/vcu118/constraints/vcu118_waivers.xdc`, each with its reason. The IP's files are not changed.
+
+The top also checks its reset order in simulation (`ifndef SYNTHESIS` in `rivet_vcu118_ep.sv`). The controller's PIPE-side reset input must rise only while the PHY reports ready. The controller must leave reset no sooner than 2 PIPE clock cycles after PERST# rises. It must stay in reset whenever PERST# is low. Synthesis removes the check, so `run_gate.ps1 -Rtl` runs it on the board bench with the top compiled from RTL and the PG239 behavioral PHY (`RIVET_PG239_SIM`).
+
+Latest result (2026-12-21): PASS. The controller leaves reset at 53.3 µs, more than 255 PIPE clock cycles after PERST#. The rest of the run matches the netlist run: L0 at 105.6 µs, Class A, BAR0 readback, and debug ID. A copy of the top with the controller's reset inputs tied high trips all three checks.
 
 ## MVP Gen2 EP ×4 gate (`mvp-gen2-ep-x4`)
 

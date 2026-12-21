@@ -106,3 +106,4 @@ scripts/local_paths.*
 
 # Board-level netlist simulation work library
 tb/bfm/pg213_ep/work_gate/
+tb/bfm/pg213_ep/work_rtlboard/

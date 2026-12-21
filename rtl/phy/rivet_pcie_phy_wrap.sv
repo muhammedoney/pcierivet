@@ -8,7 +8,9 @@
 //
 // The controller still sees 16-bit Gen2 PIPE. The 64-bit PHY data pins
 // are padded here. Vendor netlists are not in the repo: Vivado defines
-// SYNTHESIS and supplies the generated core; simulation keeps the stub.
+// SYNTHESIS and supplies the generated core. Simulation keeps the stub unless
+// RIVET_PG239_SIM is defined and the PHY's behavioral model is compiled
+// (scripts/regr/run_gate.ps1 -Rtl).
 
 module rivet_pcie_phy_wrap
   import rivet_pkg::*;
@@ -119,7 +121,13 @@ module rivet_pcie_phy_wrap
     .phy_rxdatak (phy_rxdatak)
   );
 
-`ifndef SYNTHESIS
+`ifdef SYNTHESIS
+  `define RIVET_PHY_WRAP_CORE
+`elsif RIVET_PG239_SIM
+  `define RIVET_PHY_WRAP_CORE
+`endif
+
+`ifndef RIVET_PHY_WRAP_CORE
   assign pclk            = phy_refclk;
   assign user_clk        = phy_refclk;
   assign phy_ready       = phy_rst_n;
