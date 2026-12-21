@@ -24,6 +24,7 @@ module rivet_dbg_regs_tb;
   logic [5:0]  rd_addr;
   logic        rd_req, rd_valid, clr;
   logic [31:0] rd_data;
+  logic [31:0] cnt_rec;   // CNT_RECOVERY in pclk, for the ILA
 
   rivet_dbg_regs #(.BUILD_ID(BID), .BUILD_DATE(BDATE)) dut (
     .pclk_i(pclk), .prst_ni(prst_n),
@@ -31,7 +32,7 @@ module rivet_dbg_regs_tb;
     .rxstatus_i(rxstatus), .rxvalid_i(rxvalid), .dl_event_i(dl_event),
     .uclk_i(uclk), .urst_ni(urst_n),
     .rd_addr_i(rd_addr), .rd_req_i(rd_req), .rd_data_o(rd_data), .rd_valid_o(rd_valid),
-    .clr_i(clr)
+    .clr_i(clr), .cnt_recovery_o(cnt_rec)
   );
 
   int errors = 0;
@@ -128,6 +129,10 @@ module rivet_dbg_regs_tb;
     expect_rd("LTSSM_HIST0", R_H0, 32'h0510_0B10);
     expect_rd("LTSSM_HIST1", R_H1, 32'h0000_0002);
     expect_rd("CNT_RECOVERY", R_REC, 32'd1);
+    if (cnt_rec !== 32'd1) begin
+      $display("ERROR: cnt_recovery_o is %0d, expected 1", cnt_rec);
+      errors++;
+    end
 
     // Each counter counts one per pulse.
     for (int b = 0; b < 5; b++) begin
@@ -166,6 +171,10 @@ module rivet_dbg_regs_tb;
     for (int a = R_REC; a <= R_LDOWN; a++) expect_rd($sformatf("counter DW %0d after CLEAR", a), a, 32'd0);
     expect_rd("LTSSM_HIST0 after CLEAR", R_H0, {24'h0, 2'b00, 6'h10});
     expect_rd("LTSSM_HIST1 after CLEAR", R_H1, 32'd0);
+    if (cnt_rec !== 32'd0) begin
+      $display("ERROR: cnt_recovery_o is %0d after CLEAR, expected 0", cnt_rec);
+      errors++;
+    end
 
     // Reads back to back while CNT_REPLAY counts on every pclk: never a
     // lower value than the previous read, and always moving forward.

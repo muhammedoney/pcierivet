@@ -3,7 +3,7 @@
 //
 // VCU118 Endpoint top for post-impl functional BFM. Same pins as
 // rivet_vcu118_ep. Scaled LTSSM timers and Speed Change off so Questa can
-// finish against a Gen1-capped PG213 Root Port. Lab bitstream defaults stay
+// finish against a Gen1-capped PG213 Root Port. No ILA. Lab bitstream defaults stay
 // on rivet_vcu118_ep (SCALE=1, SPEED_CHANGE_EN=1).
 //
 // Mapped fabric is FPGA-like. GTY stays on the PG239 behavioral IP model.
@@ -30,7 +30,8 @@ module rivet_vcu118_ep_bfm (
     .PHY_RATE_W        (2),
     .SPEED_CHANGE_EN   (1'b0),
     .LTSSM_TIMER_SCALE (500),
-    .N_TS1_POLLING     (32)
+    .N_TS1_POLLING     (32),
+    .ILA_EN            (1'b0)   // no ila_link IP in the funcsim project
   ) u_ep (
     .sys_clk_p    (sys_clk_p),
     .sys_clk_n    (sys_clk_n),

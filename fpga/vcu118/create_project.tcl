@@ -144,6 +144,7 @@ add_files -norecurse [file normalize [file join $repo_root rtl phy rivet_pipe_pg
 add_files -norecurse [file normalize [file join $repo_root rtl phy rivet_pcie_phy_wrap.sv]]
 add_files -norecurse [file normalize [file join $repo_root fpga common rivet_fpga_pio256.sv]]
 add_files -norecurse [file normalize [file join $repo_root fpga common rivet_dbg_regs.sv]]
+add_files -norecurse [file normalize [file join $repo_root fpga common rivet_ltssm_dwell.sv]]
 
 foreach f [get_files -of_objects [current_fileset]] {
   set name [get_property NAME $f]
@@ -200,6 +201,24 @@ if {!$bank_ok || !$loc_ok || !$clk_ok} {
   error "PG239 GT placement rejected (bank $lane0_bank loc $lane0_loc refclk $refclk_loc)"
 }
 generate_target {instantiation_template synthesis} $ip
+
+# Link ILA for rivet_vcu118_ep (ILA_EN=1). Probe widths match the probe list
+# there; fpga/vcu118/debug/*.tcl hold the saved triggers. The funcsim top
+# has no ILA.
+if {!$bfm_funcsim} {
+  create_ip -name ila -vendor xilinx.com -library ip -module_name ila_link
+  set ila [get_ips ila_link]
+  set ila_widths {6 1 3 12 4 4 4 5 24 24 1}
+  set_property -dict [list \
+    CONFIG.C_NUM_OF_PROBES     [llength $ila_widths] \
+    CONFIG.C_DATA_DEPTH        8192 \
+    CONFIG.C_INPUT_PIPE_STAGES 1 \
+  ] $ila
+  for {set i 0} {$i < [llength $ila_widths]} {incr i} {
+    set_property CONFIG.C_PROBE${i}_WIDTH [lindex $ila_widths $i] $ila
+  }
+  generate_target {instantiation_template synthesis} $ila
+}
 
 set stub [file join $build_dir rivet_vcu118.gen sources_1 ip pcie_phy_0 synth pcie_phy_0.v]
 set txw [rivet_file_range $stub phy_txdata]

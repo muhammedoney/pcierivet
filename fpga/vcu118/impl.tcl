@@ -75,6 +75,20 @@ if {$wns < 0.0} {
   exit 1
 }
 
+# The link ILA (Gen2 image): its probes file and the debug core report.
+if {!$gen4} {
+  set ltx [file join $build_dir rivet_vcu118.runs impl_1 rivet_vcu118_ep.ltx]
+  if {![file exists $ltx]} {
+    puts "ERROR: no ILA probes file $ltx"
+    catch {close_project}
+    exit 1
+  }
+  open_run impl_1
+  set dbg_rpt [file join $build_dir debug_core.rpt]
+  report_debug_core -file $dbg_rpt
+  puts "ILA probes: $ltx"
+  puts "Debug cores: $dbg_rpt"
+}
 puts "PASS: bitstream timing closed"
 if {$gen4} {
   set bits [glob -nocomplain -directory [file join $build_dir rivet_vcu118.runs impl_1] *.bit]

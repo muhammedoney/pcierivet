@@ -30,6 +30,7 @@ To build on another machine without cloning, `pack_transfer.cmd` (or `pack_trans
 | `rivet_pcie_ctrl` | `MODE=EP`, `LANES=4`, `GEN=2` or `4`, speed change enabled |
 | `rivet_tl_pio_app` | BAR0 Mem32 memory; configuration requests are answered inside the controller |
 | `rivet_dbg_regs` | Gen2 only: debug page at BAR0 `0x8000`–`0x80FF` (below) |
+| `ila_link` | Link ILA on the PIPE clock, 8192 samples (below) |
 | RQ / RC | Tied idle (the design does not start its own requests) |
 
 ## LEDs and reset
@@ -66,9 +67,38 @@ In the Gen2 image, BAR0 byte offsets `0x8000`–`0x80FF` read link status and er
 | `0x8034` | CNT_LINK_DOWN | Times link up fell |
 | `0x803C` | CLEAR | Write any value: clear the counters and history |
 
+## Link ILA
+
+The image carries one ILA, `ila_link`, clocked by the PIPE clock. The hardware manager reads it over JTAG together with the `.ltx` probes file that implementation writes next to the bitstream (`build/rivet_vcu118.runs/impl_1/rivet_vcu118_ep.ltx`). The PIPE clock comes from the GT, so the ILA answers only while the slot supplies its 100 MHz reference clock, that is, while the host is powered. The debug hub runs on the same clock, so the hardware manager loses the core while the PHY is in reset (PERST# low, for example during a host reboot): run `refresh_hw_device` and re-arm the trigger after the reset. The PIPE clock is 125 MHz at Gen1 and 250 MHz at Gen2.
+
+| Probe | Width | Signal |
+|---|---|---|
+| `ila_ltssm` | 6 | LTSSM state (L0 is `0x10`) |
+| `ila_link_up` | 1 | Link up |
+| `ila_rate` | 3 | PIPE rate (0 Gen1, 1 Gen2) |
+| `ila_rxstatus` | 12 | RxStatus, 3 bits per lane |
+| `ila_rxvalid` | 4 | RxValid per lane |
+| `ila_rxelecidle` | 4 | RxElecIdle per lane |
+| `ila_phystatus` | 4 | PhyStatus per lane |
+| `ila_dl_event` | 5 | LCRC error, NAK sent, NAK received, replay, REPLAY_NUM rollover |
+| `ila_poll_dwell` | 24 | Cycles spent in Polling without a break, saturating |
+| `ila_cfg_dwell` | 24 | Cycles spent in Configuration without a break, saturating |
+| `ila_recov_cnt4` | 1 | Bit 4 of CNT_RECOVERY |
+
+Saved triggers, sourced in the hardware manager after programming (each first checks that its probes are in the loaded `.ltx`):
+
+| Script | Triggers on |
+|---|---|
+| `debug/trig_stuck_polling.tcl` | 2^24 PIPE cycles in Polling (134 ms: training runs at Gen1, 125 MHz) |
+| `debug/trig_stuck_config.tcl` | 2^24 PIPE cycles in Configuration |
+| `debug/trig_recovery_loop.tcl` | The 16th entry into Recovery |
+| `debug/trig_link_drop.tcl` | Link up falling |
+
+`vivado -mode batch -source fpga/vcu118/debug/check_ltx.tcl` checks the trigger probes against the built `.ltx` without hardware.
+
 ## Bring-up
 
 1. Program the VCU118 while it is in a host PCIe slot.
 2. LED 1 lights when the PHY is out of reset. LED 0 on with LEDs 7:3 showing `10000` means the link reached L0.
 3. On the host, the card should appear in `lspci`. Reading and writing BAR0 checks the data path.
-4. If L0 is never reached, add an ILA on `link_up` and `cfg_ltssm_state` in `rivet_vcu118_ep`.
+4. If L0 is never reached, arm `trig_stuck_polling.tcl` or `trig_stuck_config.tcl` (whichever range the LEDs show) and read the debug page.

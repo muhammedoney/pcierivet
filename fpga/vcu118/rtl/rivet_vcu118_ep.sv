@@ -15,7 +15,9 @@ module rivet_vcu118_ep #(
   parameter int unsigned N_TS1_POLLING     = 1024,
   // BAR0 debug page identification (create_project.tcl sets both).
   parameter logic [31:0] BUILD_ID          = 32'h0,
-  parameter logic [31:0] BUILD_DATE        = 32'h0
+  parameter logic [31:0] BUILD_DATE        = 32'h0,
+  // Link ILA (ila_link, created by create_project.tcl). The BFM top sets 0.
+  parameter bit          ILA_EN            = 1'b1
 ) (
   input  logic        sys_clk_p,
   input  logic        sys_clk_n,
@@ -50,6 +52,7 @@ module rivet_vcu118_ep #(
   logic        dbg_rd_req, dbg_rd_valid, dbg_clr;
   logic [5:0]  dbg_rd_addr;
   logic [31:0] dbg_rd_data;
+  logic [31:0] dbg_cnt_recovery;
 
   logic [LANES-1:0]                phy_txdata_valid;
   logic [LANES-1:0]                phy_txstart_block;
@@ -270,7 +273,8 @@ module rivet_vcu118_ep #(
     .rd_req_i   (dbg_rd_req),
     .rd_data_o  (dbg_rd_data),
     .rd_valid_o (dbg_rd_valid),
-    .clr_i      (dbg_clr)
+    .clr_i      (dbg_clr),
+    .cnt_recovery_o (dbg_cnt_recovery)
   );
 
   rivet_pcie_ctrl #(
@@ -410,6 +414,77 @@ module rivet_vcu118_ep #(
     if (!sys_rst_n) hb_q <= '0;
     else            hb_q <= hb_q + 24'd1;
   end
+
+  // Link ILA on pipe_clk. The probe nets are kept by name so the trigger
+  // scripts in fpga/vcu118/debug find them in the .ltx file. The dwell
+  // counters and CNT_RECOVERY use the debug page reset (CPU_RESET only).
+  //   probe0  LTSSM state      probe6  PhyStatus per lane
+  //   probe1  link up          probe7  dbg_dl_event_o
+  //   probe2  PIPE rate        probe8  cycles in Polling (6'h02-6'h04)
+  //   probe3  RxStatus         probe9  cycles in Configuration (6'h05-6'h0A)
+  //   probe4  RxValid          probe10 CNT_RECOVERY bit 4
+  //   probe5  RxElecIdle
+  (* dont_touch = "true" *) logic [5:0]  ila_ltssm;
+  (* dont_touch = "true" *) logic        ila_link_up;
+  (* dont_touch = "true" *) logic [2:0]  ila_rate;
+  (* dont_touch = "true" *) logic [11:0] ila_rxstatus;
+  (* dont_touch = "true" *) logic [3:0]  ila_rxvalid;
+  (* dont_touch = "true" *) logic [3:0]  ila_rxelecidle;
+  (* dont_touch = "true" *) logic [3:0]  ila_phystatus;
+  (* dont_touch = "true" *) logic [4:0]  ila_dl_event;
+  (* dont_touch = "true" *) logic [23:0] ila_poll_dwell;
+  (* dont_touch = "true" *) logic [23:0] ila_cfg_dwell;
+  (* dont_touch = "true" *) logic        ila_recov_cnt4;
+
+  generate
+    if (ILA_EN) begin : g_ila
+      assign ila_ltssm      = cfg_ltssm_state;
+      assign ila_link_up    = link_up;
+      assign ila_rate       = 3'(phy_rate_mac);
+      assign ila_rxstatus   = phy_rxstatus;
+      assign ila_rxvalid    = phy_rxvalid;
+      assign ila_rxelecidle = phy_rxelecidle;
+      assign ila_phystatus  = phy_phystatus;
+      assign ila_dl_event   = dl_event;
+      assign ila_recov_cnt4 = dbg_cnt_recovery[4];
+
+      rivet_ltssm_dwell #(.LO(6'h02), .HI(6'h04), .W(24)) u_poll_dwell (
+        .clk_i (pipe_clk), .rst_ni (dbg_prst_q[3]), .ltssm_i (cfg_ltssm_state),
+        .cnt_o (ila_poll_dwell)
+      );
+      rivet_ltssm_dwell #(.LO(6'h05), .HI(6'h0A), .W(24)) u_cfg_dwell (
+        .clk_i (pipe_clk), .rst_ni (dbg_prst_q[3]), .ltssm_i (cfg_ltssm_state),
+        .cnt_o (ila_cfg_dwell)
+      );
+
+      ila_link u_ila (
+        .clk     (pipe_clk),
+        .probe0  (ila_ltssm),
+        .probe1  (ila_link_up),
+        .probe2  (ila_rate),
+        .probe3  (ila_rxstatus),
+        .probe4  (ila_rxvalid),
+        .probe5  (ila_rxelecidle),
+        .probe6  (ila_phystatus),
+        .probe7  (ila_dl_event),
+        .probe8  (ila_poll_dwell),
+        .probe9  (ila_cfg_dwell),
+        .probe10 (ila_recov_cnt4)
+      );
+    end else begin : g_no_ila
+      assign ila_ltssm      = '0;
+      assign ila_link_up    = 1'b0;
+      assign ila_rate       = '0;
+      assign ila_rxstatus   = '0;
+      assign ila_rxvalid    = '0;
+      assign ila_rxelecidle = '0;
+      assign ila_phystatus  = '0;
+      assign ila_dl_event   = '0;
+      assign ila_poll_dwell = '0;
+      assign ila_cfg_dwell  = '0;
+      assign ila_recov_cnt4 = 1'b0;
+    end
+  endgenerate
 
   // GPIO LEDs, DS37..DS30. L0 is 6'h10, so led[4] is the L0 bit of LTSSM.
   assign led[0]   = link_up;

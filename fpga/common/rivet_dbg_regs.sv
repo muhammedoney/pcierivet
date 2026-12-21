@@ -36,7 +36,10 @@ module rivet_dbg_regs #(
   input  logic        rd_req_i,     // one cycle; ignored while a read is open
   output logic [31:0] rd_data_o,
   output logic        rd_valid_o,   // one cycle
-  input  logic        clr_i         // one cycle: clear counters and history
+  input  logic        clr_i,        // one cycle: clear counters and history
+
+  // PIPE clock domain: CNT_RECOVERY for the image's ILA.
+  output logic [31:0] cnt_recovery_o
 );
 
   localparam int unsigned N_CNT = 8;
@@ -52,6 +55,8 @@ module rivet_dbg_regs #(
 
   logic [N_CNT-1:0] inc;
   logic             rx_err;
+
+  assign cnt_recovery_o = cnt_q[0];
 
   always_comb begin
     rx_err = 1'b0;
