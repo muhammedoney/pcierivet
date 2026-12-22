@@ -81,7 +81,7 @@ module board;
     sys_rst_n = 1'b1;
   end
 
-  // cpu_reset is SW9 (active-high). It is pressed once at power-up, while
+  // cpu_reset is SW5 (active-high). It is pressed once at power-up, while
   // PERST# is still low: the debug page resets only from this button, and its
   // RTL starts as X without it (FPGA flops start at 0, so the netlist and the
   // board do not need it).

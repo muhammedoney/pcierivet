@@ -30,7 +30,7 @@ The VMK180 is the first bring-up target. The VCU118 covers the UltraScale+ famil
 | Vivado part | `xcvu9p-flga2104-2L-e` (board Rev 2.0 or later) |
 | PCIe edge | x16 connector. Rivet uses lanes 0–3 (quad 227) |
 | PHY | PG239 generated for VU9P |
-| Reset | Slot PERST# on AM17, combined with CPU_RESET (SW9) |
+| Reset | Slot PERST# on AM17, combined with CPU_RESET (SW5) |
 
 PG239 can only be generated for a short list of devices (VU9P and VU3P with GTY, ZU9EG with GTH, KU040/KU115/VU440 with GTH). The VCU118 is the production kit built around one of them with a full PCIe edge connector.
 

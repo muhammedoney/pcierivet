@@ -103,7 +103,7 @@ module rivet_vcu118_ep #(
   logic [87:0] cq_tuser;
   logic [32:0] cc_tuser;
 
-  // Slot PERST is active-low. CPU_RESET (SW9) is active-high.
+  // Slot PERST is active-low. CPU_RESET (SW5) is active-high.
   assign sys_rst_n = pcie_perst_n & ~cpu_reset;
 
   IBUFDS_GTE4 u_refclk (
@@ -550,7 +550,7 @@ module rivet_vcu118_ep #(
   end
 `endif
 
-  // GPIO LEDs, DS37..DS30. L0 is 6'h10, so led[4] is the L0 bit of LTSSM.
+  // GPIO_LED_0..7. L0 is 6'h10, so led[4] is the L0 bit of LTSSM.
   assign led[0]   = link_up;
   assign led[1]   = phy_ready;
   assign led[2]   = hb_q[23];

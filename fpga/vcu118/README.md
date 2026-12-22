@@ -41,14 +41,16 @@ The Gen2 builds (`impl.tcl`, `sweep_impl.tcl`, and `export_funcsim.tcl`) route w
 
 ## LEDs and reset
 
-| LED | Ref | Meaning |
+| GPIO_LED | Ref | Meaning |
 |-----|-----|---------|
-| 0 | DS37 | Link up |
-| 1 | DS36 | PHY out of reset |
-| 2 | DS35 | Heartbeat from the PIPE clock |
-| 7:3 | DS34–DS30 | LTSSM state, bits 4:0. L0 is `0x10`, so LED 7 alone means L0 |
+| 0 | DS7 | Link up |
+| 1 | DS6 | PHY out of reset |
+| 2 | DS8 | Heartbeat from the PIPE clock |
+| 7:3 | DS18, DS13, DS12, DS10, DS9 | LTSSM state, bits 4:0. L0 is `0x10`, so LED 7 alone means L0 |
 
-The design is held in reset while slot PERST# (AM17) is low or CPU_RESET (SW9) is pressed.
+References are from UG1224 v1.5, Table 3-29. DS34 is the board's own "FPGA done" LED.
+
+The design is held in reset while slot PERST# (AM17) is low or CPU_RESET (SW5) is pressed.
 The debug page is reset only by CPU_RESET, so its counters survive PERST# and host reboots.
 
 ## Debug page

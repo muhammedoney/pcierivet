@@ -8,7 +8,7 @@ set_property PACKAGE_PIN AC9 [get_ports sys_clk_p]
 set_property PACKAGE_PIN AC8 [get_ports sys_clk_n]
 create_clock -period 10.000 -name sys_clk [get_ports sys_clk_p]
 
-# Slot PERST# (active-low) and CPU_RESET SW9 (active-high)
+# Slot PERST# (active-low) and CPU_RESET SW5 (active-high)
 set_property PACKAGE_PIN AM17 [get_ports pcie_perst_n]
 set_property IOSTANDARD LVCMOS18 [get_ports pcie_perst_n]
 set_property PULLUP true [get_ports pcie_perst_n]
@@ -39,7 +39,7 @@ set_property PACKAGE_PIN AD1 [get_ports {pci_exp_rxn[3]}]
 set_property PACKAGE_PIN AF7 [get_ports {pci_exp_txp[3]}]
 set_property PACKAGE_PIN AF6 [get_ports {pci_exp_txn[3]}]
 
-# GPIO LEDs DS37..DS30 (UG1224)
+# GPIO_LED_0..7 (UG1224 v1.5, Table 3-29)
 set_property PACKAGE_PIN AT32 [get_ports {led[0]}]
 set_property PACKAGE_PIN AV34 [get_ports {led[1]}]
 set_property PACKAGE_PIN AY30 [get_ports {led[2]}]
@@ -51,3 +51,16 @@ set_property PACKAGE_PIN BA37 [get_ports {led[7]}]
 set_property IOSTANDARD LVCMOS12 [get_ports {led[*]}]
 set_property DRIVE 8 [get_ports {led[*]}]
 set_false_path -to [get_ports {led[*]}]
+
+# Configuration. Bank 0 is 1.8 V. Board Rev 2.0 and later loads from two Quad
+# SPI flashes in parallel (x8) with the board's 90 MHz EMCCLK (UG1224 v1.5).
+# The compressed image then loads in well under a second. JTAG programming
+# uses the same bitstream.
+set_property CFGBVS GND [current_design]
+set_property CONFIG_VOLTAGE 1.8 [current_design]
+set_property CONFIG_MODE SPIx8 [current_design]
+set_property BITSTREAM.CONFIG.SPI_BUSWIDTH 8 [current_design]
+set_property BITSTREAM.CONFIG.SPI_32BIT_ADDR YES [current_design]
+set_property BITSTREAM.CONFIG.SPI_FALL_EDGE YES [current_design]
+set_property BITSTREAM.CONFIG.EXTMASTERCCLK_EN DIV-1 [current_design]
+set_property BITSTREAM.GENERAL.COMPRESS TRUE [current_design]
