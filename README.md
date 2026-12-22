@@ -77,8 +77,8 @@ The FPGA projects under [fpga/](fpga) are the reference integrations: each one i
 
 | Board | FPGA | Project | State |
 |-------|------|---------|-------|
-| AMD Versal Prime VMK180 | XCVM1802 | [fpga/vmk180](fpga/vmk180) | Gen2 x4 Endpoint bitstream; Gen4 project scripted. First choice for bring-up |
-| AMD Virtex UltraScale+ VCU118 | XCVU9P | [fpga/vcu118](fpga/vcu118) | Gen2 and Gen4 x4 Endpoint bitstreams |
+| AMD Virtex UltraScale+ VCU118 | XCVU9P | [fpga/vcu118](fpga/vcu118) | Gen2 and Gen4 x4 Endpoint bitstreams. First bring-up target |
+| AMD Versal Prime VMK180 | XCVM1802 | [fpga/vmk180](fpga/vmk180) | Gen2 x4 Endpoint bitstream; Gen4 project scripted |
 | Intel Stratix 10 GX dev kit | 1SG280HU2F50E2VG | [fpga/s10gx](fpga/s10gx) | Gen2 x4 Endpoint project (H-tile PHY), compile in progress |
 | Intel Agilex 7 I-Series dev kit | AGIB027R29A1E1VB | [fpga/agi027](fpga/agi027) | Controller compile check only (no PHY) |
 
@@ -101,6 +101,7 @@ At 4096-byte payloads, posted writes reach about 1990 MB/s (Gen2), 3970 MB/s (Ge
 | [verification-setup.md](docs/verification-setup.md) | Setting up the verification environment on your machine |
 | [verification.md](docs/verification.md) | Test plan and how to run each test |
 | [performance.md](docs/performance.md) | Throughput measurements |
+| [bring-up.md](docs/bring-up.md) | First power-on in a host PC: steps, expected results, and fault finding |
 | [hardware.md](docs/hardware.md), [boards.md](docs/boards.md) | Target boards and PHY choices |
 | [roadmap.md](docs/roadmap.md) | Completed milestones and what is next |
 | [rtl-style.md](docs/rtl-style.md) | Coding style |
@@ -114,7 +115,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Bug reports and review of the protocol i
 
 ## Hardware support
 
-Board bring-up is blocked on hardware. If you can lend or donate a **VMK180** (EK-VMK180-G) or a **VCU118** (EK-U1-VCU118-G), or help with simulator licensing, please open an issue.
+Board bring-up is blocked on hardware. If you can lend or donate a **VCU118** (EK-U1-VCU118-G, Rev 2.0 or later) or a **VMK180** (EK-VMK180-G), or help with simulator licensing, please open an issue.
 
 ## License
 

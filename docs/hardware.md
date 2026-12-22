@@ -1,6 +1,8 @@
 # Target hardware
 
-Preferred bring-up kit:
+The first bring-up target is the AMD **VCU118** with the Gen2 x4 Endpoint. The procedure is in [bring-up.md](bring-up.md). The VMK180 follows; its slot PERST# does not reach the programmable logic directly, which has to be solved first ([boards.md](boards.md#vmk180)).
+
+## Versal (second target)
 
 | Item | Value |
 |------|-------|
@@ -17,7 +19,7 @@ VPK180 is the later Premium / GTYP / Gen5 kit. The no-argument project is still 
 | no arguments | Gen2 x4 EP, `fpga/<board>/build/` |
 | `4 ep` | Gen4 x4 EP, `fpga/<board>/build/gen4_ep/` |
 
-## UltraScale+ (second choice)
+## UltraScale+ (first target)
 
 | Item | Value |
 |------|-------|
@@ -35,9 +37,4 @@ Full rationale, PG239 device list, and PHY mapping: [boards.md](boards.md). The 
 
 ## Lab status
 
-The kit we need first is a **VMK180** (EK-VMK180-G, **XCVM1802**), on loan or as a donation. A **VCU118** (EK-U1-VCU118-G, **XCVU9P**) is the second choice and still covers the UltraScale+ shell.
-
-No board is available yet, so bring-up has not started. When a kit arrives:
-
-1. On a VMK180, generate PG345 for XCVM1802 and use `fpga/vmk180`. On a VCU118, generate PG239 for XCVU9P and use `fpga/vcu118`.
-2. Check, in order: link reaches L0, the host enumerates the card, BAR0 reads and writes complete.
+No board is available yet, so bring-up has not started. The kit we need first is a **VCU118** (EK-U1-VCU118-G, **XCVU9P**, Rev 2.0 or later), on loan or as a donation. When it arrives, follow [bring-up.md](bring-up.md).

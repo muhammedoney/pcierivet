@@ -8,7 +8,7 @@
 - Repo, Apache-2.0, docs, coding rules
 - Terminology: **`rivet_pcie_ctrl`** + **`rivet_pcie_phy_*`** + **`rivet_pcie`**
 - PIPE + AXI-ST + `cfg_mgmt`; UVM skeleton; Verilator / Questa / Yosys hooks
-- Vivado BFM side-path; target hardware **VCU118 (XCVU9P)** (lab **backlogged**)
+- Vivado BFM side-path; target hardware **VCU118 (XCVU9P)**
 
 ## Phase 1 — MVP Gen2 EP ×4 (closed — tag `mvp-gen2-ep-x4`)
 
@@ -109,15 +109,15 @@ Closed 2026-11-25. Gen3 first, then the same shapes at Gen4. Default elaboration
 
 - Gen5 backlog.
 
-## Backlog — FPGA lab (explicitly deferred)
+## Phase 10 — First hardware: VCU118 golden image (ready for the lab)
 
-When a **VCU118** is available (not on the sim critical path):
+Design and gates: [2026-12-18-golden-image](design/2026-12-18-golden-image.md). Runbook: [bring-up.md](bring-up.md).
 
-The Gen4 EP x4 project scripts exist for VCU118 and VMK180 (`fpga/build_gen4_ep.ps1`, `create_project.cmd 4 ep`). Gen3 and the other port roles remain later work. This phase is not closed.
+The Gen2 x4 Endpoint image is built and tested as far as is possible without a board. Next, in order:
 
-1. Generate PG239 for **XCVU9P** Gen2 ×4; integrate `rivet_pcie` + constraints ([boards.md](boards.md), [hardware.md](hardware.md))
-2. Board gates: `link_up`, BAR0 PIO, optional DMA/RQ
-3. Until then: PHY stub + pad; BFM Stage-2 is the serial stand-in
+1. Bring-up on a VCU118 (blocked on a board).
+2. A hardening pass at Gen3 and Gen4, as the golden image had at Gen2: fault injection, lane skew, and traffic. One known item is that the 128- and 256-bit DLL transmitters can leave an idle cycle before the last beat of a TLP, which the Gen4 MAC does not accept. Gen3 and Gen4 stay simulation-only until then.
+3. Ports of the golden image to other boards. The VMK180 first needs slot PERST# in the programmable logic ([boards.md](boards.md#vmk180)).
 
 ## Other backlog
 

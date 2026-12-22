@@ -6,12 +6,12 @@ Rivet's controller ends at PIPE, so each board needs a vendor transceiver PHY th
 
 | Priority | Board | FPGA | PHY | Project |
 |----------|-------|------|-----|---------|
-| 1 | AMD Versal Prime **VMK180** (EK-VMK180-G) | XCVM1802 | PG345 on GTY | [fpga/vmk180](../fpga/vmk180) |
-| 2 | AMD Virtex UltraScale+ **VCU118** (EK-U1-VCU118-G) | XCVU9P | PG239 on GTY | [fpga/vcu118](../fpga/vcu118) |
+| 1 | AMD Virtex UltraScale+ **VCU118** (EK-U1-VCU118-G) | XCVU9P | PG239 on GTY | [fpga/vcu118](../fpga/vcu118) |
+| 2 | AMD Versal Prime **VMK180** (EK-VMK180-G) | XCVM1802 | PG345 on GTY | [fpga/vmk180](../fpga/vmk180) |
 | — | Intel Stratix 10 GX H-tile kit (DK-DEV-1SGX-H-A) | 1SG280HU2F50E2VG | H-tile Native PHY in PIPE mode | [fpga/s10gx](../fpga/s10gx) |
 | — | Intel Agilex 7 I-Series kit (DK-DEV-AGI027-RA-B) | AGIB027R29A1E1VB | none (compile check only) | [fpga/agi027](../fpga/agi027) |
 
-The VMK180 is the first bring-up target. The VCU118 covers the UltraScale+ family. The Versal Premium VPK180 is the later Gen5 path and has no project yet.
+The VCU118 is the first bring-up target ([runbook](bring-up.md)). The VMK180 follows for the Versal family. The Versal Premium VPK180 is the later Gen5 path and has no project yet.
 
 ## VMK180
 

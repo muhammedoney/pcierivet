@@ -1,6 +1,6 @@
 # Golden image: first hardware bring-up
 
-**Status:** approved 2026-12-18. Implementation plan: [2026-12-18-golden-image-plan.md](2026-12-18-golden-image-plan.md).
+**Status:** approved 2026-12-18; all six gates met 2026-12-22 (see [Gate evidence](#gate-evidence)). Not yet run on a board. Implementation plan: [2026-12-18-golden-image-plan.md](2026-12-18-golden-image-plan.md).
 
 ## Intent
 
@@ -68,6 +68,19 @@ Directed UVM tests, on RTL and at gate level, for conditions a real link produce
 ### G6. A runbook exists
 
 `docs/bring-up.md`: equipment, build and programming steps, the expected LED and ILA observations at each stage, and a failure tree from symptom to likely cause to what to capture. A small host script (Python, sysfs BAR access) runs BAR0 read/write patterns and prints the debug page.
+
+## Gate evidence
+
+**All six gates were met on 2026-12-22**, with the differences in the last column. Each row is what was run, with its command. Results and numbers are in [verification.md](../verification.md). Nothing here was run on a board.
+
+| Gate | Evidence | Command | Differs from the gate as written |
+|---|---|---|---|
+| G1 | UVM suite on the controller netlist; routed VCU118 top against the PG213 Root Port | `scripts\regr\run_regr.ps1 -Gate`; `scripts\regr\run_gate.ps1` | The UVM suite runs on the post-synthesis netlist, not post-implementation; only the board top is post-route. The board bench runs Class A plus BAR0 and the debug ID, not Class C, because the image has no bus master. The RTL endpoint bench runs Class C |
+| G2 | Bad LCRC and sequence (`smoke_dl_lcrc_err`, `smoke_dl_seq_dup`), lost ACK (`smoke_dl_ack_lost`, `smoke_dl_replay_roll`, `smoke_dl_retry_full`), receiver errors and Recovery (`smoke_rxstatus_err`, `smoke_recovery_traffic`), PERST#, Hot Reset and Link Disable during traffic (`smoke_perst_traffic`, `smoke_hot_reset_traffic`, `smoke_disabled_traffic`), configuration read right after link up (`smoke_cfg_early`); all `_gen2_x4` | `scripts\regr\run_regr.ps1`, then again with `-Gate` | None |
+| G3 | Debug page, ILA probes and triggers in the image | `scripts\sim_dbg_regs.ps1`, `scripts\sim_ltssm_dwell.ps1`, `fpga/vcu118/debug/check_ltx.tcl` | The ILA itself is not simulated; its probe file is checked against the trigger setups |
+| G4 | Five strategies with timing, CDC and methodology checks; reset release order | `fpga/vcu118/sweep_impl.tcl`; `scripts\regr\run_gate.ps1 -Rtl` | None |
+| G5 | Lab IDs; enumeration walk (`smoke_cfg_walk_gen2_x4`); JTAG and flash loading | `scripts\regr\run_regr.ps1 -Test cfg_walk`; [bring-up.md](../bring-up.md) | Flash files are generated, but loading from flash is untested until a board is available |
+| G6 | Runbook and host script | [bring-up.md](../bring-up.md); `python3 -m unittest tools/test_rivet_host.py` | The host script is tested against a simulated BAR, not a card |
 
 ## Non-goals
 

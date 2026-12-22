@@ -106,11 +106,7 @@ Saved triggers, sourced in the hardware manager after programming (each first ch
 
 ## Bring-up
 
-1. Program the VCU118 while it is in a host PCIe slot.
-2. LED 1 lights when the PHY is out of reset. LED 0 on with LEDs 7:3 showing `10000` means the link reached L0.
-3. On the host, the card should appear in `lspci -d 10ee:a5e0`. If the FPGA was programmed after the host booted, rescan first: `echo 1 | sudo tee /sys/bus/pci/rescan`.
-4. `sudo python3 tools/rivet_host.py info` prints the debug page, and `memtest` writes and reads back the 1 KiB BAR0 memory (see below).
-5. If L0 is never reached, arm `trig_stuck_polling.tcl` or `trig_stuck_config.tcl` (whichever range the LEDs show) and read the debug page.
+Follow the runbook, [docs/bring-up.md](../../docs/bring-up.md): board setup, programming, what to expect at each step, loading from flash, and what to capture when something fails.
 
 ### Host script
 

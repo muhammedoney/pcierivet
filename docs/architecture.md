@@ -41,7 +41,7 @@ Generation roadmap: **Gen2 (default elaboration)** → Gen3 x4 in simulation →
 
 ## Target boards
 
-VMK180 (XCVM1802, PG345) is the first bring-up board and VCU118 (XCVU9P, PG239) the second. See [boards.md](boards.md).
+VCU118 (XCVU9P, PG239) is the first bring-up board and VMK180 (XCVM1802, PG345) the second. See [boards.md](boards.md).
 
 Default elaboration stays **Gen2**. Gen3 and Gen4 x4 (EP, RC, USP, DSP) are in simulation; Gen5 is not started. Deltas: [gen-evolution.md](gen-evolution.md).
 
