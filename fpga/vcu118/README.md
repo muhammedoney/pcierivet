@@ -104,5 +104,20 @@ Saved triggers, sourced in the hardware manager after programming (each first ch
 
 1. Program the VCU118 while it is in a host PCIe slot.
 2. LED 1 lights when the PHY is out of reset. LED 0 on with LEDs 7:3 showing `10000` means the link reached L0.
-3. On the host, the card should appear in `lspci`. Reading and writing BAR0 checks the data path.
-4. If L0 is never reached, arm `trig_stuck_polling.tcl` or `trig_stuck_config.tcl` (whichever range the LEDs show) and read the debug page.
+3. On the host, the card should appear in `lspci -d 10ee:a5e0`. If the FPGA was programmed after the host booted, rescan first: `echo 1 | sudo tee /sys/bus/pci/rescan`.
+4. `sudo python3 tools/rivet_host.py info` prints the debug page, and `memtest` writes and reads back the 1 KiB BAR0 memory (see below).
+5. If L0 is never reached, arm `trig_stuck_polling.tcl` or `trig_stuck_config.tcl` (whichever range the LEDs show) and read the debug page.
+
+### Host script
+
+`tools/rivet_host.py` needs Linux, root, and Python 3.8 or newer, and no driver.
+
+| Command | What it does |
+|---|---|
+| `info` | Prints the build, link state, LTSSM history, and error counters |
+| `memtest` | Writes all zeros, all ones, walking ones, and address-as-data to the 1 KiB memory and reads each back. Overwrites the memory |
+| `clear` | Clears the counters and history |
+
+It finds the card by vendor and device ID (`10ee:a5e0`) and refuses any other device. With two cards, pass `--bdf`. The exit status is 0 for good, 1 for a failed memory test, and 2 if the card cannot be used. `info` and `clear` need the debug page, which only the Gen2 image has.
+
+Its tests run without hardware: `python3 -m unittest tools/test_rivet_host.py`.
