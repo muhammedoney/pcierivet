@@ -122,7 +122,7 @@ powershell -ExecutionPolicy Bypass -File scripts\lint.ps1 -Gen 2      # also -Ge
 ```
 
 ```sh
-scripts/lint.sh                  # Linux
+scripts/lint.sh 2                # Linux; also 3 and 4
 ```
 
 Expected: `PASS: Verilator lint (controller)`.

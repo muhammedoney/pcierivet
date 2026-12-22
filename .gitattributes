@@ -1,0 +1,2 @@
+# Bash rejects CRLF line endings, so keep these as LF on Windows too.
+*.sh text eol=lf
