@@ -13,7 +13,8 @@
 // Gen2 capability is advertised in TS Symbol 4 throughout training.
 //
 // Timeouts are parameters so simulation can shrink 12/24/48/2 ms to a few
-// hundred cycles without touching the RTL.
+// hundred cycles without touching the RTL. They count PCLK cycles at 2.5 GT/s;
+// Recovery, Hot Reset and Disabled double them at higher rates (faster PCLK).
 
 module rivet_ltssm #(
   parameter int unsigned MODE  = 0,
@@ -24,6 +25,9 @@ module rivet_ltssm #(
 
   parameter int unsigned T_DETECT_QUIET_CYC = rivet_pkg::RIVET_T_12MS_CYC,
   parameter int unsigned T_DETECT_RETRY_CYC = rivet_pkg::RIVET_T_12MS_CYC,
+  // Least stay in Detect.Quiet when the PHY has to return to 2.5 GT/s
+  // (4.2.6.1.1) or go from P0 to P1.
+  parameter int unsigned T_DETECT_RATE_CYC  = rivet_pkg::RIVET_T_1MS_CYC,
   parameter int unsigned T_POLL_ACTIVE_CYC  = rivet_pkg::RIVET_T_24MS_CYC,
   parameter int unsigned T_POLL_CFG_CYC     = rivet_pkg::RIVET_T_48MS_CYC,
   parameter int unsigned T_CONFIG_CYC       = rivet_pkg::RIVET_T_24MS_CYC,
@@ -207,6 +211,10 @@ module rivet_ltssm #(
   logic [LANES-1:0] phy_ack_q,     phy_ack_d;    // PhyStatus seen per lane
   logic             lane_rev_q,    lane_rev_d;   // full lane reversal sticky
   logic             speed_chg_done_q, speed_chg_done_d; // Speed executed this Recovery
+  logic             spd_fail_q, spd_fail_d;  // no lock at 5.0 GT/s: Recovery.Speed to 2.5 GT/s
+  logic             dq_hold_q, dq_hold_d;    // Detect.Quiet: 1 ms for the PHY to settle
+  logic             dq_p0_q, dq_p0_d;        // ... stay in P0 until the PHY reports the change
+  logic [LANES-1:0] dq_ack_q, dq_ack_d;      // ... PhyStatus seen per lane
   logic             spd_same_q, spd_same_d;  // Recovery.Speed kept the rate: no PhyStatus
   logic             dis_rx_ei_q, dis_rx_ei_d;  // Disabled: the receiver went electrically idle
   logic             dis_ts_q, dis_ts_d;        // Disabled: the TS1s with Disable Link are sent
@@ -449,6 +457,10 @@ module rivet_ltssm #(
     lane_rev_d      = lane_rev_q;
     speed_chg_done_d = speed_chg_done_q;
     spd_same_d       = spd_same_q;
+    spd_fail_d       = spd_fail_q;
+    dq_hold_d        = dq_hold_q;
+    dq_p0_d          = dq_p0_q;
+    dq_ack_d         = dq_ack_q;
     dis_rx_ei_d      = (state_q == RIVET_LTSSM_DISABLED) && dis_rx_ei_q;
     dis_ts_d         = (state_q == RIVET_LTSSM_DISABLED) && dis_ts_q;
     // Two TS1s in a row with the Loopback bit make this side the slave.
@@ -476,7 +488,8 @@ module rivet_ltssm #(
     unique case (state_q)
       // ---------------------------------------------------------------- Detect
       RIVET_LTSSM_DETECT_QUIET: begin
-        powerdown_o        = RIVET_PIPE_P1;
+        // One PHY operation at a time: the rate change first, then P1.
+        powerdown_o        = dq_p0_q ? RIVET_PIPE_P0 : RIVET_PIPE_P1;
         as_mac_in_detect_o = 1'b1;
         link_up_d          = 1'b0;
         lane_en_d          = {LANES{1'b1}};
@@ -495,12 +508,23 @@ module rivet_ltssm #(
         phy_ack_d          = '0;
         lane_rev_d         = 1'b0;
         speed_chg_done_d   = 1'b0;
+        spd_fail_d         = 1'b0;
         l0s_exit_d         = 1'b0;
         tx_hot_reset_d     = 1'b0;
         tx_disable_d       = 1'b0;
 
+        dq_ack_d = dq_ack_q | phystatus_i;
+        if (dq_ack_q == {LANES{1'b1}})
+          dq_p0_d = 1'b0;
+        // Back from a higher rate or from P0: 1 ms here, whatever the partner sends.
+        if (dq_hold_q) begin
+          if (timer_expired) begin
+            dq_hold_d = 1'b0;
+            dq_p0_d   = 1'b0;
+          end
+        end
         // 12 ms, or as soon as Electrical Idle is broken on any Lane.
-        if (timer_expired || (rxelecidle_i != {LANES{1'b1}}))
+        else if (timer_expired || (rxelecidle_i != {LANES{1'b1}}))
           state_d = RIVET_LTSSM_DETECT_ACTIVE;
       end
 
@@ -858,8 +882,13 @@ module rivet_ltssm #(
         else if (rx_seen_q && ts_lock_all_i && (os_sent_cnt_i >= 12'(RIVET_N_TS_AFTER_RX)) &&
                  (!ext_synch_i || (os_sent_cnt_i >= 12'(N_TS1_POLLING))))
           state_d = RIVET_LTSSM_RECOVERY_RCVRCFG;
-        else if (timer_expired)
-          state_d = RIVET_LTSSM_DETECT_QUIET;
+        else if (timer_expired) begin
+          // No lock at 5.0 GT/s, just after the change or later: go back to
+          // 2.5 GT/s, as the partner does. Detect only if that fails too
+          // (4.2.6.4.1).
+          spd_fail_d = (rate_q == RIVET_PIPE_RATE_GEN2);
+          state_d    = spd_fail_d ? RIVET_LTSSM_RECOVERY_SPEED : RIVET_LTSSM_DETECT_QUIET;
+        end
       end
 
       RIVET_LTSSM_RECOVERY_RCVRCFG: begin
@@ -898,7 +927,9 @@ module rivet_ltssm #(
             // Gen3 → 16.0 GT/s, else Gen2 → 8.0 GT/s; at 8.0 or 16.0 GT/s
             // otherwise the same rate; else the highest 8b/10b rate both
             // advertised in Recovery.RcvrCfg.
-            if (want_gen4)
+            if (spd_fail_q)
+              rate_d = RIVET_PIPE_RATE_GEN1;
+            else if (want_gen4)
               rate_d = RIVET_PIPE_RATE_GEN4;
             else if (want_gen3)
               rate_d = RIVET_PIPE_RATE_GEN3;
@@ -909,6 +940,7 @@ module rivet_ltssm #(
             else
               rate_d = RIVET_PIPE_RATE_GEN1;
             speed_chg_done_d = 1'b1;
+            spd_fail_d = 1'b0;
             phy_ack_d  = '0;
             spd_same_d = (rate_d == rate_q);
           end
@@ -1114,6 +1146,13 @@ module rivet_ltssm #(
       rx_seen_d    = 1'b0;
       idle_rx_ok_d = 1'b0;
     end
+    if ((state_d == RIVET_LTSSM_DETECT_QUIET) && (state_q != RIVET_LTSSM_DETECT_QUIET)) begin
+      // Also from P0 at 2.5 GT/s: the PHY has to reach P1 before a receiver
+      // detection, or its PhyStatus would be taken for the detection result.
+      dq_hold_d = (rate_q != RIVET_PIPE_RATE_GEN1) || (powerdown_o == RIVET_PIPE_P0);
+      dq_p0_d   = (rate_q != RIVET_PIPE_RATE_GEN1) && (powerdown_o == RIVET_PIPE_P0);
+      dq_ack_d  = '0;
+    end
 
     // Sticky from the L0 request through Recovery, so the Hot Reset bit is
     // already on the TS before the Hot Reset state itself.
@@ -1142,9 +1181,12 @@ module rivet_ltssm #(
   // ---------------------------------------------------------------------------
   // Timeout counter (one shared instance; states are mutually exclusive)
   // ---------------------------------------------------------------------------
+  // PCLK is 125 MHz at 2.5 GT/s and 250 MHz above.
+  wire fast_pclk = (rate_q != RIVET_PIPE_RATE_GEN1);
   always_comb begin
     unique case (state_d)
-      RIVET_LTSSM_DETECT_QUIET:          timer_limit = T_DETECT_QUIET_CYC;
+      RIVET_LTSSM_DETECT_QUIET:          timer_limit = dq_hold_d ? T_DETECT_RATE_CYC
+                                                                 : T_DETECT_QUIET_CYC;
       RIVET_LTSSM_DETECT_ACTIVE:         timer_limit = T_DETECT_RETRY_CYC;
       RIVET_LTSSM_POLLING_ACTIVE:        timer_limit = T_POLL_ACTIVE_CYC;
       RIVET_LTSSM_POLLING_CONFIGURATION: timer_limit = T_POLL_CFG_CYC;
@@ -1156,21 +1198,25 @@ module rivet_ltssm #(
       RIVET_LTSSM_CFG_IDLE:              timer_limit = T_CFG_IDLE_CYC;
       RIVET_LTSSM_RECOVERY_RCVRLOCK,
       RIVET_LTSSM_RECOVERY_RCVRCFG,
-      RIVET_LTSSM_RECOVERY_IDLE:         timer_limit = T_RCVRLOCK_CYC;
+      RIVET_LTSSM_RECOVERY_IDLE:         timer_limit = fast_pclk ? 2 * T_RCVRLOCK_CYC
+                                                                 : T_RCVRLOCK_CYC;
       RIVET_LTSSM_RECOVERY_SPEED,
       RIVET_LTSSM_RCVRY_EQ0,
       RIVET_LTSSM_RCVRY_EQ1,
       RIVET_LTSSM_RCVRY_EQ2,
       RIVET_LTSSM_RCVRY_EQ3:             timer_limit = T_SPEED_CYC;
-      RIVET_LTSSM_HOT_RESET:             timer_limit = T_HOT_RESET_CYC;
-      RIVET_LTSSM_DISABLED:              timer_limit = T_DISABLED_CYC;
+      RIVET_LTSSM_HOT_RESET:             timer_limit = fast_pclk ? 2 * T_HOT_RESET_CYC
+                                                                 : T_HOT_RESET_CYC;
+      RIVET_LTSSM_DISABLED:              timer_limit = fast_pclk ? 2 * T_DISABLED_CYC
+                                                                 : T_DISABLED_CYC;
       RIVET_LTSSM_LOOPBACK_EXIT:         timer_limit = T_DISABLED_CYC;
       default:                           timer_limit = T_DETECT_QUIET_CYC;
     endcase
   end
 
   // Reload on entry, on the first cycle after reset (Detect.Quiet is entered by
-  // reset, not by a transition), and when Detect.Active starts its retry wait.
+  // reset, not by a transition), when Detect.Active starts its retry wait, and
+  // when the 1 ms for the PHY ends in Detect.Quiet.
   logic timer_init_q;
 
   always_ff @(posedge pclk_i or negedge rst_ni) begin
@@ -1179,7 +1225,7 @@ module rivet_ltssm #(
   end
 
   assign timer_load = state_change || timer_init_q ||
-                      (!detect_wait_q && detect_wait_d);
+                      (!detect_wait_q && detect_wait_d) || (dq_hold_q && !dq_hold_d);
 
   rivet_mac_timer #(
     .WIDTH (RIVET_LTSSM_TIMER_W)
@@ -1221,6 +1267,10 @@ module rivet_ltssm #(
       lane_rev_q      <= 1'b0;
       speed_chg_done_q <= 1'b0;
       spd_same_q       <= 1'b0;
+      spd_fail_q       <= 1'b0;
+      dq_hold_q        <= 1'b0;
+      dq_p0_q          <= 1'b0;
+      dq_ack_q         <= '0;
       dis_rx_ei_q      <= 1'b0;
       dis_ts_q         <= 1'b0;
       lb_rx_q          <= 2'd0;
@@ -1262,6 +1312,10 @@ module rivet_ltssm #(
       lane_rev_q      <= lane_rev_d;
       speed_chg_done_q <= speed_chg_done_d;
       spd_same_q       <= spd_same_d;
+      spd_fail_q       <= spd_fail_d;
+      dq_hold_q        <= dq_hold_d;
+      dq_p0_q          <= dq_p0_d;
+      dq_ack_q         <= dq_ack_d;
       dis_rx_ei_q      <= dis_rx_ei_d;
       dis_ts_q         <= dis_ts_d;
       lb_rx_q          <= lb_rx_d;

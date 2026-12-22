@@ -269,6 +269,7 @@ module rivet_mac #(
     .LANES              (LANES),
     .T_DETECT_QUIET_CYC (rivet_scale_cyc(RIVET_T_12MS_CYC, LTSSM_TIMER_SCALE)),
     .T_DETECT_RETRY_CYC (rivet_scale_cyc(RIVET_T_12MS_CYC, LTSSM_TIMER_SCALE)),
+    .T_DETECT_RATE_CYC  (rivet_scale_cyc(RIVET_T_1MS_CYC,  LTSSM_TIMER_SCALE)),
     .T_POLL_ACTIVE_CYC  (rivet_scale_cyc(RIVET_T_24MS_CYC, LTSSM_TIMER_SCALE)),
     .T_POLL_CFG_CYC     (rivet_scale_cyc(RIVET_T_48MS_CYC, LTSSM_TIMER_SCALE)),
     .T_CONFIG_CYC       (rivet_scale_cyc(RIVET_T_24MS_CYC, LTSSM_TIMER_SCALE)),

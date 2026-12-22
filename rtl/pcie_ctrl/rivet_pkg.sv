@@ -764,6 +764,7 @@ package rivet_pkg;
   localparam int unsigned RIVET_T_24MS_CYC = 24 * RIVET_PCLK_GEN1_MHZ * 1000;
   localparam int unsigned RIVET_T_48MS_CYC = 48 * RIVET_PCLK_GEN1_MHZ * 1000;
   localparam int unsigned RIVET_T_2MS_CYC  =  2 * RIVET_PCLK_GEN1_MHZ * 1000;
+  localparam int unsigned RIVET_T_1MS_CYC  =  1 * RIVET_PCLK_GEN1_MHZ * 1000;
 
   // Width of the shared LTSSM timeout counter.
   localparam int unsigned RIVET_LTSSM_TIMER_W = 32;

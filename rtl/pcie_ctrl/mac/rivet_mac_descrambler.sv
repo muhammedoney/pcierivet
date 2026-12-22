@@ -136,7 +136,12 @@ module rivet_mac_descrambler #(
             com_pend_n[l] = 1'b0;
             if (((s + 1) < 2) && datak_i[2*l + (s + 1)]) begin
               nxt = data_i[PIPE_DATA_WIDTH*l + 8*(s+1) +: 8];
-              if (is_short_os_k(nxt))
+              // A SKP set has no fixed length: the PHY's elastic buffer leaves
+              // 1 to 5 SKP (4.2.7). Each SKP is skipped below by itself, and
+              // the first other Symbol is data.
+              if (nxt == RIVET_SYM_SKP)
+                os_left_n[l] = 5'd0;
+              else if (is_short_os_k(nxt))
                 os_left_n[l] = 5'(RIVET_SHORT_OS_LEN - 1);
               else
                 os_left_n[l] = 5'(RIVET_TS_LEN - 1);
@@ -148,7 +153,9 @@ module rivet_mac_descrambler #(
           end else if (com_pend_n[l]) begin
             com_pend_n[l] = 1'b0;
             this_os       = 1'b1;
-            if (is_k && is_short_os_k(din))
+            if (is_k && (din == RIVET_SYM_SKP))
+              os_left_n[l] = 5'd0;
+            else if (is_k && is_short_os_k(din))
               os_left_n[l] = 5'(RIVET_SHORT_OS_LEN - 2);
             else
               os_left_n[l] = 5'(RIVET_TS_LEN - 2);

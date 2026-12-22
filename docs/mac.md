@@ -127,6 +127,13 @@ PCLK keeps running and P2 is not used. LinkUp holds in `L2.Idle`. On LinkUp 0, `
 and the MAC input buffer drop any DLLP held from the old link, so InitFC1 comes first on the next
 one (3.3.1).
 
+**When 5.0 GT/s does not hold.** A `Recovery.RcvrLock` timeout at 5.0 GT/s, just after the speed
+change or later, goes to `Recovery.Speed` and back to 2.5 GT/s. A timeout there goes to `Detect.Quiet`
+(4.2.6.4.1). `Detect.Quiet` lasts at least 1 ms when the PHY has to return to 2.5 GT/s or leave P0:
+the rate change comes first, then P1, then receiver detection. The Recovery, Hot Reset and Disabled
+timeouts count twice as many PCLK cycles above 2.5 GT/s, where PCLK is twice as fast.
+`scripts/sim_ltssm_rate.ps1` checks this.
+
 **Leaving L0 between packets.** A Recovery trigger or an L1 request in L0 is held (`rec_pend`).
 `tx_pkt_hold` stops new packet starts, and the LTSSM leaves L0 once the MAC is no longer inside a
 packet (`tx_pkt_busy`), so every TLP ends with END (4.2.2).
