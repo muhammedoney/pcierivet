@@ -75,7 +75,16 @@ module rivet_mac_rx_deskew #(
       logic [TW-1:0]    win_left_q;          // symbols left in the window
       logic [TW-1:0]    quiet_q;             // symbols since the last COM
       logic [LANES-1:0] seen_q;              // lane has its COM in the window
-      logic [TW-1:0]    age_q    [LANES];    // symbols since that COM
+      // Ages stop at MAXD + 1, the largest delay, so they need no more bits.
+      logic [DW-1:0]    age_q    [LANES];    // symbols since that COM
+      // Window close, second cycle. The close cycle stores each lane's age and
+      // membership; the next cycle takes the minimum and sets the delays. Every
+      // age grows by the same amount per cycle, so the differences, and with
+      // them the delays, are the same one cycle later. This keeps the COM
+      // compare on the raw PIPE data out of the minimum and the subtract.
+      logic             close_q;
+      logic [DW-1:0]    close_age_q [LANES];
+      logic [LANES-1:0] close_mem_q;
 
       sym_t             ext      [LANES][EXT];
       sym_t             o0       [LANES], o1 [LANES];
@@ -108,6 +117,7 @@ module rivet_mac_rx_deskew #(
             for (int i = 0; i < EXT - 2; i++) hist_q[l][i] <= '0;
             dly_q[l] <= '0;
             age_q[l] <= '0;
+            close_age_q[l] <= '0;
           end
           member_q   <= '0;
           locked_q   <= 1'b0;
@@ -115,11 +125,14 @@ module rivet_mac_rx_deskew #(
           win_left_q <= '0;
           quiet_q    <= '0;
           seen_q     <= '0;
+          close_q    <= 1'b0;
+          close_mem_q <= '0;
         end else if (!gen12) begin
           locked_q <= 1'b0;
           win_q    <= 1'b0;
           quiet_q  <= '0;
           seen_q   <= '0;
+          close_q  <= 1'b0;
         end else begin
           for (int l = 0; l < LANES; l++)
             for (int i = 0; i < EXT - 2; i++) hist_q[l][i] <= ext[l][i];
@@ -127,49 +140,59 @@ module rivet_mac_rx_deskew #(
           quiet_q <= any_com ? (com1 != '0 ? TW'(0) : TW'(1))
                              : ((quiet_q > TW'(MAXD + 1)) ? quiet_q : quiet_q + TW'(2));
 
+          close_q <= 1'b0;
+          if (close_q) begin
+            logic [DW-1:0] a_min;
+            a_min = '1;
+            for (int l = 0; l < LANES; l++)
+              if (close_mem_q[l] && (close_age_q[l] < a_min)) a_min = close_age_q[l];
+            for (int l = 0; l < LANES; l++)
+              if (close_mem_q[l]) dly_q[l] <= close_age_q[l] - a_min;
+            member_q <= close_mem_q;
+            locked_q <= 1'b1;
+          end
+
           if (mismatch) begin
             locked_q <= 1'b0;
             win_q    <= 1'b0;
             seen_q   <= '0;
           end else if (!win_q) begin
             // Open a window at the first COM after a quiet gap.
-            if (!locked_q && any_com && (quiet_q > TW'(MAXD))) begin
+            if (!locked_q && !close_q && any_com && (quiet_q > TW'(MAXD))) begin
               win_q      <= 1'b1;
               win_left_q <= TW'(MAXD + 1) - (com0 != '0 ? TW'(2) : TW'(1));
               for (int l = 0; l < LANES; l++) begin
                 seen_q[l] <= com0[l] || com1[l];
                 // age counts symbols after the COM, up to this cycle's end.
-                age_q[l]  <= com0[l] ? TW'(1) : TW'(0);
+                age_q[l]  <= com0[l] ? DW'(1) : DW'(0);
               end
             end
           end else begin
+`ifndef SYNTHESIS
+            for (int l = 0; l < LANES; l++)
+              if (seen_q[l] && (32'(age_q[l]) + 2 > MAXD + 1))
+                $error("rivet_mac_rx_deskew: lane %0d COM age %0d past the window", l, 32'(age_q[l]) + 2);
+`endif
             for (int l = 0; l < LANES; l++) begin
               if (seen_q[l])
-                age_q[l] <= age_q[l] + TW'(2);
+                age_q[l] <= age_q[l] + DW'(2);
               else if (com0[l] || com1[l]) begin
                 seen_q[l] <= 1'b1;
-                age_q[l]  <= com0[l] ? TW'(1) : TW'(0);
+                age_q[l]  <= com0[l] ? DW'(1) : DW'(0);
               end
             end
             if (win_left_q <= TW'(2)) begin
               // Window closes this cycle. The latest COM has the smallest age
-              // after this cycle; every other member waits for it.
-              logic [TW-1:0] a_now [LANES];
-              logic [TW-1:0] a_min;
-              logic [LANES-1:0] mem;
-              a_min = '1;
+              // after this cycle; every other member waits for it (delays set
+              // next cycle, from close_age_q).
               for (int l = 0; l < LANES; l++) begin
-                if (seen_q[l])                 a_now[l] = age_q[l] + TW'(2);
-                else if (com0[l])              a_now[l] = TW'(1);
-                else if (com1[l])              a_now[l] = TW'(0);
-                else                           a_now[l] = '1;
-                mem[l] = seen_q[l] || com0[l] || com1[l];
-                if (mem[l] && (a_now[l] < a_min)) a_min = a_now[l];
+                if (seen_q[l])                 close_age_q[l] <= age_q[l] + DW'(2);
+                else if (com0[l])              close_age_q[l] <= DW'(1);
+                else if (com1[l])              close_age_q[l] <= DW'(0);
+                else                           close_age_q[l] <= '1;
               end
-              for (int l = 0; l < LANES; l++)
-                if (mem[l]) dly_q[l] <= DW'(a_now[l] - a_min);
-              member_q <= mem;
-              locked_q <= 1'b1;
+              close_mem_q <= seen_q | com0 | com1;
+              close_q  <= 1'b1;
               win_q    <= 1'b0;
               seen_q   <= '0;
             end else begin

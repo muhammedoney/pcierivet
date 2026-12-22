@@ -437,6 +437,100 @@ module rivet_mac_os_rx #(
 
   assign ts_all_lanes = ((hit_any_ts | ~lane_en_rx_q) == {LANES{1'b1}}) && (lane_en_rx_q != '0);
 
+  // Next counter values (no capture_clr_i). Each threshold compare the
+  // reductions below use is kept as a register, set from these, so the LTSSM
+  // reads flops instead of 4-bit compares: its next state feeds capture_clr_i
+  // back into these counters, and the loop did not fit one 4 ns cycle.
+  logic [3:0] n_ts1_pad  [LANES];
+  logic [3:0] n_ts2_pad  [LANES];
+  logic [3:0] n_ts1_link [LANES];
+  logic [3:0] n_ts1_lane [LANES];
+  logic [3:0] n_ts2_cfg  [LANES];
+  logic [3:0] n_idle     [LANES];
+
+  function automatic logic [3:0] cnt_inc(input logic hit, input logic [3:0] c);
+    return hit ? ((c == CNT_MAX) ? CNT_MAX : c + 4'd1) : 4'd0;
+  endfunction
+
+  always_comb begin
+    for (int unsigned l = 0; l < LANES; l++) begin
+      n_ts1_pad[l]  = c_ts1_pad_q[l];
+      n_ts2_pad[l]  = c_ts2_pad_q[l];
+      n_ts1_link[l] = c_ts1_link_q[l];
+      n_ts1_lane[l] = c_ts1_lane_q[l];
+      n_ts2_cfg[l]  = c_ts2_cfg_q[l];
+      n_idle[l]     = c_idle_q[l];
+      if (hit_ts_cut[l] && !hit_any_ts[l]) begin
+        n_ts1_pad[l]  = 4'd0;
+        n_ts2_pad[l]  = 4'd0;
+        n_ts1_link[l] = 4'd0;
+        n_ts1_lane[l] = 4'd0;
+        n_ts2_cfg[l]  = 4'd0;
+      end
+      // A TS of one shape breaks the run of every other shape.
+      if (hit_any_ts[l]) begin
+        n_ts1_pad[l]  = cnt_inc(hit_ts1_pad[l],  c_ts1_pad_q[l]);
+        n_ts2_pad[l]  = cnt_inc(hit_ts2_pad[l],  c_ts2_pad_q[l]);
+        n_ts1_link[l] = cnt_inc(hit_ts1_link[l], c_ts1_link_q[l]);
+        n_ts1_lane[l] = cnt_inc(hit_ts1_lane[l], c_ts1_lane_q[l]);
+        n_ts2_cfg[l]  = cnt_inc(hit_ts2_cfg[l],  c_ts2_cfg_q[l]);
+      end
+      // Idle Symbol Times: descrambled 00h only; any K or non-zero D restarts.
+      if (hit_k[l] || (sym_valid_q[l] && !hit_idle[l] && !hit_any_ts[l]))
+        n_idle[l] = 4'd0;
+      else if (hit_idle[l])
+        n_idle[l] = (c_idle_q[l] >= (CNT_MAX - IDLE_STEP)) ? CNT_MAX
+                                                           : c_idle_q[l] + IDLE_STEP;
+    end
+  end
+
+  // Threshold flags, one per lane: {ts1_pad>=TS, ts2_pad>=TS, ts1_link>=NUM,
+  // ts1_lane>=NUM, ts1_lane>=TS, ts2_cfg>=TS, idle>=IDLE}.
+  logic [LANES-1:0] ge_ts1_pad_q, ge_ts2_pad_q, ge_ts1_link_q, ge_ts1_lane_q;
+  logic [LANES-1:0] ge_ts1_lane_ts_q, ge_ts2_cfg_q, ge_idle_q;
+
+  always_ff @(posedge pclk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      ge_ts1_pad_q     <= {LANES{4'd0 >= TH_TS}};
+      ge_ts2_pad_q     <= {LANES{4'd0 >= TH_TS}};
+      ge_ts1_link_q    <= {LANES{4'd0 >= TH_NUM}};
+      ge_ts1_lane_q    <= {LANES{4'd0 >= TH_NUM}};
+      ge_ts1_lane_ts_q <= {LANES{4'd0 >= TH_TS}};
+      ge_ts2_cfg_q     <= {LANES{4'd0 >= TH_TS}};
+      ge_idle_q        <= {LANES{4'd0 >= TH_IDLE}};
+    end else if (capture_clr_i) begin
+      ge_ts1_pad_q     <= {LANES{4'd0 >= TH_TS}};
+      ge_ts2_pad_q     <= {LANES{4'd0 >= TH_TS}};
+      ge_ts1_link_q    <= {LANES{4'd0 >= TH_NUM}};
+      ge_ts1_lane_q    <= {LANES{4'd0 >= TH_NUM}};
+      ge_ts1_lane_ts_q <= {LANES{4'd0 >= TH_TS}};
+      ge_ts2_cfg_q     <= {LANES{4'd0 >= TH_TS}};
+      ge_idle_q        <= {LANES{4'd0 >= TH_IDLE}};
+    end else begin
+      for (int unsigned l = 0; l < LANES; l++) begin
+        ge_ts1_pad_q[l]     <= (n_ts1_pad[l]  >= TH_TS);
+        ge_ts2_pad_q[l]     <= (n_ts2_pad[l]  >= TH_TS);
+        ge_ts1_link_q[l]    <= (n_ts1_link[l] >= TH_NUM);
+        ge_ts1_lane_q[l]    <= (n_ts1_lane[l] >= TH_NUM);
+        ge_ts1_lane_ts_q[l] <= (n_ts1_lane[l] >= TH_TS);
+        ge_ts2_cfg_q[l]     <= (n_ts2_cfg[l]  >= TH_TS);
+        ge_idle_q[l]        <= (n_idle[l]     >= TH_IDLE);
+      end
+    end
+  end
+
+`ifndef SYNTHESIS
+  always @(posedge pclk_i)
+    if (rst_ni)
+      for (int unsigned l = 0; l < LANES; l++)
+        if ({ge_ts1_pad_q[l], ge_ts2_pad_q[l], ge_ts1_link_q[l], ge_ts1_lane_q[l],
+             ge_ts1_lane_ts_q[l], ge_ts2_cfg_q[l], ge_idle_q[l]} !==
+            {c_ts1_pad_q[l] >= TH_TS, c_ts2_pad_q[l] >= TH_TS, c_ts1_link_q[l] >= TH_NUM,
+             c_ts1_lane_q[l] >= TH_NUM, c_ts1_lane_q[l] >= TH_TS, c_ts2_cfg_q[l] >= TH_TS,
+             c_idle_q[l] >= TH_IDLE})
+          $error("rivet_mac_os_rx: lane %0d threshold flags do not match the counters", l);
+`endif
+
   always_ff @(posedge pclk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       for (int unsigned l = 0; l < LANES; l++) begin
@@ -475,21 +569,13 @@ module rivet_mac_os_rx #(
       if (ts_all_lanes) deskew_q <= 1'b1;
 
       for (int unsigned l = 0; l < LANES; l++) begin
-        if (hit_ts_cut[l] && !hit_any_ts[l]) begin
-          c_ts1_pad_q[l]  <= 4'd0;
-          c_ts2_pad_q[l]  <= 4'd0;
-          c_ts1_link_q[l] <= 4'd0;
-          c_ts1_lane_q[l] <= 4'd0;
-          c_ts2_cfg_q[l]  <= 4'd0;
-        end
-        // A TS of one shape breaks the run of every other shape.
+        c_ts1_pad_q[l]  <= n_ts1_pad[l];
+        c_ts2_pad_q[l]  <= n_ts2_pad[l];
+        c_ts1_link_q[l] <= n_ts1_link[l];
+        c_ts1_lane_q[l] <= n_ts1_lane[l];
+        c_ts2_cfg_q[l]  <= n_ts2_cfg[l];
+        c_idle_q[l]     <= n_idle[l];
         if (hit_any_ts[l]) begin
-          c_ts1_pad_q[l]  <= hit_ts1_pad[l]  ? ((c_ts1_pad_q[l]  == CNT_MAX) ? CNT_MAX : c_ts1_pad_q[l]  + 4'd1) : 4'd0;
-          c_ts2_pad_q[l]  <= hit_ts2_pad[l]  ? ((c_ts2_pad_q[l]  == CNT_MAX) ? CNT_MAX : c_ts2_pad_q[l]  + 4'd1) : 4'd0;
-          c_ts1_link_q[l] <= hit_ts1_link[l] ? ((c_ts1_link_q[l] == CNT_MAX) ? CNT_MAX : c_ts1_link_q[l] + 4'd1) : 4'd0;
-          c_ts1_lane_q[l] <= hit_ts1_lane[l] ? ((c_ts1_lane_q[l] == CNT_MAX) ? CNT_MAX : c_ts1_lane_q[l] + 4'd1) : 4'd0;
-          c_ts2_cfg_q[l]  <= hit_ts2_cfg[l]  ? ((c_ts2_cfg_q[l]  == CNT_MAX) ? CNT_MAX : c_ts2_cfg_q[l]  + 4'd1) : 4'd0;
-
           if (hit_inverted[l]) inverted_q[l] <= 1'b1;
 
           if (!hit_ts1_pad[l] && !hit_ts2_pad[l]) begin
@@ -506,13 +592,6 @@ module rivet_mac_os_rx #(
             eq_data_q  <= cap_eq_data[l];
           end
         end
-
-        // Idle Symbol Times: descrambled 00h only; any K or non-zero D restarts.
-        if (hit_k[l] || (sym_valid_q[l] && !hit_idle[l] && !hit_any_ts[l]))
-          c_idle_q[l] <= 4'd0;
-        else if (hit_idle[l])
-          c_idle_q[l] <= (c_idle_q[l] >= (CNT_MAX - IDLE_STEP)) ? CNT_MAX
-                                                                : c_idle_q[l] + IDLE_STEP;
       end
     end
   end
@@ -539,20 +618,20 @@ module rivet_mac_os_rx #(
 
     for (int unsigned l = 0; l < LANES; l++) begin
       if (lane_en_rx_q[l]) begin
-        ts1_pad_all_o  &= (c_ts1_pad_q[l]  >= TH_TS);
-        ts2_pad_all_o  &= (c_ts2_pad_q[l]  >= TH_TS);
-        ts1_link_all_o &= (c_ts1_link_q[l] >= TH_NUM);
-        ts1_lane_all_o &= (c_ts1_lane_q[l] >= TH_NUM);
-        ts2_cfg_all_o  &= (c_ts2_cfg_q[l]  >= TH_TS);
-        ts_lock_all_o  &= (c_ts1_lane_q[l] >= TH_TS) || (c_ts2_cfg_q[l] >= TH_TS);
-        idle_all_o     &= (c_idle_q[l]     >= TH_IDLE);
+        ts1_pad_all_o  &= ge_ts1_pad_q[l];
+        ts2_pad_all_o  &= ge_ts2_pad_q[l];
+        ts1_link_all_o &= ge_ts1_link_q[l];
+        ts1_lane_all_o &= ge_ts1_lane_q[l];
+        ts2_cfg_all_o  &= ge_ts2_cfg_q[l];
+        ts_lock_all_o  &= ge_ts1_lane_ts_q[l] || ge_ts2_cfg_q[l];
+        idle_all_o     &= ge_idle_q[l];
 
-        ts1_pad_any_o  |= (c_ts1_pad_q[l]  >= TH_TS);
-        ts2_pad_any_o  |= (c_ts2_pad_q[l]  >= TH_TS);
-        ts1_link_any_o |= (c_ts1_link_q[l] >= TH_NUM);
-        ts1_lane_any_o |= (c_ts1_lane_q[l] >= TH_NUM);
-        ts2_cfg_any_o  |= (c_ts2_cfg_q[l]  >= TH_TS);
-        idle_any_o     |= (c_idle_q[l]     >= TH_IDLE);
+        ts1_pad_any_o  |= ge_ts1_pad_q[l];
+        ts2_pad_any_o  |= ge_ts2_pad_q[l];
+        ts1_link_any_o |= ge_ts1_link_q[l];
+        ts1_lane_any_o |= ge_ts1_lane_q[l];
+        ts2_cfg_any_o  |= ge_ts2_cfg_q[l];
+        idle_any_o     |= ge_idle_q[l];
         idle_sym_any_o |= hit_idle[l];
         ts_rx_any_o    |= hit_any_ts[l];
       end
@@ -573,8 +652,8 @@ module rivet_mac_os_rx #(
     ts1_link_lanes_o = '0;
     ts1_lane_lanes_o = '0;
     for (int unsigned l = 0; l < LANES; l++) begin
-      ts1_link_lanes_o[l] = (c_ts1_link_q[l] >= TH_NUM);
-      ts1_lane_lanes_o[l] = (c_ts1_lane_q[l] >= TH_NUM);
+      ts1_link_lanes_o[l] = ge_ts1_link_q[l];
+      ts1_lane_lanes_o[l] = ge_ts1_lane_q[l];
     end
   end
 

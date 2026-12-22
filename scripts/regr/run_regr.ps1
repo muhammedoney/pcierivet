@@ -575,6 +575,9 @@ function Invoke-Test($t) {
   if ($timedOut) { $status = "TIMEOUT" }
   elseif (-not $hasReport) { $status = "VSNORUN" }
   elseif (($err -eq 0) -and ($fat -eq 0)) { $status = "PASS" }
+  # RTL assertions ($error in rtl/) print "** Error:" lines that the UVM
+  # report does not count. Any of them fails the test.
+  if ($status -eq "PASS" -and $text -and ($text -match "(?m)^# \*\* Error: ")) { $status = "FAIL" }
 
   $isKnown = $KnownFail -contains $t.Name
   if ($isKnown) {

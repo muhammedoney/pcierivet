@@ -64,13 +64,19 @@ module rivet_dll_tlp_rx #(
   logic              cap_bank_q;
   logic              play_bank_q;
   logic              bank_ready_q [2];
-  logic [12:0]       bank_len_q [2];
+  // Playback geometry. A frame is 2 sequence bytes, the payload, 4 LCRC bytes,
+  // so the payload ends at byte offset E = 2 + payload length. Word 0 gives 6
+  // payload bytes, every later word 8, and only the last word can give fewer:
+  //   *_lw  = (E - 1) / 8   index of the word holding the last payload byte
+  //   *_end = E % 8         payload end in that word (0: all 8 bytes)
+  // A frame still being received ends at the last byte that cannot be LCRC.
+  logic [IDX_W-1:0]  bank_lw_q [2];
+  logic [2:0]        bank_end_q [2];
   logic [11:0]       bank_seq_q [2];
-  logic [13:0]       bank_pld_q [2];
 
   logic [IDX_W-1:0]  wr_idx_q;
   logic [12:0]       cap_len_q;
-  logic [13:0]       pld_left_q;
+  logic [IDX_W-1:0]  cap_lw_q;   // *_lw of a frame whose last beat is in cap_len_q
   logic [11:0]       cap_seq_q;
   logic [11:0]       seq_q;
   logic              cap_ovf_q;
@@ -83,7 +89,6 @@ module rivet_dll_tlp_rx #(
   // A nullified one (EDB) is dropped the same way, with no Nak.
   logic              phy_err_beat;
   logic              nak_pend_q;
-  logic [12:0]       play_len_q;
   // Requests are stored whole before they play, so their length is checked
   // first; completions still play as they arrive. cap_exp_q: the TLP bytes
   // the header implies (header, payload, digest).
@@ -101,18 +106,25 @@ module rivet_dll_tlp_rx #(
   logic [63:0]       rd_q;
   logic [IDX_W-1:0]  rd_addr_q;
 
-  logic [127:0]      acc_q;
-  logic [4:0]        acc_n_q;
+  logic [47:0]       acc_q;      // bytes 2..7 of the word before
   logic [IDX_W-1:0]  word_idx_q;
-  logic              fresh_q;
+  logic [IDX_W-1:0]  play_lw_q;
+  logic [2:0]        play_end_q;
+  logic              word_v_q;   // rd_q holds word word_idx_q, not yet taken
+  logic              w_first_q;  // word_idx_q == 0
+  logic              w_last_q;   // word_idx_q == play_lw_q
 
   logic              can_send;
-  logic              play_stall;
+  logic              emits;      // taking this word completes a TL beat
   logic              play_consume;
-  logic              more_after;
+  logic              drain;      // only bytes in acc_q are left
+  logic              emit;
   logic              rd_issue;
-  logic [3:0]        take_n;
-  logic [3:0]        take_skip;
+  logic [3:0]        last_n;     // payload bytes up to E in the last word
+  logic [2:0]        tail_n;     // last_n - 2
+  logic [63:0]       out_data;
+  logic [7:0]        out_keep;
+  logic              out_last;
 
   logic              tl_v_q;
   logic [63:0]       tl_data_q;
@@ -120,11 +132,8 @@ module rivet_dll_tlp_rx #(
   logic              tl_last_q;
   // Playback started before LCRC. The last 4 frame bytes stay held.
   logic              play_open_q;
-  logic [13:0]       pld_seen_q;
   logic              tl_sent_q;
   logic              tl_abort_q;
-  logic              words_ok;
-  logic              hold_tail;
 
   rivet_dllp_req_t   ack_slot_q [2];
   logic [1:0]        ack_n_q;
@@ -183,8 +192,8 @@ module rivet_dll_tlp_rx #(
       (take_beat && beat_i.sop) ? 32'hFFFF_FFFF : cap_crc_q,
       beat_i.data, nbytes[3:0]);
 
-  assign ram_we    = take_beat && !cap_ovf_q &&
-                     (wr_idx_q != IDX_W'(10'h3FF) || beat_i.sop);
+  assign ram_we    = take_beat && (beat_i.sop ||
+                                   (!cap_ovf_q && (wr_idx_q != IDX_W'(10'h3FF))));
   assign ram_waddr = {cap_bank_q, beat_i.sop ? {IDX_W{1'b0}} : wr_idx_q};
   assign ram_raddr = {play_bank_q, rd_addr_q};
   assign ram_wdata = beat_i.data;
@@ -210,42 +219,34 @@ module rivet_dll_tlp_rx #(
       rd_q <= word_ram[ram_raddr];
   end
 
-  // Play geometry. Word 0 contributes 6 bytes (the sequence number is 2).
+  function automatic logic [7:0] low_keep(input logic [2:0] n);
+    return 8'((9'd1 << n) - 9'd1);
+  endfunction
+
+  // A TL beat is bytes 2..7 of one word and bytes 0..1 of the next. Every word
+  // but word 0 therefore completes a beat, and so does a last word 0.
   always_comb begin
-    logic [12:0] word_off;
-    logic [3:0]  bytes_here;
-    logic [3:0]  skip;
-    logic [3:0]  avail;
-    logic [4:0]  n_after;
-    logic        want;
-    logic        pld_small;   // pld_left_q fits in this word's bytes
-    logic        left_zero;   // left_after == 0, without the subtract
-    word_off   = {word_idx_q, 3'b000};
-    // word_off is a multiple of 8: word_off + 8 <= play_len is
-    // word_idx < play_len[12:3], and the low 4 bits of play_len - word_off
-    // are {play_len[3] ^ word_idx[0], play_len[2:0]}. Same values as the
-    // 13-bit add and subtract, two carry chains shorter.
-    bytes_here = (word_idx_q < play_len_q[12:3])
-                 ? 4'd8 : {play_len_q[3] ^ word_idx_q[0], play_len_q[2:0]};
-    skip       = (word_idx_q == '0) ? 4'd2 : 4'd0;
-    avail      = (bytes_here > skip) ? (bytes_here - skip) : 4'd0;
-    pld_small  = (pld_left_q[13:4] == 10'd0) && (pld_left_q[3:0] <= avail);
-    take_n     = pld_small ? pld_left_q[3:0] : avail;   // min(avail, pld_left)
-    left_zero  = pld_small;
-    take_skip  = skip;
-    n_after    = acc_n_q + 5'(take_n);
-    can_send   = !tl_v_q || tl_ready_i;
-    want       = (play_st_q == PLAY_RUN) && fresh_q && (pld_left_q != 14'd0) &&
-                 (acc_n_q <= 5'd6);
-    words_ok   = !play_open_q || (play_bank_q != cap_bank_q) ||
-                 (word_idx_q < wr_idx_q);
-    hold_tail  = play_open_q && (pld_left_q != 14'd0) && pld_small;
-    play_stall = want && (!words_ok || hold_tail ||
-                          (((n_after >= 5'd8) ||
-                            (left_zero && (n_after != 5'd0))) && !can_send));
-    play_consume = want && !play_stall;
-    more_after = play_consume && !left_zero;
-    rd_issue   = (play_st_q == PLAY_PREP) || more_after;
+    can_send     = !tl_v_q || tl_ready_i;
+    emits        = w_last_q || !w_first_q;
+    // The last visible word of a frame still being received stays held: the
+    // LCRC decision may yet withdraw it, and it can still grow.
+    play_consume = (play_st_q == PLAY_RUN) && word_v_q &&
+                   !(w_last_q && play_open_q) && (!emits || can_send);
+    drain        = (play_st_q == PLAY_RUN) && !word_v_q && can_send;
+    emit         = (play_consume && emits) || drain;
+    rd_issue     = (play_st_q == PLAY_PREP) || (play_consume && !w_last_q);
+
+    last_n   = {play_end_q == 3'd0, play_end_q};
+    tail_n   = 3'(last_n - 4'd2);
+    // tail_n bytes are left after the last whole beat, or in a last word 0.
+    out_keep = (drain || w_first_q)            ? low_keep(tail_n)
+             : (w_last_q && (last_n == 4'd1))  ? 8'h7F : 8'hFF;
+    out_data = drain     ? {16'd0, acc_q}
+             : w_first_q ? {16'd0, rd_q[63:16]}
+             :             {rd_q[15:0], acc_q};
+    for (int unsigned i = 0; i < 8; i++)
+      if (!out_keep[i]) out_data[8*i +: 8] = 8'd0;
+    out_last = drain || (w_last_q && (w_first_q || (last_n <= 4'd2)));
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -256,15 +257,15 @@ module rivet_dll_tlp_rx #(
       play_bank_q    <= 1'b0;
       bank_ready_q[0] <= 1'b0;
       bank_ready_q[1] <= 1'b0;
-      bank_len_q[0]  <= '0;
-      bank_len_q[1]  <= '0;
+      bank_lw_q[0]   <= '0;
+      bank_lw_q[1]   <= '0;
+      bank_end_q[0]  <= '0;
+      bank_end_q[1]  <= '0;
       bank_seq_q[0]  <= '0;
       bank_seq_q[1]  <= '0;
-      bank_pld_q[0]  <= '0;
-      bank_pld_q[1]  <= '0;
       wr_idx_q       <= '0;
       cap_len_q      <= '0;
-      pld_left_q     <= '0;
+      cap_lw_q       <= '0;
       cap_seq_q      <= '0;
       seq_q          <= '0;
       cap_ovf_q      <= 1'b0;
@@ -273,7 +274,6 @@ module rivet_dll_tlp_rx #(
       last_good_q    <= 12'hFFF;
       lcrc_err_q     <= 1'b0;
       nak_pend_q     <= 1'b0;
-      play_len_q     <= '0;
       cap_req_q      <= 1'b0;
       cap_exp_q      <= '0;
       bank_malf_q[0] <= 1'b0;
@@ -282,15 +282,17 @@ module rivet_dll_tlp_rx #(
       tl_malf_q      <= 1'b0;
       rd_addr_q      <= '0;
       acc_q          <= '0;
-      acc_n_q        <= '0;
       word_idx_q     <= '0;
-      fresh_q        <= 1'b0;
+      play_lw_q      <= '0;
+      play_end_q     <= '0;
+      word_v_q       <= 1'b0;
+      w_first_q      <= 1'b1;
+      w_last_q       <= 1'b1;
       tl_v_q         <= 1'b0;
       tl_data_q      <= '0;
       tl_keep_q      <= '0;
       tl_last_q      <= 1'b0;
       play_open_q    <= 1'b0;
-      pld_seen_q     <= '0;
       tl_sent_q      <= 1'b0;
       tl_abort_q     <= 1'b0;
       ack_slot_q[0]  <= '0;
@@ -299,9 +301,9 @@ module rivet_dll_tlp_rx #(
     end else begin
       logic              ready_b0;
       logic              ready_b1;
-      logic [12:0]       blen0, blen1;
+      logic [IDX_W-1:0]  blw0, blw1;
+      logic [2:0]        bend0, bend1;
       logic [11:0]       bseq0, bseq1;
-      logic [13:0]       bpld0, bpld1;
       logic              finish;
       logic              launch;
       logic              launch_b;
@@ -313,21 +315,19 @@ module rivet_dll_tlp_rx #(
       logic              launch_live;
       logic              close_live;
       logic              abort_live;
-      logic [12:0]       frame_vis;
-      logic [13:0]       pld_vis;
-      logic [13:0]       pld_delta;
+      logic              grow_live;
       logic [13:0]       pld_len;
-      logic [13:0]       left_add;
       logic              bmalf0, bmalf1;
+      logic [IDX_W-1:0]  lw_n;
 
       ready_b0 = bank_ready_q[0];
       ready_b1 = bank_ready_q[1];
-      blen0    = bank_len_q[0];
-      blen1    = bank_len_q[1];
+      blw0     = bank_lw_q[0];
+      blw1     = bank_lw_q[1];
+      bend0    = bank_end_q[0];
+      bend1    = bank_end_q[1];
       bseq0    = bank_seq_q[0];
       bseq1    = bank_seq_q[1];
-      bpld0    = bank_pld_q[0];
-      bpld1    = bank_pld_q[1];
       bmalf0   = bank_malf_q[0];
       bmalf1   = bank_malf_q[1];
       finish   = 1'b0;
@@ -336,11 +336,8 @@ module rivet_dll_tlp_rx #(
       launch_live = 1'b0;
       close_live  = 1'b0;
       abort_live  = 1'b0;
-      frame_vis   = 13'd0;
-      pld_vis     = 14'd0;
-      pld_delta   = 14'd0;
+      grow_live   = 1'b0;
       pld_len     = 14'd0;
-      left_add    = 14'd0;
       ack0     = ack_slot_q[0];
       ack1     = ack_slot_q[1];
       ack_n    = ack_n_q;
@@ -353,13 +350,12 @@ module rivet_dll_tlp_rx #(
       lcrc_err_q <= 1'b0;
       tl_abort_q <= 1'b0;
 
-      frame_vis = (take_beat && !beat_i.eop) ? (len_next - 13'd4) : 13'd0;
-      pld_vis   = (frame_vis > 13'd2) ? 14'(frame_vis - 13'd2) : 14'd0;
-
       if (take_beat) begin
 `ifndef SYNTHESIS
         if (!beat_i.sop && (cap_len_q[2:0] != 3'b000))
           $error("rivet_dll_tlp_rx: unaligned len=%0d on non-SOP beat", int'(cap_len_q));
+        if (!beat_i.eop && (nbytes != 8'd8))
+          $error("rivet_dll_tlp_rx: %0d bytes in a beat before the frame's last", nbytes);
         if (beat_i.eop && (beat_i.keep != (8'hFF >> (8 - nbytes))))
           $error("rivet_dll_tlp_rx: keep %02h is not a low prefix of %0d bytes",
                  beat_i.keep, nbytes);
@@ -367,23 +363,36 @@ module rivet_dll_tlp_rx #(
         cap_len_q <= len_next;
         cap_crc_q <= crc_next;
         wr_idx_q  <= beat_i.sop ? IDX_W'(1) : (wr_idx_q + IDX_W'(1));
+        // E = len_next - 4: the frame ends in this word if the beat has more
+        // than the 4 LCRC bytes, else in the word before.
+        cap_lw_q  <= (beat_i.sop ? '0 : cap_len_q[12:3]) - IDX_W'(!beat_i.keep[4]);
         if (beat_i.sop) begin
           cap_seq_q <= {beat_i.data[3:0], beat_i.data[15:8]};
           cap_req_q <= !tlp_is_cpl(beat_i.data[23:16]);
           cap_exp_q <= tlp_exp_bytes(beat_i.data[23:16], beat_i.data[39],
                                      {beat_i.data[33:32], beat_i.data[47:40]});
           cap_st_q  <= CAP_RUN;
+          cap_ovf_q <= 1'b0;
         end
         if (int'(len_next) > SLOT_BYTES)
           cap_ovf_q <= 1'b1;
+        // Any beat but the last carries 8 bytes, and up to 4 of them can be
+        // LCRC, so E becomes cap_len_q + 4. An oversize frame stops growing:
+        // it is dropped at its end.
+        grow_live = play_open_q && !beat_i.sop && !beat_i.eop && !cap_ovf_q;
         // One full TL beat (8 bytes) is enough to start. The tail stays held.
-        if (!beat_i.eop && !play_open_q && (play_st_q == PLAY_IDLE) &&
-            (pld_vis >= 14'd8) && !bank_ready_q[0] && !bank_ready_q[1] &&
-            !(beat_i.sop ? !tlp_is_cpl(beat_i.data[23:16]) : cap_req_q))
-          launch_live = 1'b1;
+        // Not while the last beat of the TLP before still waits for the TL
+        // (can_send): withdrawing this frame clears the TL beat register.
+        launch_live = !beat_i.sop && !beat_i.eop && !play_open_q && can_send &&
+                      (play_st_q == PLAY_IDLE) && (cap_len_q[12:3] != '0) &&
+                      !bank_ready_q[0] && !bank_ready_q[1] && !cap_req_q && !cap_ovf_q;
+        // The Physical Layer dropped the playing frame without an end (the
+        // link went down): withdraw it, or this frame would continue it.
+        if (beat_i.sop && play_open_q)
+          abort_live = 1'b1;
       end
 
-      if (take_beat && beat_i.eop && play_open_q)
+      if (take_beat && beat_i.eop && play_open_q && !beat_i.sop)
         cap_bank_q <= ~cap_bank_q;
 
       if (take_beat && beat_i.eop) begin
@@ -420,23 +429,23 @@ module rivet_dll_tlp_rx #(
             if (play_open_q) begin
               close_live = 1'b1;
             end else if (pld_len != 14'd0) begin
-              bank_len_q[cap_bank_q]   <= cap_len_q;
+              bank_lw_q[cap_bank_q]    <= cap_lw_q;
+              bank_end_q[cap_bank_q]   <= {~cap_len_q[2], cap_len_q[1:0]};
               bank_seq_q[cap_bank_q]   <= cap_seq_q;
-              bank_pld_q[cap_bank_q]   <= pld_len;
               bank_ready_q[cap_bank_q] <= 1'b1;
               bank_malf_q[cap_bank_q]  <= cap_req_q && (pld_len != cap_exp_q);
               if (cap_bank_q == 1'b0) bmalf0 = cap_req_q && (pld_len != cap_exp_q);
               else                    bmalf1 = cap_req_q && (pld_len != cap_exp_q);
               if (cap_bank_q == 1'b0) begin
                 ready_b0 = 1'b1;
-                blen0    = cap_len_q;
+                blw0     = cap_lw_q;
+                bend0    = {~cap_len_q[2], cap_len_q[1:0]};
                 bseq0    = cap_seq_q;
-                bpld0    = pld_len;
               end else begin
                 ready_b1 = 1'b1;
-                blen1    = cap_len_q;
+                blw1     = cap_lw_q;
+                bend1    = {~cap_len_q[2], cap_len_q[1:0]};
                 bseq1    = cap_seq_q;
-                bpld1    = pld_len;
               end
             end
           end else if (seq_dup) begin
@@ -488,58 +497,31 @@ module rivet_dll_tlp_rx #(
         // accepted it must drop, or the TL sees it again as a new TLP.
         if (tl_v_q && tl_ready_i)
           tl_v_q <= 1'b0;
-        fresh_q    <= 1'b1;
-        word_idx_q <= '0;
-        rd_addr_q  <= IDX_W'(1);
-        play_st_q  <= PLAY_RUN;
+        word_v_q  <= 1'b1;
+        rd_addr_q <= IDX_W'(1);
+        play_st_q <= PLAY_RUN;
       end else if (play_st_q == PLAY_RUN) begin
-        logic [127:0] acc_t;
-        logic [4:0]   n_t;
-        logic [13:0]  left_t;
-        acc_t  = acc_q;
-        n_t    = acc_n_q;
-        left_t = pld_left_q;
         if (play_consume) begin
-          for (int unsigned bi = 0; bi < 8; bi++) begin
-            if (4'(bi) < take_n) begin
-              acc_t[8*(acc_n_q + 5'(bi)) +: 8] = rd_q[8*(take_skip + 4'(bi)) +: 8];
-              n_t = n_t + 5'd1;
-            end
-          end
-          left_t = pld_left_q - 14'(take_n);
+          acc_q      <= rd_q[63:16];
+          word_v_q   <= !w_last_q;
+          w_first_q  <= 1'b0;
+          word_idx_q <= rd_addr_q;
+          rd_addr_q  <= rd_addr_q + IDX_W'(1);
+          tl_sent_q  <= 1'b1;
         end
-        if (!play_stall && can_send &&
-            ((n_t >= 5'd8) || ((left_t == 14'd0) && (n_t != 5'd0)))) begin
-          logic [3:0] emit_n;
-          emit_n = (n_t >= 5'd8) ? 4'd8 : n_t[3:0];
-          tl_data_q <= acc_t[63:0];
+        if (emit) begin
+          tl_data_q <= out_data;
+          tl_keep_q <= out_keep;
+          tl_last_q <= out_last;
           tl_malf_q <= play_malf_q;
-          tl_keep_q <= (emit_n == 4'd8) ? 8'hFF : (8'hFF >> (8 - emit_n));
           tl_v_q    <= 1'b1;
-          tl_last_q <= (left_t == 14'd0) && (5'(emit_n) == n_t) && !play_open_q;
-          acc_t = acc_t >> (8 * emit_n);
-          n_t   = n_t - 5'(emit_n);
-          if ((left_t == 14'd0) && (n_t == 5'd0) && !play_open_q)
-            finish = 1'b1;
+          finish     = out_last;
         end else if (tl_v_q && tl_ready_i) begin
-          // hold_tail stalls the next word, but the beat already presented
-          // has been accepted. Leaving tvalid set makes the skid take it again.
+          // The next word is held, but the beat already presented has been
+          // accepted. Leaving tvalid set makes the skid take it again.
           tl_v_q <= 1'b0;
         end
-        acc_q      <= acc_t;
-        acc_n_q    <= n_t;
-        pld_left_q <= left_t;
-        if (play_stall || more_after)
-          fresh_q <= 1'b1;
-        else if (play_consume)
-          fresh_q <= 1'b0;
-        if (play_consume) begin
-          word_idx_q <= word_idx_q + IDX_W'(1);
-          if (more_after)
-            rd_addr_q <= rd_addr_q + IDX_W'(1);
-          tl_sent_q <= 1'b1;
-        end
-        if (finish && !play_open_q)
+        if (finish)
           play_st_q <= PLAY_IDLE;
       end else if (tl_v_q && tl_ready_i) begin
         tl_v_q <= 1'b0;
@@ -556,62 +538,57 @@ module rivet_dll_tlp_rx #(
       end
       if (launch) begin
         play_bank_q <= launch_b;
-        play_len_q  <= launch_b ? blen1 : blen0;
-        pld_left_q  <= launch_b ? bpld1 : bpld0;
+        play_lw_q   <= launch_b ? blw1 : blw0;
+        play_end_q  <= launch_b ? bend1 : bend0;
         seq_q       <= launch_b ? bseq1 : bseq0;
         play_malf_q <= launch_b ? bmalf1 : bmalf0;
         bank_ready_q[launch_b] <= 1'b0;
-        acc_q       <= '0;
-        acc_n_q     <= '0;
         word_idx_q  <= '0;
-        fresh_q     <= 1'b0;
+        w_first_q   <= 1'b1;
+        word_v_q    <= 1'b0;
         rd_addr_q   <= '0;
         play_st_q   <= PLAY_PREP;
         if (bank_ready_q[cap_bank_q] || (cap_bank_q == launch_b))
           cap_bank_q <= ~launch_b;
-      end else if (finish && bank_ready_q[cap_bank_q] && !play_open_q) begin
+      end else if (finish && bank_ready_q[cap_bank_q]) begin
         cap_bank_q <= ~cap_bank_q;
       end
 
       if (launch_live) begin
         play_open_q <= 1'b1;
         play_bank_q <= cap_bank_q;
-        play_len_q  <= frame_vis;
-        pld_left_q  <= pld_vis;
-        pld_seen_q  <= pld_vis;
+        play_lw_q   <= cap_len_q[12:3];
+        play_end_q  <= 3'd4;
         seq_q       <= cap_seq_q;
         play_malf_q <= 1'b0;
-        acc_q       <= '0;
-        acc_n_q     <= '0;
         word_idx_q  <= '0;
-        fresh_q     <= 1'b0;
+        w_first_q   <= 1'b1;
+        word_v_q    <= 1'b0;
         rd_addr_q   <= '0;
         tl_sent_q   <= 1'b0;
         play_st_q   <= PLAY_PREP;
-      end else if (play_open_q && take_beat && !beat_i.eop && (pld_vis > pld_seen_q)) begin
-        pld_delta   = pld_vis - pld_seen_q;
-        pld_seen_q <= pld_vis;
-        play_len_q <= frame_vis;
+      end else if (grow_live) begin
+        play_lw_q   <= cap_len_q[12:3];
       end
       if (close_live) begin
-        pld_delta   = pld_len - pld_seen_q;
         play_open_q <= 1'b0;
-        play_len_q  <= cap_len_q;
+        play_lw_q   <= cap_lw_q;
+        play_end_q  <= {~cap_len_q[2], cap_len_q[1:0]};
       end
       if (abort_live) begin
         play_open_q <= 1'b0;
         play_st_q   <= PLAY_IDLE;
-        pld_left_q  <= '0;
+        word_v_q    <= 1'b0;
         tl_v_q      <= 1'b0;
         tl_last_q   <= 1'b0;
         tl_abort_q  <= tl_sent_q;
       end
-      if ((pld_delta != 14'd0) &&
-          ((play_st_q == PLAY_RUN) || (play_st_q == PLAY_PREP))) begin
-        left_add = ((play_st_q == PLAY_RUN) && play_consume)
-                   ? (pld_left_q - 14'(take_n)) : pld_left_q;
-        pld_left_q <= left_add + pld_delta;
-      end
+
+      // word_idx_q == play_lw_q for the next cycle. Both word indexes are
+      // compared before play_consume picks one. A launch needs no case here:
+      // PLAY_PREP follows it, and sets this from the new play_lw_q.
+      lw_n     = close_live ? cap_lw_q : grow_live ? cap_len_q[12:3] : play_lw_q;
+      w_last_q <= play_consume ? (rd_addr_q == lw_n) : (word_idx_q == lw_n);
 
       ack_slot_q[0] <= ack0;
       ack_slot_q[1] <= ack1;
@@ -628,5 +605,24 @@ module rivet_dll_tlp_rx #(
       end
     end
   end
+
+`ifndef SYNTHESIS
+  always @(posedge clk_i)
+    if (rst_ni && (play_st_q == PLAY_RUN)) begin
+      if (w_first_q !== (word_idx_q == '0))
+        $error("rivet_dll_tlp_rx: w_first_q %0b at word_idx %0d", w_first_q, word_idx_q);
+      if (word_v_q && (w_last_q !== (word_idx_q == play_lw_q)))
+        $error("rivet_dll_tlp_rx: w_last_q %0b at word %0d of 0..%0d",
+               w_last_q, word_idx_q, play_lw_q);
+      if (word_v_q && ((word_idx_q > play_lw_q) || (rd_addr_q !== word_idx_q + IDX_W'(1))))
+        $error("rivet_dll_tlp_rx: word %0d of 0..%0d, next read %0d",
+               word_idx_q, play_lw_q, rd_addr_q);
+      if (!word_v_q && (play_open_q || (last_n <= 4'd2)))
+        $error("rivet_dll_tlp_rx: drain with no bytes left, or of an open frame");
+      // The word being played is stored: a frame's visible end trails its capture.
+      if (play_open_q && (play_bank_q == cap_bank_q) && !cap_ovf_q && (word_idx_q >= wr_idx_q))
+        $error("rivet_dll_tlp_rx: playing word %0d, %0d stored", word_idx_q, wr_idx_q);
+    end
+`endif
 
 endmodule : rivet_dll_tlp_rx

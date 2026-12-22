@@ -69,9 +69,11 @@ PM and the Loopback slave have no UVM test, because the UVM link partner has no 
 | `scripts\regr\run_gate.ps1` | The implemented VCU118 top (post-route functional netlist from `fpga\vcu118\export_funcsim.cmd`, no SDF) against the AMD PG213 Root Port model |
 | `scripts\regr\run_gate.ps1 -Rtl` | The same board bench with the VCU118 top compiled from RTL. It needs no Vivado build and runs the top's simulation-only reset-order check |
 
-Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per test and a final `SUMMARY pass=… fail=…` line.
+Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per test and a final `SUMMARY pass=… fail=…` line. An RTL assertion that prints `** Error:` fails its test, even when the UVM report counts no error.
 
-Latest gate-level result (2026-12-21): 110 of 110 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set.
+`scripts\sim_dll_tlp_rx.ps1` (Verilator) is a random unit test of the DLL TLP receiver against an independent model: bad LCRC, duplicate and skipped sequence numbers, PHY errors, EDB, oversize frames, frames cut off with no end, and backpressure. It covers three receiver bugs found while closing timing: a withdrawn completion could take the last beat of the TLP before it, a frame cut off by link down could be continued by the next frame, and a cut-off oversize frame cost the next good one a Nak.
+
+Latest gate-level result (2026-12-22): 110 of 110 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set.
 
 ### Board netlist against the PG213 Root Port
 
@@ -79,7 +81,7 @@ Latest gate-level result (2026-12-21): 110 of 110 pass, the same tests as the RT
 
 The test, `rivet_board_test0` in `tb/bfm/pg213_ep/rtl/tests.vh`, runs after the bench's Class A check. It enumerates the endpoint, writes and reads back one DW of BAR0 (32-bit, 64 KiB), and reads the debug page ID at BAR0 + `0x8000`. The bench presses CPU_RESET (SW9) once at power-up, while PERST# is low. The debug page resets only from that button. In the RTL run its registers would otherwise stay X, while FPGA flops, and so the netlist, start at 0.
 
-Latest result (2026-12-21, after the reset synchronizers of the strategy sweep below): post-route WNS +0.002 ns, WHS +0.013 ns. Link up to L0, Class A PASS, BAR0 readback `0f96c35a`, debug ID `52495654`, `PASS - Test Completed Successfully`. The Root Port's stock system check also prints two `TEST FAIL` lines: Max Link Speed and Device/Vendor ID. Both compare against the AMD sample endpoint's values, not Rivet's, so they are expected. Class C and D (endpoint-initiated requests) are waived because the lab shell has no bus-master application. UVM and the RTL PG213 flow cover them.
+Latest result (2026-12-22, on the RTL of the strategy sweep below): post-route WNS +0.087 ns, WHS +0.010 ns. Link up to L0, Class A PASS, BAR0 readback `0f96c35a`, debug ID `52495654`, `PASS - Test Completed Successfully`. The Root Port's stock system check also prints two `TEST FAIL` lines: Max Link Speed and Device/Vendor ID. Both compare against the AMD sample endpoint's values, not Rivet's, so they are expected. Class C and D (endpoint-initiated requests) are waived because the lab shell has no bus-master application. UVM and the RTL PG213 flow cover them.
 
 Differences between the simulated board top (`rivet_vcu118_ep_bfm`) and the lab top (`rivet_vcu118_ep`):
 
@@ -97,26 +99,30 @@ Differences between the simulated board top (`rivet_vcu118_ep_bfm`) and the lab 
 
 `fpga/vcu118/sweep_impl.tcl` implements the Gen2 x4 lab image (with the link ILA) with five Vivado strategies from one synthesis. The bar is WNS of at least +0.100 ns and WHS of at least 0 on every strategy, so a hardware build does not depend on one lucky placement.
 
-Latest result (2026-12-21): **fails the bar.** Every run routes, but none has the margin, and two miss timing.
+Latest result (2026-12-22): **meets the bar** on every strategy.
 
 | Strategy | WNS (ns) | TNS (ns) | WHS (ns) | Meets bar |
 |---|---|---|---|---|
-| Vivado Implementation Defaults | +0.013 | 0 | +0.012 | no |
-| Performance_Explore | +0.011 | 0 | +0.005 | no |
-| Performance_ExtraTimingOpt | −0.296 | −54.5 | +0.010 | no |
-| Performance_NetDelay_high | +0.031 | 0 | +0.011 | no |
-| Congestion_SpreadLogic_high | −0.184 | −13.5 | +0.010 | no |
+| Vivado Implementation Defaults | +0.241 | 0 | +0.011 | yes |
+| Performance_Explore | +0.161 | 0 | +0.011 | yes |
+| Performance_ExtraTimingOpt | +0.193 | 0 | +0.012 | yes |
+| Performance_NetDelay_high | +0.103 | 0 | +0.011 | yes |
+| Congestion_SpreadLogic_high | +0.195 | 0 | +0.011 | yes |
 
-The worst paths are all inside the controller on the 250 MHz PIPE clock (`txoutclk`, 4 ns):
+The first sweep (2026-12-21) failed the bar: no strategy had the margin, and the worst missed timing by 0.296 ns. The worst paths were in the 250 MHz PIPE clock, and these changes shortened them:
 
-| Path | Logic levels | Worst slack |
+| Path | Change | Effect on behavior |
 |---|---|---|
-| MAC receive: `u_pipe_adapter/rxdata_q` to `u_rx_deskew/dly_q` | 17 | +0.013 (defaults) |
-| DLL x8 TLP receive: `u_tlp_rx/word_idx_q` to `acc_q`, `pld_left_q` | 13 | −0.296 (ExtraTimingOpt) |
-| DLL x8 TLP transmit: `u_tlp_tx/eop_n_q` to `crc_q`, `acc_q` | 13–14 | −0.173 (SpreadLogic) |
-| DLL x8 TLP transmit to the config space RAM: `u_tlp_tx/eop_n_q` to `u_cfg_space/mem_q_reg_bram_0` | 13–14 | −0.184 (SpreadLogic) |
+| MAC receive deskew | The deskew window closes over two cycles, and COM ages are 3 bits instead of 8 | Lane deskew locks one PIPE clock later |
+| DLL x8 TLP receive | Playback tracks the last payload word instead of counting the bytes left, and a fixed byte join replaces the barrel shifter | None: same latency |
+| DLL x8 TLP transmit | The next beat is registered, and the LCRC of a continued frame and of a new frame are computed side by side | None |
+| DLL error report to the config space RAM | The Correctable Error event is registered | Status bits and ERR_COR are one PIPE clock later |
+| TL transmit credit check | Credit class and size are decoded before the register slice | None |
+| Ordered-set receive | The TS count compares are registers | None |
 
-Each needs a pipeline stage or a shallower decode. That work is tracked on its own. Until it is done, a lab bitstream should come from a run that meets timing, and the timing summary should be checked before loading it.
+Where a register now holds a value that used to be decoded in place, a simulation assertion compares it with the plain decode on every cycle.
+
+The tightest path left is in the ordered-set receiver (`u_os_rx/ge_ts1_lane_q`, 12 logic levels, +0.103 ns with `Performance_NetDelay_high`). That run clears the bar by 3 ps, so repeat the sweep after any change to the receive path.
 
 CDC and methodology review of the same build: no unwaived critical item.
 
@@ -125,7 +131,7 @@ CDC and methodology review of the same build: no unwaived critical item.
 
 The top also checks its reset order in simulation (`ifndef SYNTHESIS` in `rivet_vcu118_ep.sv`). The controller's PIPE-side reset input must rise only while the PHY reports ready. The controller must leave reset no sooner than 2 PIPE clock cycles after PERST# rises. It must stay in reset whenever PERST# is low. Synthesis removes the check, so `run_gate.ps1 -Rtl` runs it on the board bench with the top compiled from RTL and the PG239 behavioral PHY (`RIVET_PG239_SIM`).
 
-Latest result (2026-12-21): PASS. The controller leaves reset at 53.3 µs, more than 255 PIPE clock cycles after PERST#. The rest of the run matches the netlist run: L0 at 105.6 µs, Class A, BAR0 readback, and debug ID. A copy of the top with the controller's reset inputs tied high trips all three checks.
+Latest result (2026-12-22): PASS. The controller leaves reset at 53.3 µs, more than 255 PIPE clock cycles after PERST#. The rest of the run matches the netlist run: L0 at 105.6 µs, Class A, BAR0 readback, and debug ID. A copy of the top with the controller's reset inputs tied high trips all three checks.
 
 ## MVP Gen2 EP ×4 gate (`mvp-gen2-ep-x4`)
 

@@ -90,10 +90,14 @@ module rivet_dll_tlp_tx #(
   logic [3:0]   live_n;
   logic         live_cand, live_eop_c;
   logic [3:0]   live_n_c;
+  // The live-beat candidate is registered: computed at the end of each cycle
+  // from the next acc_n_q, eop_n_q, lcrc_pend_q and state_q, so the compares
+  // do not sit in front of the accumulator shift, the CRC and tl_ready_o.
+  logic         live_cand_q, live_eop_q;
+  logic [3:0]   live_n_q;
   logic         tl_ready_t, tl_ready_nt;
   logic         lcrc_pend_q;
   logic [ACC_B*8-1:0] eff_acc;   // accumulator with a pending LCRC placed
-  logic [5:0]         eff_an, eff_eop_n;
   logic         third_frame;
   logic [15:0]  room_add;
 
@@ -115,10 +119,13 @@ module rivet_dll_tlp_tx #(
   // goes, so a stalled beat (a SKP, say) does not skip a word.
   assign replay_word_idx_o = start_rp ? 16'd1 :
                              (state_q != ST_EMIT) ? 16'd0 :
-                             (beat_valid_o && beat_ready_i) ? word_idx_q : (word_idx_q - 16'd1);
+                             ((rem_q != 16'd0) && beat_ready_i) ? word_idx_q : (word_idx_q - 16'd1);
 
-  assign replay_ready_o = (state_q == ST_EMIT) && beat_valid_o && beat_ready_i &&
-                          beat_o.eop;
+  // In ST_EMIT the beat is valid while rem_q != 0 and ends at rem_q <= 8
+  // (see beat_o): written from rem_q so the RAM address and this ready do
+  // not depend on the live-beat logic.
+  assign replay_ready_o = (state_q == ST_EMIT) && (rem_q != 16'd0) && (rem_q <= 16'd8) &&
+                          beat_ready_i;
 
   assign cap_free = !cap_pend_q || cap_ready_i;
 
@@ -126,24 +133,42 @@ module rivet_dll_tlp_tx #(
   // An open packet needs at most one more beat and the LCRC.
   assign room_add = pkt_q ? 16'd12 : 16'd14;
 
-  // The live beat from registers alone (live_*_c); cap_free, which depends
-  // on the retry buffer's ready, only enables it.
-  always_comb begin
-    live_cand  = 1'b0;
-    live_eop_c = 1'b0;
-    live_n_c   = '0;
-    if ((state_q != ST_EMIT) && (eff_an != 6'd0)) begin
-      if ((eff_an >= 6'(BEAT_B)) && ((eff_eop_n == 6'd0) || (eff_eop_n > 6'(BEAT_B)))) begin
-        live_cand  = 1'b1;
-        live_n_c   = 4'(BEAT_B);
-        live_eop_c = 1'b0;
-      end else if ((eff_eop_n != 6'd0) && (eff_eop_n <= 6'(BEAT_B)) &&
-                   (eff_an >= eff_eop_n)) begin
-        live_cand  = 1'b1;
-        live_n_c   = eff_eop_n[3:0];
-        live_eop_c = 1'b1;
+  typedef struct packed {
+    logic       cand;
+    logic [3:0] n;
+    logic       eop;
+  } live_r_t;
+
+  // The live beat for a given state, byte count, frame end and pending LCRC
+  // (which adds 4 bytes and, if the frame has no end yet, ends it there).
+  function automatic live_r_t live_calc(input state_e     st,
+                                        input logic [5:0] an,
+                                        input logic [5:0] eop_n,
+                                        input logic       lp);
+    logic [5:0] e_an, e_eop;
+    live_r_t    r;
+    e_an  = lp ? (an + 6'd4) : an;
+    e_eop = (lp && (eop_n == 6'd0)) ? (an + 6'd4) : eop_n;
+    r = '0;
+    if ((st != ST_EMIT) && (e_an != 6'd0)) begin
+      if ((e_an >= 6'(BEAT_B)) && ((e_eop == 6'd0) || (e_eop > 6'(BEAT_B)))) begin
+        r.cand = 1'b1;
+        r.n    = 4'(BEAT_B);
+      end else if ((e_eop != 6'd0) && (e_eop <= 6'(BEAT_B)) && (e_an >= e_eop)) begin
+        r.cand = 1'b1;
+        r.n    = e_eop[3:0];
+        r.eop  = 1'b1;
       end
     end
+    return r;
+  endfunction
+
+  // The live beat from registers alone; cap_free, which depends on the retry
+  // buffer's ready, only enables it.
+  always_comb begin
+    live_cand  = live_cand_q;
+    live_n_c   = live_n_q;
+    live_eop_c = live_eop_q;
     live_v   = live_cand && cap_free;
     live_n   = live_v ? live_n_c : 4'd0;
     live_eop = live_v && live_eop_c;
@@ -234,15 +259,9 @@ module rivet_dll_tlp_tx #(
   // A pending LCRC is already part of what can leave this cycle: the TLP's
   // frame must not pause on the MAC side while it is placed.
   always_comb begin
-    eff_acc   = acc_q;
-    eff_an    = acc_n_q;
-    eff_eop_n = eop_n_q;
-    if (lcrc_pend_q) begin
+    eff_acc = acc_q;
+    if (lcrc_pend_q)
       eff_acc = append_bytes(acc_q, acc_n_q, {32'h0, ~crc_q}, 4'd4);
-      eff_an  = acc_n_q + 6'd4;
-      if (eop_n_q == 6'd0)
-        eff_eop_n = acc_n_q + 6'd4;
-    end
   end
 
   always_comb begin
@@ -342,11 +361,16 @@ module rivet_dll_tlp_tx #(
 
   // One TL word arrives (accept), with the sequence number in front of a
   // new TLP and the LCRC after its last word.
+  // crc_cont / crc_new: the word folded into the open frame's CRC, or into a
+  // new frame's (after its sequence number). Both are computed outside, from
+  // registers: only the choice between them depends on this cycle.
   function automatic tx_st_t tx_tl_step(input tx_st_t        s_in,
                                         input logic          accept,
                                         input logic [15:0]   len_in,
                                         input logic [63:0]   word_in,
-                                        input logic          last_in);
+                                        input logic          last_in,
+                                        input logic [31:0]   crc_cont,
+                                        input logic [31:0]   crc_new);
     tx_st_t s;
     s = s_in;
     if (accept) begin
@@ -360,7 +384,6 @@ module rivet_dll_tlp_tx #(
         seq_w = rivet_tlp_seq_bytes(s.nseq);
         s.seq   = s.nseq;
         s.nseq  = s.nseq + 12'd1;
-        s.crc   = rivet_crc32_fold(32'hFFFF_FFFF, {48'h0, seq_w}, 4'd2);
         s.acc   = append_bytes(s.acc, s.an, {48'h0, seq_w}, 4'd2);
         s.an    = s.an + 6'd2;
         s.pay   = 16'd2;
@@ -368,7 +391,7 @@ module rivet_dll_tlp_tx #(
         if (at_front)
           s.sop = 1'b1;
       end
-      s.crc = rivet_crc32_fold(s.crc, word_in, nb);
+      s.crc = s_in.pkt ? crc_cont : crc_new;
       s.acc = append_bytes(s.acc, s.an, word_in, nb);
       s.an  = s.an + {2'b0, nb};
       s.pay = s.pay + 16'(nb);
@@ -441,7 +464,17 @@ module rivet_dll_tlp_tx #(
       emit_sop_q   <= 1'b0;
       replay_q     <= 1'b0;
       lcrc_pend_q  <= 1'b0;
+      live_cand_q  <= 1'b0;
+      live_n_q     <= '0;
+      live_eop_q   <= 1'b0;
     end else begin
+      // Next state_q, acc_n_q, eop_n_q, lcrc_pend_q, for live_*_q.
+      state_e       st_n;
+      logic [5:0]   an_n, eopn_n;
+      logic         lp_n;
+      live_r_t      lr;
+      live_r_t      lr_live;   // the late-select branch's next live beat
+      logic         in_live;
       logic [ACC_B*8-1:0] acc;
       logic [5:0]   an;
       logic [5:0]   eop_n;
@@ -486,6 +519,12 @@ module rivet_dll_tlp_tx #(
       clen0    = clen0_q;
       clen1    = clen1_q;
       cnum     = cnum_q;
+      st_n     = state_q;
+      an_n     = acc_n_q;
+      eopn_n   = eop_n_q;
+      lp_n     = lcrc_pend_q;
+      in_live  = 1'b0;
+      lr_live  = '0;
 
       if (cap_pend_q && cap_ready_i)
         cap_pend = 1'b0;
@@ -504,6 +543,7 @@ module rivet_dll_tlp_tx #(
           if (rem_q <= 16'd8) begin
             state_q  <= ST_IDLE;
             replay_q <= 1'b0;
+            st_n      = ST_IDLE;
           end else begin
             hold_q     <= replay_word_i;
             word_idx_q <= word_idx_q + 16'd1;
@@ -525,6 +565,9 @@ module rivet_dll_tlp_tx #(
         cnum         = '0;
         state_q     <= ST_EMIT;
         emit_sop_q  <= sop;
+        st_n         = ST_EMIT;
+        an_n         = an;
+        eopn_n       = eop_n;
         acc_q       <= acc;
         acc_n_q     <= an;
         eop_n_q     <= eop_n;
@@ -547,8 +590,27 @@ module rivet_dll_tlp_tx #(
                    cnum: cnum, lpend: lcrc_pend_q};
           s_nt = tx_lcrc_step(s_nt);
           s_t  = tx_live_step(s_nt, live_n_c, live_eop_c);
-          s_nt = tx_tl_step(s_nt, tl_valid_i && tl_ready_nt, tl_len_i, tl_word_i, tl_last_i);
-          s_t  = tx_tl_step(s_t,  tl_valid_i && tl_ready_t,  tl_len_i, tl_word_i, tl_last_i);
+          begin
+            logic [3:0]  nb_w;
+            logic [31:0] c_cont, c_new;
+            nb_w   = (tl_len_i >= 16'd8) ? 4'd8 : tl_len_i[3:0];
+            c_cont = rivet_crc32_fold(crc_q, tl_word_i, nb_w);
+            c_new  = rivet_crc32_fold(rivet_crc32_fold(32'hFFFF_FFFF,
+                                                       {48'h0, rivet_tlp_seq_bytes(next_seq_q)}, 4'd2),
+                                      tl_word_i, nb_w);
+            s_nt = tx_tl_step(s_nt, tl_valid_i && tl_ready_nt, tl_len_i, tl_word_i, tl_last_i, c_cont, c_new);
+            s_t  = tx_tl_step(s_t,  tl_valid_i && tl_ready_t,  tl_len_i, tl_word_i, tl_last_i, c_cont, c_new);
+          end
+          // The next live beat for both outcomes, so the late decision picks
+          // it after the compares. ST_LIVE stands for both IDLE and LIVE: in
+          // IDLE the accumulator is empty and there is no beat either way.
+          begin
+            live_r_t lr_nt, lr_t;
+            lr_nt = live_calc(ST_LIVE, s_nt.an, s_nt.eop_n, s_nt.lpend);
+            lr_t  = live_calc(ST_LIVE, s_t.an,  s_t.eop_n,  s_t.lpend);
+            lr_live = (live_v && beat_ready_i) ? lr_t : lr_nt;
+            in_live = 1'b1;
+          end
           if (live_v && beat_ready_i)
             s_nt = s_t;
           acc      = s_nt.acc;
@@ -576,10 +638,16 @@ module rivet_dll_tlp_tx #(
           lpend    = s_nt.lpend;
         end
 
-        if ((an == 6'd0) && (eop_n == 6'd0) && !lpend)
+        if ((an == 6'd0) && (eop_n == 6'd0) && !lpend) begin
           state_q <= ST_IDLE;
-        else
+          st_n     = ST_IDLE;
+        end else begin
           state_q <= ST_LIVE;
+          st_n     = ST_LIVE;
+        end
+        an_n   = an;
+        eopn_n = eop_n;
+        lp_n   = lpend;
 
         acc_q      <= acc;
         acc_n_q    <= an;
@@ -605,12 +673,26 @@ module rivet_dll_tlp_tx #(
         cnum_q     <= cnum;
         lcrc_pend_q <= lpend;
       end
+      lr = in_live ? lr_live : live_calc(st_n, an_n, eopn_n, lp_n);
+      live_cand_q <= lr.cand;
+      live_n_q    <= lr.n;
+      live_eop_q  <= lr.eop;
       if (clear_i)
         next_seq_q <= '0;
     end
   end
 
 `ifndef SYNTHESIS
+  // The registered live beat matches the one computed from the registers.
+  always @(posedge clk_i)
+    if (rst_ni) begin
+      live_r_t ref_lr;
+      ref_lr = live_calc(state_q, acc_n_q, eop_n_q, lcrc_pend_q);
+      if ({live_cand_q, live_n_q, live_eop_q} !== {ref_lr.cand, ref_lr.n, ref_lr.eop})
+        $error("rivet_dll_tlp_tx: live beat %0b/%0d/%0b != %0b/%0d/%0b from the registers",
+               live_cand_q, live_n_q, live_eop_q, ref_lr.cand, ref_lr.n, ref_lr.eop);
+    end
+
   // The MAC frames a TLP from its first beat to its last with no idle
   // cycle between them: once a frame has started, a beat must be offered
   // every cycle until its last one is taken. A link that leaves L0

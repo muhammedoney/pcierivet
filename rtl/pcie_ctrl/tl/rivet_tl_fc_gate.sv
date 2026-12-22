@@ -23,6 +23,10 @@ module rivet_tl_fc_gate #(
   input  logic                           s_tlast_i,
   input  logic                           s_tvalid_i,
   output logic                           s_tready_o,
+  // The class and data credits of the TLP whose first beat is on s_tdata_i,
+  // decoded one register stage earlier (rivet_pcie_ctrl, before the slice).
+  input  rivet_pkg::rivet_fc_cls_e       s_cls_i,
+  input  logic [11:0]                    s_need_i,
 
   output logic [DATA_W-1:0]              m_tdata_o,
   output logic [KEEP_W-1:0]              m_tkeep_o,
@@ -47,10 +51,20 @@ module rivet_tl_fc_gate #(
   logic          drop_now;
 
   assign hdr0   = s_tdata_i[7:0];
-  assign cls    = rivet_tlp_fc_class(hdr0);
-  assign need_d = rivet_tlp_has_data(hdr0) ?
-                  rivet_tlp_data_credits(rivet_tlp_len_dw(s_tdata_i[23:16], s_tdata_i[31:24])) :
-                  12'd0;
+  assign cls    = s_cls_i;
+  assign need_d = s_need_i;
+
+`ifndef SYNTHESIS
+  // The decode that came with the beat matches its header.
+  always @(posedge clk_i)
+    if (rst_ni && s_tvalid_i && !in_pkt_q &&
+        ((s_cls_i !== rivet_tlp_fc_class(hdr0)) ||
+         (s_need_i !== (rivet_tlp_has_data(hdr0) ?
+                        rivet_tlp_data_credits(rivet_tlp_len_dw(s_tdata_i[23:16], s_tdata_i[31:24])) :
+                        12'd0))))
+      $error("rivet_tl_fc_gate: class %0d, %0d credits do not match header %h",
+             s_cls_i, s_need_i, s_tdata_i[31:0]);
+`endif
 
   always_comb begin
     unique case (cls)

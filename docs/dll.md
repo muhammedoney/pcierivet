@@ -412,6 +412,7 @@ Split: **D4a** infrastructure → **D4b** on-wire TLP path.
 - [x] ACK/NAK DLLP schedule from RX; REPLAY_TIMER / REPLAY_NUM  
 - [x] Duplicate seq (replay) → ACK last_good, do not NAK / re-deliver  
 - [x] Gate: dual-DLL TLP + ACK purge / NAK replay (`scripts/sim_dll_tlp_ack.ps1`)  
+- [x] Gate: random frames, errors, and backpressure through the receiver (`scripts/sim_dll_tlp_rx.ps1`)  
 - [x] On-wire STP: `scripts/sim_dll_mac_tlp.ps1` (LCRC + ACK through MAC)  
 - [x] `nak_storm` → LTSSM Recovery.RcvrLock  
 - [x] Streaming TL AXI-ST-like hook (D5)  

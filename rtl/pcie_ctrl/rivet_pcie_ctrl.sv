@@ -256,6 +256,15 @@ module rivet_pcie_ctrl #(
   logic [TL_W-1:0] tls_tx_tdata;   // after the register slice
   logic [TL_K-1:0] tls_tx_tkeep;
   logic            tls_tx_tlast, tls_tx_tvalid, tls_tx_tready;
+  // The credit class and data credits of a TLP's first beat, decoded before
+  // the slice and carried through it beside the data, so the gate compares
+  // them against the limits without decoding the header in the same cycle.
+  rivet_fc_cls_e   tlm_tx_cls, tls_tx_cls;
+  logic [11:0]     tlm_tx_need, tls_tx_need;
+  assign tlm_tx_cls  = rivet_tlp_fc_class(tlm_tx_tdata[7:0]);
+  assign tlm_tx_need = rivet_tlp_has_data(tlm_tx_tdata[7:0]) ?
+                       rivet_tlp_data_credits(rivet_tlp_len_dw(tlm_tx_tdata[23:16], tlm_tx_tdata[31:24])) :
+                       12'd0;
 
   logic [63:0] cfg_rx_d, cq_rx_d, cfg_tx_d, cc_tx_d, msi_tx_d;
   logic [7:0]  cfg_rx_k, cq_rx_k, cfg_tx_k, cc_tx_k, msi_tx_k;
@@ -283,6 +292,15 @@ module rivet_pcie_ctrl #(
   // Correctable errors (6.2.7) for Device Status: the DLL's, and a Receiver
   // Error while the link is in L0.
   logic        dll_cor_err, mac_rx_err, cor_detected;
+  // The DLL's Correctable Error events (bad TLP or DLLP, replay timeout or
+  // rollover) reach the status registers and the error Messages one cycle
+  // late: their logic sits at the end of the DLL's transmit and receive
+  // paths, and the config RAM write behind it does not fit the same cycle.
+  logic        dll_cor_err_raw;
+  always_ff @(posedge pclk or negedge pclk_rst_sync_n) begin
+    if (!pclk_rst_sync_n) dll_cor_err <= 1'b0;
+    else                  dll_cor_err <= dll_cor_err_raw;
+  end
   assign cor_detected = dll_cor_err || (mac_rx_err && (ltssm_state == RIVET_LTSSM_L0));
   logic        pme_to_req, pme_to_ack; // PME_Turn_Off seen, PME_TO_Ack built
   logic        ur_lock;
@@ -1224,20 +1242,20 @@ module rivet_pcie_ctrl #(
   );
 
   // One register stage between the source arbiter and the credit gate: the
-  // gate decodes the header of what the mux picked, and both in one PCLK do
-  // not fit the 4 ns Gen2 clock.
+  // header of what the mux picked is decoded here, before the stage, and the
+  // gate compares the result with the credit limits after it.
   rivet_tl_tx_slice #(
-    .DATA_W (TL_W),
+    .DATA_W (TL_W + 14),
     .KEEP_W (TL_K)
   ) u_tl_tx_slice (
     .clk_i      (pclk),
     .rst_ni     (pclk_rst_sync_n),
-    .s_tdata_i  (tlm_tx_tdata),
+    .s_tdata_i  ({tlm_tx_cls, tlm_tx_need, tlm_tx_tdata}),
     .s_tkeep_i  (tlm_tx_tkeep),
     .s_tlast_i  (tlm_tx_tlast),
     .s_tvalid_i (tlm_tx_tvalid),
     .s_tready_o (tlm_tx_tready),
-    .m_tdata_o  (tls_tx_tdata),
+    .m_tdata_o  ({tls_tx_cls, tls_tx_need, tls_tx_tdata}),
     .m_tkeep_o  (tls_tx_tkeep),
     .m_tlast_o  (tls_tx_tlast),
     .m_tvalid_o (tls_tx_tvalid),
@@ -1258,6 +1276,8 @@ module rivet_pcie_ctrl #(
     .s_tlast_i  (tls_tx_tlast),
     .s_tvalid_i (tls_tx_tvalid),
     .s_tready_o (tls_tx_tready),
+    .s_cls_i    (tls_tx_cls),
+    .s_need_i   (tls_tx_need),
     .m_tdata_o  (tl_tx_tdata),
     .m_tkeep_o  (tl_tx_tkeep),
     .m_tlast_o  (tl_tx_tlast),
@@ -1369,7 +1389,7 @@ module rivet_pcie_ctrl #(
     .tl_rx_abort_o  (tl_rx_abort),
     .tl_rx_malf_o   (tl_rx_malf),
     .dbg_event_o    (dbg_dl_event_o),
-    .cor_err_o      (dll_cor_err)
+    .cor_err_o      (dll_cor_err_raw)
   );
 
   // PG213 tfc / cfg_fc on pclk, then sync to user_clk
