@@ -83,7 +83,7 @@ Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per
 
 Latest RTL result (2026-12-22): 113 of 113 pass. The two newest tests are `smoke_disabled_traffic_gen2_x4` (Link Disable during traffic) and `smoke_cfg_early_gen2_x4` (a configuration read right after link up). The first found a bug: requests queued on RQ before a link down could stay queued and go out on the next link.
 
-Latest gate-level result (2026-12-22): 113 of 113 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set.
+Latest gate-level result (2026-12-23): 113 of 113 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set.
 
 ### Board netlist against the PG213 Root Port
 
@@ -91,7 +91,7 @@ Latest gate-level result (2026-12-22): 113 of 113 pass, the same tests as the RT
 
 The test, `rivet_board_test0` in `tb/bfm/pg213_ep/rtl/tests.vh`, runs after the bench's Class A check. It enumerates the endpoint, writes and reads back one DW of BAR0 (32-bit, 64 KiB), and reads the debug page ID at BAR0 + `0x8000`. The bench presses CPU_RESET (SW5) once at power-up, while PERST# is low. The debug page resets only from that button. In the RTL run its registers would otherwise stay X, while FPGA flops, and so the netlist, start at 0.
 
-Latest result (2026-12-22, on the RTL of the strategy sweep below): post-route WNS +0.443 ns, WHS +0.012 ns. Link up to L0, Class A PASS, BAR0 readback `0f96c35a`, debug ID `52495654`, `PASS - Test Completed Successfully`. The Root Port's stock system check also prints two `TEST FAIL` lines: Max Link Speed and Device/Vendor ID. Both compare against the AMD sample endpoint's values, not Rivet's, so they are expected. Class C and D (endpoint-initiated requests) are waived because the lab shell has no bus-master application. UVM and the RTL PG213 flow cover them.
+Latest result (2026-12-23, on the RTL of the strategy sweep below): post-route WNS +0.166 ns, WHS +0.011 ns. Link up to L0, Class A PASS, BAR0 readback `0f96c35a`, debug ID `52495654`, `PASS - Test Completed Successfully`. The Root Port's stock system check also prints two `TEST FAIL` lines: Max Link Speed and Device/Vendor ID. Both compare against the AMD sample endpoint's values, not Rivet's, so they are expected. Class C and D (endpoint-initiated requests) are waived because the lab shell has no bus-master application. UVM and the RTL PG213 flow cover them.
 
 Differences between the simulated board top (`rivet_vcu118_ep_bfm`) and the lab top (`rivet_vcu118_ep`):
 
@@ -109,15 +109,15 @@ Differences between the simulated board top (`rivet_vcu118_ep_bfm`) and the lab 
 
 `fpga/vcu118/sweep_impl.tcl` implements the Gen2 x4 lab image (with the link ILA) with five Vivado strategies from one synthesis. The bar is WNS of at least +0.100 ns and WHS of at least 0 on every strategy, so a hardware build does not depend on one lucky placement.
 
-Latest result (2026-12-22): **meets the bar** on every strategy.
+Latest result (2026-12-23): **meets the bar** on every strategy.
 
 | Strategy | WNS (ns) | TNS (ns) | WHS (ns) | Meets bar |
 |---|---|---|---|---|
-| Vivado Implementation Defaults | +0.266 | 0 | +0.010 | yes |
-| Performance_Explore | +0.218 | 0 | +0.010 | yes |
-| Performance_ExtraTimingOpt | +0.217 | 0 | +0.010 | yes |
-| Performance_NetDelay_high | +0.278 | 0 | +0.012 | yes |
-| Congestion_SpreadLogic_high | +0.214 | 0 | +0.010 | yes |
+| Vivado Implementation Defaults | +0.210 | 0 | +0.011 | yes |
+| Performance_Explore | +0.351 | 0 | +0.012 | yes |
+| Performance_ExtraTimingOpt | +0.271 | 0 | +0.010 | yes |
+| Performance_NetDelay_high | +0.157 | 0 | +0.005 | yes |
+| Congestion_SpreadLogic_high | +0.233 | 0 | +0.010 | yes |
 
 The first sweep (2026-12-21) failed the bar: no strategy had the margin, and the worst missed timing by 0.296 ns. The worst paths were in the 250 MHz PIPE clock, and these changes fixed them and the ones that later sweeps found:
 
@@ -138,7 +138,7 @@ The last miss was a routing detour rather than logic. A reset register placed cl
 
 `Congestion_SpreadLogic_high` has the least margin. Repeat the sweep after any RTL change.
 
-The lab bitstream from `impl.cmd`, built from the same RTL, closes with WNS +0.209 ns and WHS +0.012 ns. `fpga/vcu118/debug/check_ltx.tcl` finds every trigger probe in its `.ltx` file, and `write_cfgmem` makes both flash files from it.
+The lab bitstream from `impl.cmd`, built from the same RTL, closes with WNS +0.302 ns and WHS +0.002 ns. `fpga/vcu118/debug/check_ltx.tcl` finds every trigger probe in its `.ltx` file, and `write_cfgmem` makes both flash files from it.
 
 CDC and methodology review of the same build: no unwaived critical item.
 

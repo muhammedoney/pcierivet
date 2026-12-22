@@ -1,6 +1,6 @@
 # Golden image: first hardware bring-up
 
-**Status:** approved 2026-12-18; all six gates met 2026-12-22 (see [Gate evidence](#gate-evidence)). Not yet run on a board. Implementation plan: [2026-12-18-golden-image-plan.md](2026-12-18-golden-image-plan.md).
+**Status:** approved 2026-12-18; all six gates met 2026-12-22, and again 2026-12-23 after the fixes from the final review (see [Gate evidence](#gate-evidence)). Not yet run on a board. Implementation plan: [2026-12-18-golden-image-plan.md](2026-12-18-golden-image-plan.md).
 
 ## Intent
 
@@ -71,7 +71,7 @@ Directed UVM tests, on RTL and at gate level, for conditions a real link produce
 
 ## Gate evidence
 
-**All six gates were met on 2026-12-22**, with the differences in the last column. Each row is what was run, with its command. Results and numbers are in [verification.md](../verification.md). Nothing here was run on a board.
+**All six gates were met on 2026-12-22**, and again on 2026-12-23 after the final review's fixes to the data link layer, the descrambler and the LTSSM, with the differences in the last column. Each row is what was run, with its command. Results and numbers are in [verification.md](../verification.md). Nothing here was run on a board.
 
 | Gate | Evidence | Command | Differs from the gate as written |
 |---|---|---|---|
