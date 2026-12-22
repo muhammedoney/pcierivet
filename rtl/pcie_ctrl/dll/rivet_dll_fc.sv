@@ -21,6 +21,9 @@ module rivet_dll_fc #(
   input  logic                           dec_valid_i,
   output logic                           dec_ready_o,
 
+  // A TLP waits at the receiver: the partner has left FC_INIT2.
+  input  logic                           tlp_rx_i = 1'b0,
+
   output rivet_pkg::rivet_dll_tl_fc_sb_t dll_tl_fc_o
 );
 
@@ -39,8 +42,7 @@ module rivet_dll_fc #(
   rivet_fc_credit_set_t cc_q, cc_d;
   logic got_i1_p_q, got_i1_np_q, got_i1_cpl_q;
   logic got_i1_p_d, got_i1_np_d, got_i1_cpl_d;
-  logic got_i2_p_q, got_i2_np_q, got_i2_cpl_q;
-  logic got_i2_p_d, got_i2_np_d, got_i2_cpl_d;
+  logic got_i2_q, got_i2_d;
   logic sent_i2_set_q, sent_i2_set_d;
 
   logic pend_p_q, pend_np_q, pend_cpl_q;
@@ -49,9 +51,13 @@ module rivet_dll_fc #(
   logic [1:0] tx_rot_q, tx_rot_d;
   logic [15:0] gap_q, gap_d;
 
+  // FI1: the limits of all three types are known; InitFC2 carries them too, so
+  // an InitFC1 lost before the partner moved on is no loss. FI2: any InitFC2,
+  // UpdateFC or TLP (3.3.1). A TLP must count: it waits for DL_Active, and the
+  // DLLPs behind it wait for the TLP.
   logic fi1_rx, fi2_rx;
   assign fi1_rx = got_i1_p_q && got_i1_np_q && got_i1_cpl_q;
-  assign fi2_rx = got_i2_p_q && got_i2_np_q && got_i2_cpl_q;
+  assign fi2_rx = got_i2_q || tlp_rx_i;
 
   function automatic rivet_dllp_fc_kind_e init1_kind(input logic [1:0] rot);
     unique case (rot)
@@ -179,9 +185,7 @@ module rivet_dll_fc #(
     got_i1_p_d     = got_i1_p_q;
     got_i1_np_d    = got_i1_np_q;
     got_i1_cpl_d   = got_i1_cpl_q;
-    got_i2_p_d     = got_i2_p_q;
-    got_i2_np_d    = got_i2_np_q;
-    got_i2_cpl_d   = got_i2_cpl_q;
+    got_i2_d       = got_i2_q;
     sent_i2_set_d  = sent_i2_set_q;
     pend_p_d       = pend_p_q;
     pend_np_d      = pend_np_q;
@@ -196,9 +200,7 @@ module rivet_dll_fc #(
       got_i1_p_d    = 1'b0;
       got_i1_np_d   = 1'b0;
       got_i1_cpl_d  = 1'b0;
-      got_i2_p_d    = 1'b0;
-      got_i2_np_d   = 1'b0;
-      got_i2_cpl_d  = 1'b0;
+      got_i2_d      = 1'b0;
       sent_i2_set_d = 1'b0;
       pend_p_d      = 1'b0;
       pend_np_d     = 1'b0;
@@ -213,12 +215,21 @@ module rivet_dll_fc #(
           RIVET_DLLP_FC_INIT1_P:   got_i1_p_d   = 1'b1;
           RIVET_DLLP_FC_INIT1_NP:  got_i1_np_d  = 1'b1;
           RIVET_DLLP_FC_INIT1_CPL: got_i1_cpl_d = 1'b1;
-          RIVET_DLLP_FC_INIT2_P,
-          RIVET_DLLP_FC_UPDATE_P:   got_i2_p_d   = 1'b1;
-          RIVET_DLLP_FC_INIT2_NP,
-          RIVET_DLLP_FC_UPDATE_NP:  got_i2_np_d  = 1'b1;
-          RIVET_DLLP_FC_INIT2_CPL,
-          RIVET_DLLP_FC_UPDATE_CPL: got_i2_cpl_d = 1'b1;
+          RIVET_DLLP_FC_INIT2_P: begin
+            got_i1_p_d = 1'b1;
+            got_i2_d   = 1'b1;
+          end
+          RIVET_DLLP_FC_INIT2_NP: begin
+            got_i1_np_d = 1'b1;
+            got_i2_d    = 1'b1;
+          end
+          RIVET_DLLP_FC_INIT2_CPL: begin
+            got_i1_cpl_d = 1'b1;
+            got_i2_d     = 1'b1;
+          end
+          RIVET_DLLP_FC_UPDATE_P,
+          RIVET_DLLP_FC_UPDATE_NP,
+          RIVET_DLLP_FC_UPDATE_CPL: got_i2_d = 1'b1;
           default: ;
         endcase
       end
@@ -313,9 +324,7 @@ module rivet_dll_fc #(
       got_i1_p_q    <= 1'b0;
       got_i1_np_q   <= 1'b0;
       got_i1_cpl_q  <= 1'b0;
-      got_i2_p_q    <= 1'b0;
-      got_i2_np_q   <= 1'b0;
-      got_i2_cpl_q  <= 1'b0;
+      got_i2_q      <= 1'b0;
       sent_i2_set_q <= 1'b0;
       pend_p_q      <= 1'b0;
       pend_np_q     <= 1'b0;
@@ -329,9 +338,7 @@ module rivet_dll_fc #(
       got_i1_p_q    <= got_i1_p_d;
       got_i1_np_q   <= got_i1_np_d;
       got_i1_cpl_q  <= got_i1_cpl_d;
-      got_i2_p_q    <= got_i2_p_d;
-      got_i2_np_q   <= got_i2_np_d;
-      got_i2_cpl_q  <= got_i2_cpl_d;
+      got_i2_q      <= got_i2_d;
       sent_i2_set_q <= sent_i2_set_d;
       pend_p_q      <= pend_p_d;
       pend_np_q     <= pend_np_d;

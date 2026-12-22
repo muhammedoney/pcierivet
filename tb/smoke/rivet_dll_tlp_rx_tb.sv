@@ -8,6 +8,7 @@
 //
 // Check: the TL receives exactly the good TLPs, in order and byte for byte.
 // A TLP that tl_abort_o withdraws must not disturb the ones around it.
+// Naks: one for the first bad TLP, then none until the expected one arrives.
 
 `timescale 1ns/1ps
 
@@ -45,6 +46,9 @@ module rivet_dll_tlp_rx_tb;
   int     errors = 0;
   int     n_got = 0;
   int     n_abort = 0;
+  int     n_nak = 0;
+  int     exp_nak = 0;      // Naks the model expects
+  bit     nak_sched = 1'b0; // model of NAK_SCHEDULED (3.5.3.1)
   int     tl_pct = 100;     // chance of tl_ready_i per cycle
   int     gap_pct = 0;      // chance of an idle cycle between beats
   int     next_seq = 0;
@@ -57,6 +61,7 @@ module rivet_dll_tlp_rx_tb;
   end
 
   always @(posedge clk) if (rst_n) begin
+    if (ack_v && ack_r && (ack_req.kind == RIVET_DLLP_KIND_NAK)) n_nak++;
     if (tl_v && tl_r) begin
       for (int i = 0; i < 8; i++)
         if (tl_keep[i]) cur.push_back(tl_data[8*i +: 8]);
@@ -151,6 +156,15 @@ module rivet_dll_tlp_rx_tb;
     end
     stop_at = (kind inside {F_PHYERR, F_EDB, F_NOEND}) ? $urandom_range((fr.size() - 1) / 8) : -1;
 
+    // The first bad or out-of-sequence TLP is Naked. No other Nak follows until
+    // the expected TLP arrives.
+    if (kind == F_GOOD && fr.size() <= 4128) nak_sched = 1'b0;
+    else if ((kind inside {F_LCRC, F_SKIP, F_PHYERR, F_GOOD}) ||
+             (kind == F_DUP && fr.size() > 4128)) begin
+      if (!nak_sched) exp_nak++;
+      nak_sched = 1'b1;
+    end
+
     if (kind == F_GOOD && fr.size() <= 4128) begin
       next_seq++;
       if (pld.size() != 0) expect_q.push_back(pld);
@@ -197,6 +211,10 @@ module rivet_dll_tlp_rx_tb;
     if (expect_q.size() != 0) begin
       errors++;
       $display("FAIL: %0d good TLPs never delivered", expect_q.size());
+    end
+    if (n_nak != exp_nak) begin
+      errors++;
+      $display("FAIL: %0d Naks, expected %0d", n_nak, exp_nak);
     end
     $display("%0d TLPs delivered, %0d withdrawn, %0d errors", n_got, n_abort, errors);
     if (errors != 0 || n_abort == 0) $fatal(1, "FAIL: rivet_dll_tlp_rx_tb");

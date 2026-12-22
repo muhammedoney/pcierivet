@@ -191,9 +191,10 @@ TX may send a TLP only if for every required credit type:
 
 1. While FC_INIT1: continuously send InitFC1-P, InitFC1-NP, InitFC1-Cpl advertising
    **our** CA (from TL RX buffer sizes). Capture peer InitFC1 into CL.
-2. After a full peer InitFC1 set: enter FC_INIT2; send InitFC2-* with the **same**
-   advertised values; capture peer InitFC2 (or UpdateFC / TLP as FI2 shortcuts
-   per Base rules).
+2. Once the limits of all three types are known: enter FC_INIT2; send InitFC2-*
+   with the **same** advertised values. InitFC2 counts for this too, so a lost
+   InitFC1 does not stop initialization. FC_INIT2 ends on the first InitFC2,
+   UpdateFC or TLP from the peer.
 3. When local FI1/FI2 complete → **DL_Active**.
 
 **After init:** schedule UpdateFC-* so peer CL tracks buffer frees; still send
@@ -413,6 +414,8 @@ Split: **D4a** infrastructure → **D4b** on-wire TLP path.
 - [x] Duplicate seq (replay) → ACK last_good, do not NAK / re-deliver  
 - [x] Gate: dual-DLL TLP + ACK purge / NAK replay (`scripts/sim_dll_tlp_ack.ps1`)  
 - [x] Gate: random frames, errors, and backpressure through the receiver (`scripts/sim_dll_tlp_rx.ps1`)  
+- [x] One NAK per fault: no other until the expected TLP arrives (NAK_SCHEDULED, 3.5.3.1)  
+- [x] Gate: bad TLP with others in flight, and flow control init with lost or early packets (`scripts/sim_dll_partner.ps1`)  
 - [x] Gate: retry buffer full, with slow and lost Acks (`scripts/sim_dll_retry_full.ps1`)  
 - [x] On-wire STP: `scripts/sim_dll_mac_tlp.ps1` (LCRC + ACK through MAC)  
 - [x] `nak_storm` → LTSSM Recovery.RcvrLock  

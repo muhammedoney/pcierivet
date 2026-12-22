@@ -367,6 +367,7 @@ module rivet_dll #(
     .dec_i        (dec),
     .dec_valid_i  (dec_valid),
     .dec_ready_o  (),
+    .tlp_rx_i     (rx_is_tlp),
     .dll_tl_fc_o  (fc_sb)
   );
 

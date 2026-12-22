@@ -95,6 +95,10 @@ module rivet_dll_tlp_rx16 #(
   // A nullified one (EDB) is dropped the same way, with no Nak.
   logic              phy_err_beat;
   logic              nak_pend_q;
+  // NAK_SCHEDULED (3.5.3.1): after a Nak, no other one until the expected TLP
+  // arrives. The good TLPs already in flight behind a bad one are out of
+  // sequence, and a Nak for each could restart the partner's replay each time.
+  logic              nak_sched_q;
   logic [12:0]       play_len_q;
 
   logic              ram_we, ram_we2, ram_we3, ram_we4;
@@ -313,6 +317,7 @@ module rivet_dll_tlp_rx16 #(
       last_good_q    <= 12'hFFF;
       lcrc_err_q     <= 1'b0;
       nak_pend_q     <= 1'b0;
+      nak_sched_q    <= 1'b0;
       play_len_q     <= '0;
       rd_addr_q      <= '0;
       acc_q          <= '0;
@@ -352,6 +357,7 @@ module rivet_dll_tlp_rx16 #(
       rivet_dllp_req_t   ack0;
       rivet_dllp_req_t   ack1;
       rivet_dllp_req_t   ack_new;
+      logic              ack_push;
 
       ready_b0 = bank_ready_q[0];
       ready_b1 = bank_ready_q[1];
@@ -383,6 +389,7 @@ module rivet_dll_tlp_rx16 #(
       ack1     = ack_slot_q[1];
       ack_n    = ack_n_q;
       ack_new  = '0;
+      ack_push = 1'b0;
       if ((ack_n != 2'd0) && ack_ready_i) begin
         ack0  = ack1;
         ack_n = ack_n - 2'd1;
@@ -491,9 +498,11 @@ module rivet_dll_tlp_rx16 #(
           cap_crc_q       <= 32'hFFFF_FFFF;
           wr_idx_q        <= '0;
           ack_new          = '0;
+          ack_push = 1'b1;
           if (lcrc_ok && seq_ok) begin
             last_good_q    <= cap_seq_q;
             expect_q       <= cap_seq_q + 12'd1;
+            nak_sched_q    <= 1'b0;
             ack_new.kind    = RIVET_DLLP_KIND_ACK;
             ack_new.ack_seq = cap_seq_q;
             if (play_open_q) begin
@@ -530,20 +539,26 @@ module rivet_dll_tlp_rx16 #(
             lcrc_err_q      <= !lcrc_ok;
             ack_new.kind    = RIVET_DLLP_KIND_NAK;
             ack_new.ack_seq = last_good_q;
+            ack_push        = !nak_sched_q;
+            nak_sched_q     <= 1'b1;
             if (play_open_q)
               abort_live = 1'b1;
           end
-          if (ack_n == 2'd0) ack0 = ack_new;
-          else               ack1 = ack_new;
-          ack_n    = ack_n + 2'd1;
+          if (ack_push) begin
+            if (ack_n == 2'd0) ack0 = ack_new;
+            else               ack1 = ack_new;
+            ack_n = ack_n + 2'd1;
+          end
           cap_st_q <= CAP_IDLE;
         end
       end
 
       if (phy_err_beat) begin
         // A nullified TLP (EDB) is dropped with no Nak (3.6.3.1).
-        if (!beat_i.nullified)
-          nak_pend_q <= 1'b1;
+        if (!beat_i.nullified && !nak_sched_q) begin
+          nak_pend_q  <= 1'b1;
+          nak_sched_q <= 1'b1;
+        end
         if (cap_st_q == CAP_RUN) begin
           cap_st_q        <= CAP_IDLE;
           cap_ovf_q       <= 1'b0;
@@ -721,6 +736,7 @@ module rivet_dll_tlp_rx16 #(
       if (clear_i) begin
         expect_q      <= 12'd0;
         nak_pend_q    <= 1'b0;
+        nak_sched_q   <= 1'b0;
         last_good_q   <= 12'hFFF;
         lcrc_err_q    <= 1'b0;
         ack_slot_q[0] <= '0;
