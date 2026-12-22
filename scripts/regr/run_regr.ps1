@@ -85,7 +85,7 @@ foreach ($n in @(
     "smoke_link_reversed_x4", "smoke_hot_reset_gen2_x4", "smoke_disabled_gen2_x4",
     "smoke_hot_reset_late_gen2_x4", "smoke_disabled_late_gen2_x4", "smoke_disabled_ei_exit_gen2_x4",
     "smoke_dl_lcrc_err_gen2_x4", "smoke_dl_end_pad_gen2_x4", "smoke_dl_nullify_gen2_x4", "smoke_err_msg_cor_gen2_x4", "smoke_malformed_len_gen2_x4", "smoke_dl_seq_dup_gen2_x4", "smoke_dl_nak_rx_gen2_x4",
-    "smoke_dl_ack_lost_gen2_x4", "smoke_dl_replay_roll_gen2_x4", "smoke_dl_ack_stale_gen2_x4", "smoke_dl_nak_own_gen2_x4",
+    "smoke_dl_ack_lost_gen2_x4", "smoke_dl_retry_full_gen2_x4", "smoke_dl_replay_roll_gen2_x4", "smoke_dl_ack_stale_gen2_x4", "smoke_dl_nak_own_gen2_x4",
     "smoke_lane_skew_gen2_x4", "smoke_polarity_gen2_x4", "smoke_skp_eb_gen2_x4",
     "smoke_credit_starve_gen2_x4",
     "smoke_backpressure_gen2_x4",

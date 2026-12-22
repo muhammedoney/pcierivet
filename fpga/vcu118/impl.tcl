@@ -49,6 +49,10 @@ if {[catch {set_property strategy $impl_strat $impl} err]} {
   puts "WARN: falling back to Performance_Explore"
   set_property strategy Performance_Explore $impl
 }
+if {!$gen4} {
+  source [file join $script_dir route_margin.tcl]
+  rivet_route_margin $impl
+}
 
 reset_run synth_1
 launch_runs impl_1 -to_step write_bitstream -jobs 8

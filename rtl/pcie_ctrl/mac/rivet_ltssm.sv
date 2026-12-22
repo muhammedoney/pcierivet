@@ -360,6 +360,66 @@ module rivet_ltssm #(
   wire rx_disable   = saw_any_ts && rx_train_ctrl_i[RIVET_TS_TC_DISABLE];
   wire ts1_any      = ts1_pad_any_i || ts1_link_any_i || ts1_lane_any_i;
 
+  // Ordered set a state asks for. os_req_c in the state machine is the
+  // reference; this repeats it from the next state, so the request reaches
+  // rivet_mac_os_tx from registers in the same cycle. A Downstream Port in
+  // Disabled also looks at link_disable_req_i and keeps the decode.
+  function automatic rivet_mac_os_type_e os_req_of(input rivet_ltssm_state_e st,
+                                                   input logic speed_ei,
+                                                   input logic l0s_exit,
+                                                   input logic exit_eios,
+                                                   input logic dis_ts);
+    unique case (st)
+      RIVET_LTSSM_POLLING_ACTIVE,
+      RIVET_LTSSM_CFG_LINKWIDTH_START,
+      RIVET_LTSSM_CFG_LINKWIDTH_ACCEPT,
+      RIVET_LTSSM_CFG_LANENUM_WAIT,
+      RIVET_LTSSM_CFG_LANENUM_ACCEPT,
+      RIVET_LTSSM_RECOVERY_RCVRLOCK,
+      RIVET_LTSSM_RCVRY_EQ0,
+      RIVET_LTSSM_RCVRY_EQ1,
+      RIVET_LTSSM_RCVRY_EQ2,
+      RIVET_LTSSM_RCVRY_EQ3:       return RIVET_MAC_OS_TS1;
+      RIVET_LTSSM_POLLING_CONFIGURATION,
+      RIVET_LTSSM_CFG_COMPLETE,
+      RIVET_LTSSM_RECOVERY_RCVRCFG: return RIVET_MAC_OS_TS2;
+      RIVET_LTSSM_CFG_IDLE,
+      RIVET_LTSSM_L0,
+      RIVET_LTSSM_RECOVERY_IDLE,
+      RIVET_LTSSM_LOOPBACK_ENTRY,
+      RIVET_LTSSM_LOOPBACK_ACTIVE: return RIVET_MAC_OS_IDLE;
+      RIVET_LTSSM_L1_ENTRY:        return RIVET_MAC_OS_EIOS;
+      RIVET_LTSSM_TX_L0S:
+        return speed_ei ? RIVET_MAC_OS_NONE
+                        : (l0s_exit ? RIVET_MAC_OS_FTS : RIVET_MAC_OS_EIOS);
+      RIVET_LTSSM_RECOVERY_SPEED:
+        return speed_ei ? RIVET_MAC_OS_NONE : RIVET_MAC_OS_EIOS;
+      RIVET_LTSSM_HOT_RESET:
+        return exit_eios ? RIVET_MAC_OS_EIOS : RIVET_MAC_OS_TS1;
+      RIVET_LTSSM_DISABLED:
+        return !dis_ts ? RIVET_MAC_OS_TS1
+                       : (speed_ei ? RIVET_MAC_OS_NONE : RIVET_MAC_OS_EIOS);
+      default:                     return RIVET_MAC_OS_NONE;
+    endcase
+  endfunction
+
+  rivet_mac_os_type_e os_req_c, os_req_d, os_req_q;
+  logic               os_req_valid_q;
+  wire                os_req_live = IS_DOWNSTREAM && (state_q == RIVET_LTSSM_DISABLED);
+
+  assign os_req_d       = os_req_of(state_d, speed_ei_d, l0s_exit_d, exit_eios_d, dis_ts_d);
+  assign os_req_o       = os_req_live ? os_req_c : os_req_q;
+  assign os_req_valid_o = os_req_live ? (os_req_c != RIVET_MAC_OS_NONE) : os_req_valid_q;
+
+`ifndef SYNTHESIS
+  always_ff @(posedge pclk_i) begin
+    if (rst_ni && ((os_req_o != os_req_c) ||
+                   (os_req_valid_o != (os_req_c != RIVET_MAC_OS_NONE))))
+      $error("rivet_ltssm: registered ordered-set request %0d, state asks for %0d",
+             os_req_o, os_req_c);
+  end
+`endif
+
   // ---------------------------------------------------------------------------
   // Next state and outputs
   // ---------------------------------------------------------------------------
@@ -405,7 +465,7 @@ module rivet_ltssm #(
     tx_hot_reset_d  = tx_hot_reset_q;
     tx_disable_d    = tx_disable_q;
 
-    os_req_o           = RIVET_MAC_OS_NONE;
+    os_req_c           = RIVET_MAC_OS_NONE;
     txdetectrx_o       = 1'b0;
     powerdown_o        = RIVET_PIPE_P0;
     as_mac_in_detect_o = 1'b0;
@@ -482,7 +542,7 @@ module rivet_ltssm #(
 
       // --------------------------------------------------------------- Polling
       RIVET_LTSSM_POLLING_ACTIVE: begin
-        os_req_o = RIVET_MAC_OS_TS1; // Link and Lane numbers = PAD
+        os_req_c = RIVET_MAC_OS_TS1; // Link and Lane numbers = PAD
 
         // Eight consecutive TS1 or TS2 with Link and Lane = PAD. A Gen3/4
         // partner (PG213 Endpoint) leaves Polling.Active after a few
@@ -501,7 +561,7 @@ module rivet_ltssm #(
       end
 
       RIVET_LTSSM_POLLING_CONFIGURATION: begin
-        os_req_o = RIVET_MAC_OS_TS2; // Link and Lane numbers = PAD
+        os_req_c = RIVET_MAC_OS_TS2; // Link and Lane numbers = PAD
 
         // Receiver polarity inversion is decided here.
         rxpolarity_d = rxpolarity_q | polarity_inverted_i;
@@ -519,7 +579,7 @@ module rivet_ltssm #(
 
       // --------------------------------------------------------- Configuration
       RIVET_LTSSM_CFG_LINKWIDTH_START: begin
-        os_req_o = RIVET_MAC_OS_TS1;
+        os_req_c = RIVET_MAC_OS_TS1;
 
         if (IS_DOWNSTREAM) begin
           // Downstream Port: offer a Link number with Lane# still PAD.
@@ -553,7 +613,7 @@ module rivet_ltssm #(
       end
 
       RIVET_LTSSM_CFG_LINKWIDTH_ACCEPT: begin
-        os_req_o = RIVET_MAC_OS_TS1;
+        os_req_c = RIVET_MAC_OS_TS1;
 
         if (IS_DOWNSTREAM) begin
           // Downstream Port: assign sequential Lane numbers on enabled Lanes.
@@ -595,7 +655,7 @@ module rivet_ltssm #(
       end
 
       RIVET_LTSSM_CFG_LANENUM_WAIT: begin
-        os_req_o = RIVET_MAC_OS_TS1;
+        os_req_c = RIVET_MAC_OS_TS1;
 
         // ts2_cfg: peer reached Complete first; numbers still latch in os_rx.
         if (lane_num_match && (ts1_lane_all_i || ts2_cfg_all_i)) begin
@@ -618,7 +678,7 @@ module rivet_ltssm #(
       end
 
       RIVET_LTSSM_CFG_LANENUM_ACCEPT: begin
-        os_req_o = RIVET_MAC_OS_TS1;
+        os_req_c = RIVET_MAC_OS_TS1;
 
         // Only act on fresh evidence, so a mismatch cannot ping-pong with
         // Lanenum.Wait at zero delay and reload the timeout forever.
@@ -637,7 +697,7 @@ module rivet_ltssm #(
       end
 
       RIVET_LTSSM_CFG_COMPLETE: begin
-        os_req_o = RIVET_MAC_OS_TS2;
+        os_req_c = RIVET_MAC_OS_TS2;
 
         if (ts2_cfg_any_i) begin
           rx_seen_d     = 1'b1;
@@ -653,7 +713,7 @@ module rivet_ltssm #(
       end
 
       RIVET_LTSSM_CFG_IDLE: begin
-        os_req_o  = RIVET_MAC_OS_IDLE;
+        os_req_c  = RIVET_MAC_OS_IDLE;
         link_up_d = 1'b1; // LinkUp is set here, not on L0 entry (Base §4.2.6.3.6)
 
         // docs/ltssm.xlsx Transition #19 / §4.2.6.3.6:
@@ -681,7 +741,7 @@ module rivet_ltssm #(
 
       // -------------------------------------------------------------------- L0
       RIVET_LTSSM_L0: begin
-        os_req_o         = RIVET_MAC_OS_IDLE; // DLL payload arrives with the DLL
+        os_req_c         = RIVET_MAC_OS_IDLE; // DLL payload arrives with the DLL
         as_mac_in_L0_o   = 1'b1;
         speed_chg_done_d = 1'b0;
         speed_ei_d       = 1'b0;
@@ -721,12 +781,12 @@ module rivet_ltssm #(
       RIVET_LTSSM_TX_L0S: begin
         if (!speed_ei_q && !l0s_exit_q) begin
           // Enter: EIOS, then Electrical Idle.
-          os_req_o = RIVET_MAC_OS_EIOS;
+          os_req_c = RIVET_MAC_OS_EIOS;
           if (os_sent_cnt_i >= 12'd2)
             speed_ei_d = 1'b1;
         end else if (speed_ei_q) begin
           // Idle: TX in EI until the request drops.
-          os_req_o    = RIVET_MAC_OS_NONE;
+          os_req_c    = RIVET_MAC_OS_NONE;
           powerdown_o = RIVET_PIPE_P0S;
           if (!aspm_l0s_req_i) begin
             speed_ei_d = 1'b0;
@@ -734,7 +794,7 @@ module rivet_ltssm #(
           end
         end else begin
           // Exit: FTS, then L0.
-          os_req_o = RIVET_MAC_OS_FTS;
+          os_req_c = RIVET_MAC_OS_FTS;
           if (os_sent_cnt_i >= l0s_fts_count)
             state_d = RIVET_LTSSM_L0;
         end
@@ -745,7 +805,7 @@ module rivet_ltssm #(
       // ends the state: L1 to Recovery, L2/L3 Ready to Detect (the platform
       // powered back on). PCLK keeps running: P2 is not used.
       RIVET_LTSSM_L1_ENTRY: begin
-        os_req_o   = RIVET_MAC_OS_EIOS;
+        os_req_c   = RIVET_MAC_OS_EIOS;
         l1_rx_ei_d = 1'b0;
         if (os_sent_cnt_i >= 12'd2) begin
           speed_ei_d = 1'b1;
@@ -754,7 +814,7 @@ module rivet_ltssm #(
       end
 
       RIVET_LTSSM_L1_IDLE, RIVET_LTSSM_L2_IDLE: begin
-        os_req_o    = RIVET_MAC_OS_NONE;
+        os_req_c    = RIVET_MAC_OS_NONE;
         powerdown_o = RIVET_PIPE_P1;
         // ASPM L1 (bench only: the request is tied off in the MAC) ends when
         // the request drops, retraining through Detect.
@@ -774,7 +834,7 @@ module rivet_ltssm #(
       // Speed change requires both sides to set TS rate-ID bit 7 (Gen1→Gen2, or
       // Gen2→Gen1 downshift); at most one change per Recovery visit.
       RIVET_LTSSM_RECOVERY_RCVRLOCK: begin
-        os_req_o    = RIVET_MAC_OS_TS1;
+        os_req_c    = RIVET_MAC_OS_TS1;
         link_pad_d  = 1'b0;
         lane_pad_d  = 1'b0;
         speed_ei_d  = 1'b0;
@@ -803,7 +863,7 @@ module rivet_ltssm #(
       end
 
       RIVET_LTSSM_RECOVERY_RCVRCFG: begin
-        os_req_o   = RIVET_MAC_OS_TS2;
+        os_req_c   = RIVET_MAC_OS_TS2;
         link_pad_d = 1'b0;
         lane_pad_d = 1'b0;
         if (ts2_cfg_any_i || ts2_pad_any_i)
@@ -832,7 +892,7 @@ module rivet_ltssm #(
       RIVET_LTSSM_RECOVERY_SPEED: begin
         // Send EIOS, then Electrical Idle + PIPE rate change; PhyStatus → RcvrLock.
         if (!speed_ei_q) begin
-          os_req_o = RIVET_MAC_OS_EIOS;
+          os_req_c = RIVET_MAC_OS_EIOS;
           if (os_sent_cnt_i >= 12'd2) begin
             speed_ei_d = 1'b1;
             // Gen3 → 16.0 GT/s, else Gen2 → 8.0 GT/s; at 8.0 or 16.0 GT/s
@@ -853,7 +913,7 @@ module rivet_ltssm #(
             spd_same_d = (rate_d == rate_q);
           end
         end else begin
-          os_req_o  = RIVET_MAC_OS_NONE;
+          os_req_c  = RIVET_MAC_OS_NONE;
           phy_ack_d = phy_ack_q | (phystatus_i & lane_en_q);
           // A PHY reports a rate change on PhyStatus; at the same rate
           // there is none to wait for.
@@ -867,7 +927,7 @@ module rivet_ltssm #(
       end
 
       RIVET_LTSSM_RECOVERY_IDLE: begin
-        os_req_o = RIVET_MAC_OS_IDLE;
+        os_req_c = RIVET_MAC_OS_IDLE;
         if (idle_all_i)
           idle_rx_ok_d = 1'b1;
         if (idle_sym_any_i && !rx_seen_q)
@@ -892,7 +952,7 @@ module rivet_ltssm #(
       // transmitting the bit while hot_reset_req_i is high, then leaves once
       // the timer has also expired.
       RIVET_LTSSM_HOT_RESET: begin
-        os_req_o        = RIVET_MAC_OS_TS1;
+        os_req_c        = RIVET_MAC_OS_TS1;
         tx_train_ctrl_o = 8'h01 << RIVET_TS_TC_HOT_RESET;
         link_pad_d      = 1'b0;
         lane_pad_d      = 1'b0;
@@ -902,7 +962,7 @@ module rivet_ltssm #(
         exit_eios_d = exit_eios_q ||
                       (IS_DOWNSTREAM ? (!hot_reset_req_i && timer_expired) : timer_expired);
         if (exit_eios_q) begin
-          os_req_o        = RIVET_MAC_OS_EIOS;
+          os_req_c        = RIVET_MAC_OS_EIOS;
           tx_train_ctrl_o = 8'h00;
           if (os_sent_cnt_i >= 12'd2)
             state_d = RIVET_LTSSM_DETECT_QUIET;
@@ -923,17 +983,17 @@ module rivet_ltssm #(
         if (!IS_DOWNSTREAM)
           tx_train_ctrl_o[RIVET_TS_TC_DISABLE] = 1'b1;
         if (IS_DOWNSTREAM && link_disable_req_i) begin
-          os_req_o = RIVET_MAC_OS_TS1;
+          os_req_c = RIVET_MAC_OS_TS1;
         end else if (!IS_DOWNSTREAM && !dis_ts_q) begin
-          os_req_o = RIVET_MAC_OS_TS1;
+          os_req_c = RIVET_MAC_OS_TS1;
           if (os_sent_cnt_i >= 12'd16)
             dis_ts_d = 1'b1;
         end else if (!speed_ei_q) begin
-          os_req_o = RIVET_MAC_OS_EIOS;
+          os_req_c = RIVET_MAC_OS_EIOS;
           if (os_sent_cnt_i >= 12'd2)
             speed_ei_d = 1'b1;
         end else begin
-          os_req_o    = RIVET_MAC_OS_NONE;
+          os_req_c    = RIVET_MAC_OS_NONE;
           powerdown_o = RIVET_PIPE_P1;
         end
         // Upstream: once this side is idle and the receiver has gone
@@ -956,7 +1016,7 @@ module rivet_ltssm #(
       // Upstream (EP, USP) is the slave and waits for the partner.
       // Downstream (RC, DSP) is the master and transmits 8'h0A / preset 1.
       RIVET_LTSSM_RCVRY_EQ0: begin
-        os_req_o   = RIVET_MAC_OS_TS1;
+        os_req_c   = RIVET_MAC_OS_TS1;
         link_pad_d = 1'b0;
         lane_pad_d = 1'b0;
         speed_ei_d = 1'b0;
@@ -981,7 +1041,7 @@ module rivet_ltssm #(
       end
 
       RIVET_LTSSM_RCVRY_EQ1: begin
-        os_req_o   = RIVET_MAC_OS_TS1;
+        os_req_c   = RIVET_MAC_OS_TS1;
         link_pad_d = 1'b0;
         lane_pad_d = 1'b0;
         if (IS_DOWNSTREAM) begin
@@ -996,7 +1056,7 @@ module rivet_ltssm #(
       end
 
       RIVET_LTSSM_RCVRY_EQ2: begin
-        os_req_o   = RIVET_MAC_OS_TS1;
+        os_req_c   = RIVET_MAC_OS_TS1;
         link_pad_d = 1'b0;
         lane_pad_d = 1'b0;
         if (IS_DOWNSTREAM) begin
@@ -1011,7 +1071,7 @@ module rivet_ltssm #(
       end
 
       RIVET_LTSSM_RCVRY_EQ3: begin
-        os_req_o   = RIVET_MAC_OS_TS1;
+        os_req_c   = RIVET_MAC_OS_TS1;
         link_pad_d = 1'b0;
         lane_pad_d = 1'b0;
         if (os_sent_cnt_i >= 12'd1)
@@ -1027,20 +1087,20 @@ module rivet_ltssm #(
       // its Electrical Idle, ends it: Loopback.Exit keeps the transmitter
       // idle for 2 ms, then Detect.
       RIVET_LTSSM_LOOPBACK_ENTRY: begin
-        os_req_o  = RIVET_MAC_OS_IDLE;
+        os_req_c  = RIVET_MAC_OS_IDLE;
         link_up_d = 1'b0;
         state_d   = RIVET_LTSSM_LOOPBACK_ACTIVE;
       end
 
       RIVET_LTSSM_LOOPBACK_ACTIVE: begin
-        os_req_o  = RIVET_MAC_OS_IDLE;
+        os_req_c  = RIVET_MAC_OS_IDLE;
         link_up_d = 1'b0;
         if ((rxelecidle_i & lane_en_q) == lane_en_q)
           state_d = RIVET_LTSSM_LOOPBACK_EXIT;
       end
 
       RIVET_LTSSM_LOOPBACK_EXIT: begin
-        os_req_o  = RIVET_MAC_OS_NONE;
+        os_req_c  = RIVET_MAC_OS_NONE;
         link_up_d = 1'b0;
         if (timer_expired)
           state_d = RIVET_LTSSM_DETECT_QUIET;
@@ -1174,6 +1234,8 @@ module rivet_ltssm #(
       tx_disable_q    <= 1'b0;
       accept_dll_tlp_q <= 1'b0;
       in_detect_q     <= 1'b1;
+      os_req_q        <= RIVET_MAC_OS_NONE;
+      os_req_valid_q  <= 1'b0;
     end else begin
       state_q         <= state_d;
       lane_en_q       <= lane_en_d;
@@ -1216,6 +1278,8 @@ module rivet_ltssm #(
       tx_hot_reset_q  <= tx_hot_reset_d;
       tx_disable_q    <= tx_disable_d;
       accept_dll_tlp_q <= (state_d == RIVET_LTSSM_L0);
+      os_req_q        <= os_req_d;
+      os_req_valid_q  <= (os_req_d != RIVET_MAC_OS_NONE);
       in_detect_q     <= (state_d == RIVET_LTSSM_DETECT_QUIET) ||
                          (state_d == RIVET_LTSSM_DETECT_ACTIVE);
     end
@@ -1234,7 +1298,6 @@ module rivet_ltssm #(
   assign ltssm_state_o  = state_q;
   assign link_up_o      = link_up_q;
   assign lane_en_o      = lane_en_q;
-  assign os_req_valid_o = (os_req_o != RIVET_MAC_OS_NONE);
 
   // Transmitter is in Electrical Idle through Detect, unused Lanes, and
   // Recovery.Speed after EIOS (PIPE rate-change window).

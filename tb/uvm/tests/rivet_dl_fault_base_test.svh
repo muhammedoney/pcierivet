@@ -9,6 +9,8 @@ class rivet_dl_fault_base_test extends rivet_base_test;
   rivet_dl_fault_vseq::fault_e fault = rivet_dl_fault_vseq::F_LCRC;
   int unsigned ack_drop = 2;
   int unsigned roll_n   = 1;
+  int unsigned burst_n  = 8;
+  int unsigned burst_dw = 16;
   bit          expect_replay = 1;
   bit          err_msg_en    = 0;  // enable the error Messages in Device Control
   rivet_dl_fault_vseq vseq;
@@ -54,6 +56,8 @@ class rivet_dl_fault_base_test extends rivet_base_test;
     vseq.fault    = fault;
     vseq.ack_drop = ack_drop;
     vseq.roll_n   = roll_n;
+    vseq.burst_n  = burst_n;
+    vseq.burst_dw = burst_dw;
     vseq.expect_replay = expect_replay;
     vseq.err_msg_en    = err_msg_en;
     fork

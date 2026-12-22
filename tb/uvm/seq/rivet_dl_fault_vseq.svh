@@ -24,7 +24,7 @@ class rivet_dl_fault_vseq extends uvm_sequence;
   int unsigned watchdog_cycles  = 200_000;
   int unsigned fc_settle_cycles = 40_000;
   int unsigned post_cycles      = 4_000;
-  int unsigned burst_n          = 8;
+  int unsigned burst_n          = 8;   // more than 16 fills the DUT's retry buffer
   int unsigned burst_dw         = 16;
   int unsigned ack_drop         = 2;
   int unsigned roll_n           = 1;   // F_REPLAY_ROLL: retrains to withhold ACKs through

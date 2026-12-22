@@ -134,6 +134,9 @@ module rivet_dll #(
   logic                           cap_ex_v;
   logic [63:0]                    cap_ex0, cap_ex1;
   logic                           rep_full, rep_empty;
+  logic                           rep_start_hold;  // every retry slot is taken
+  logic                           tl_open_q;       // the transmitter is inside a TLP from the TL
+  logic                           tlp_start_q;     // it took a TLP's first word
   logic [15:0]                    rep_occ;
 
   logic        ack_to_buf;
@@ -537,6 +540,16 @@ module rivet_dll #(
     end
   end
 
+  always_ff @(posedge pclk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      tl_open_q   <= 1'b0;
+      tlp_start_q <= 1'b0;
+    end else begin
+      if (whole_tx_v && whole_tx_r) tl_open_q <= !whole_tx_last;
+      tlp_start_q <= whole_tx_v && whole_tx_r && !tl_open_q;
+    end
+  end
+
   rivet_dll_replay #(
     .TLP_SLOTS  (REPLAY_TLP_SLOTS),
     .SLOT_BYTES (REPLAY_SLOT_BYTES)
@@ -555,6 +568,8 @@ module rivet_dll #(
     .cap_ex_valid_i  (cap_ex_v),
     .cap_ex0_i       (cap_ex0),
     .cap_ex1_i       (cap_ex1),
+    .tlp_start_i     (tlp_start_q),
+    .start_hold_o    (rep_start_hold),
     .ack_valid_i     (ack_to_buf || nak_pulse),  // a Nak acknowledges up to its number too
     .ack_seq_i       (ack_seq_to_buf),
     .replay_start_i  (rep_start),
@@ -770,7 +785,8 @@ module rivet_dll #(
         .clk_i           (pclk_i),
         .rst_ni          (rst_ni),
         .clear_i         (clear_replay),
-        .enable_i        ((tlp_tx_en || clear_replay) && !rep_full && !rep_active && !replay_req),
+        .enable_i        ((tlp_tx_en || clear_replay) && !rep_active && !replay_req &&
+                          (tl_open_q || !(replay_pend_q || rep_start_hold))),
         .replay_en_i     (rep_active),
         .tl_valid_i      (whole_tx_v),
         .tl_ready_o      (whole_tx_r),
@@ -811,11 +827,12 @@ module rivet_dll #(
         .clk_i           (pclk_i),
         .rst_ni          (rst_ni),
         .clear_i         (clear_replay),
-        .enable_i        ((tlp_tx_en || clear_replay) && !rep_full && !rep_active),
+        .enable_i        ((tlp_tx_en || clear_replay) && !rep_active),
         // Between TLPs only: replay_req carries the same-cycle Ack compare,
         // too late for TL ready at 4 ns. The registered pending flag holds
         // new TLPs back; an open one finishes so its frame never pauses.
-        .start_hold_i    (replay_pend_q),
+        // The same when every retry slot is taken.
+        .start_hold_i    (replay_pend_q || rep_start_hold),
         .replay_en_i     (rep_active),
         .tl_valid_i      (whole_tx_v),
         .tl_ready_o      (whole_tx_r),

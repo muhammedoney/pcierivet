@@ -27,6 +27,13 @@ module rivet_dll_replay #(
   input  logic [11:0] cap_seq_i,
   input  logic [15:0] cap_len_i,
 
+  // Slot reservation: a pulse for each TLP the transmitter has started, up to
+  // one cycle after its first word. start_hold_o then stops the next TLP
+  // while the slots are taken, so a TLP that has started always finds its
+  // slot free and its frame never waits for the buffer.
+  input  logic        tlp_start_i = 1'b0,
+  output logic        start_hold_o,
+
   input  logic        ack_valid_i,
   input  logic [11:0] ack_seq_i,
 
@@ -70,6 +77,8 @@ module rivet_dll_replay #(
   logic [WORD_W-1:0] wr_word_q;
   logic [15:0]       count_q;
   logic              full_q;
+  logic [15:0]       resv_q;   // TLPs held plus TLPs started and not yet stored
+  logic              start_hold_q;
   logic              replay_active_q;
   logic              replay_done_q;
   logic              replay_valid_q;
@@ -104,6 +113,7 @@ module rivet_dll_replay #(
   assign ack_all_o   = ack_valid_i && (count_q != 16'd0) && !filling_q &&
                        seq_acked(seq_q[wr_q - 1'b1], ack_seq_i);
   assign full_o      = full_q;
+  assign start_hold_o = start_hold_q;
   assign empty_o     = (count_q == 16'd0);
   assign occupancy_o = count_q;
   assign cap_ready_o = !replay_active_q && (filling_q || !full_q);
@@ -148,6 +158,8 @@ module rivet_dll_replay #(
       rd_q            <= '0;
       count_q         <= '0;
       full_q          <= 1'b0;
+      resv_q          <= '0;
+      start_hold_q    <= 1'b0;
       replay_idx_q    <= '0;
       replay_active_q <= 1'b0;
       replay_done_q   <= 1'b0;
@@ -167,6 +179,8 @@ module rivet_dll_replay #(
       rd_q            <= '0;
       count_q         <= '0;
       full_q          <= 1'b0;
+      resv_q          <= '0;
+      start_hold_q    <= 1'b0;
       replay_idx_q    <= '0;
       replay_active_q <= 1'b0;
       replay_done_q   <= 1'b0;
@@ -180,6 +194,7 @@ module rivet_dll_replay #(
       logic [11:0]      ack_seq_d;
       logic             purge_d;
       logic [15:0]      count_d;
+      logic [15:0]      resv_d;
       wr_we_q    <= {cap_fire && cap_ex_valid_i, cap_fire && cap_ex_valid_i,
                      cap_fire && cap_hi_valid_i, cap_fire};
       wr_waddr_q <= word_waddr;
@@ -188,6 +203,7 @@ module rivet_dll_replay #(
       ack_hold_d = ack_hold_q;
       ack_seq_d  = ack_seq_q;
       count_d    = count_q;
+      resv_d     = resv_q + 16'(tlp_start_i);
       if (ack_valid_i) begin
         ack_hold_d = 1'b1;
         ack_seq_d  = ack_seq_i;
@@ -218,6 +234,8 @@ module rivet_dll_replay #(
         valid_q[rd_q] <= 1'b0;
         rd_q          <= rd_next;
         count_d       = count_q - 16'd1;
+        if (resv_q != 16'd0)
+          resv_d      = resv_d - 16'd1;
         if ((count_q == 16'd1) || !valid_q[rd_next] ||
             !seq_acked(seq_q[rd_next], ack_seq_eff))
           ack_hold_d = 1'b0;
@@ -226,6 +244,10 @@ module rivet_dll_replay #(
       end
       count_q    <= count_d;
       full_q     <= (count_d == TLP_SLOTS[15:0]);
+      // One slot early: a TLP may start in the cycle tlp_start_i reports the
+      // one before it, and is not counted here yet.
+      resv_q       <= resv_d;
+      start_hold_q <= (resv_d >= 16'(TLP_SLOTS - 1));
       ack_hold_q <= ack_hold_d;
       ack_seq_q  <= ack_seq_d;
 
@@ -260,5 +282,13 @@ module rivet_dll_replay #(
       end
     end
   end
+
+`ifndef SYNTHESIS
+  // A TLP the transmitter has started always finds its slot free
+  // (start_hold_o): waiting here would leave a gap inside its frame.
+  always @(posedge clk_i)
+    if (rst_ni && !clear_i && cap_valid_i && !filling_q && full_q && !replay_active_q)
+      $error("rivet_dll_replay: a started TLP finds the retry buffer full");
+`endif
 
 endmodule : rivet_dll_replay

@@ -73,7 +73,9 @@ Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per
 
 `scripts\sim_dll_tlp_rx.ps1` (Verilator) is a random unit test of the DLL TLP receiver against an independent model: bad LCRC, duplicate and skipped sequence numbers, PHY errors, EDB, oversize frames, frames cut off with no end, and backpressure. It covers three receiver bugs found while closing timing: a withdrawn completion could take the last beat of the TLP before it, a frame cut off by link down could be continued by the next frame, and a cut-off oversize frame cost the next good one a Nak.
 
-Latest gate-level result (2026-12-22): 110 of 110 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set.
+`scripts\sim_dll_retry_full.ps1` (Verilator) runs two DLLs against each other with Acks that come late or not at all, until the 16-TLP retry buffer is full, for the 64-, 128- and 256-bit transmitters. A TLP must never pause between its first and last beat, and lost Acks must end in a replay. It covers a fault that needed a slow link partner: the buffer reported full on the first word of its 16th TLP, which cut that TLP off on the wire, and with its Acks lost the transmitter never went idle to replay. A slot is now reserved when a TLP starts, and only new TLPs wait. `smoke_dl_retry_full_gen2_x4` checks the same at the full controller.
+
+Latest gate-level result (2026-12-22): 111 of 111 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set.
 
 ### Board netlist against the PG213 Root Port
 
@@ -81,7 +83,7 @@ Latest gate-level result (2026-12-22): 110 of 110 pass, the same tests as the RT
 
 The test, `rivet_board_test0` in `tb/bfm/pg213_ep/rtl/tests.vh`, runs after the bench's Class A check. It enumerates the endpoint, writes and reads back one DW of BAR0 (32-bit, 64 KiB), and reads the debug page ID at BAR0 + `0x8000`. The bench presses CPU_RESET (SW9) once at power-up, while PERST# is low. The debug page resets only from that button. In the RTL run its registers would otherwise stay X, while FPGA flops, and so the netlist, start at 0.
 
-Latest result (2026-12-22, on the RTL of the strategy sweep below): post-route WNS +0.087 ns, WHS +0.010 ns. Link up to L0, Class A PASS, BAR0 readback `0f96c35a`, debug ID `52495654`, `PASS - Test Completed Successfully`. The Root Port's stock system check also prints two `TEST FAIL` lines: Max Link Speed and Device/Vendor ID. Both compare against the AMD sample endpoint's values, not Rivet's, so they are expected. Class C and D (endpoint-initiated requests) are waived because the lab shell has no bus-master application. UVM and the RTL PG213 flow cover them.
+Latest result (2026-12-22, on the RTL of the strategy sweep below): post-route WNS +0.178 ns, WHS +0.011 ns. Link up to L0, Class A PASS, BAR0 readback `0f96c35a`, debug ID `52495654`, `PASS - Test Completed Successfully`. The Root Port's stock system check also prints two `TEST FAIL` lines: Max Link Speed and Device/Vendor ID. Both compare against the AMD sample endpoint's values, not Rivet's, so they are expected. Class C and D (endpoint-initiated requests) are waived because the lab shell has no bus-master application. UVM and the RTL PG213 flow cover them.
 
 Differences between the simulated board top (`rivet_vcu118_ep_bfm`) and the lab top (`rivet_vcu118_ep`):
 
@@ -103,26 +105,30 @@ Latest result (2026-12-22): **meets the bar** on every strategy.
 
 | Strategy | WNS (ns) | TNS (ns) | WHS (ns) | Meets bar |
 |---|---|---|---|---|
-| Vivado Implementation Defaults | +0.241 | 0 | +0.011 | yes |
-| Performance_Explore | +0.161 | 0 | +0.011 | yes |
-| Performance_ExtraTimingOpt | +0.193 | 0 | +0.012 | yes |
-| Performance_NetDelay_high | +0.103 | 0 | +0.011 | yes |
-| Congestion_SpreadLogic_high | +0.195 | 0 | +0.011 | yes |
+| Vivado Implementation Defaults | +0.261 | 0 | +0.010 | yes |
+| Performance_Explore | +0.253 | 0 | +0.011 | yes |
+| Performance_ExtraTimingOpt | +0.260 | 0 | +0.010 | yes |
+| Performance_NetDelay_high | +0.200 | 0 | +0.010 | yes |
+| Congestion_SpreadLogic_high | +0.235 | 0 | +0.010 | yes |
 
-The first sweep (2026-12-21) failed the bar: no strategy had the margin, and the worst missed timing by 0.296 ns. The worst paths were in the 250 MHz PIPE clock, and these changes shortened them:
+The first sweep (2026-12-21) failed the bar: no strategy had the margin, and the worst missed timing by 0.296 ns. The worst paths were in the 250 MHz PIPE clock, and these changes fixed them and the ones that later sweeps found:
 
 | Path | Change | Effect on behavior |
 |---|---|---|
 | MAC receive deskew | The deskew window closes over two cycles, and COM ages are 3 bits instead of 8 | Lane deskew locks one PIPE clock later |
 | DLL x8 TLP receive | Playback tracks the last payload word instead of counting the bytes left, and a fixed byte join replaces the barrel shifter | None: same latency |
-| DLL x8 TLP transmit | The next beat is registered, and the LCRC of a continued frame and of a new frame are computed side by side | None |
+| DLL x8 TLP transmit | The next beat is registered, the LCRC of a continued frame and of a new frame are computed side by side, and the checks for room in the assembly buffer are registers | None |
 | DLL error report to the config space RAM | The Correctable Error event is registered | Status bits and ERR_COR are one PIPE clock later |
 | TL transmit credit check | Credit class and size are decoded before the register slice | None |
 | Ordered-set receive | The TS count compares are registers | None |
+| LTSSM ordered-set request | The request is a register, decoded from the next state | None |
+| Debug reset to the ILA dwell counters | Two registers carry the reset across the device | The counters leave reset two PIPE clocks later (lab image only) |
 
 Where a register now holds a value that used to be decoded in place, a simulation assertion compares it with the plain decode on every cycle.
 
-The tightest path left is in the ordered-set receiver (`u_os_rx/ge_ts1_lane_q`, 12 logic levels, +0.103 ns with `Performance_NetDelay_high`). That run clears the bar by 3 ps, so repeat the sweep after any change to the receive path.
+The last miss was a routing detour rather than logic. A reset register placed close to its load got 3.65 ns of wire, because the router lengthens wires to fix hold and may use any setup slack above zero to do it. The Gen2 builds therefore route with 0.150 ns of extra setup uncertainty and remove it before timing is measured (`fpga/vcu118/route_margin.tcl`). On the same placement, that raised the WNS of `Performance_NetDelay_high` from +0.040 ns to +0.200 ns and left WHS at +0.010 ns. The table shows slack against the real clock constraints.
+
+`Performance_NetDelay_high` has the least margin. Repeat the sweep after any RTL change.
 
 CDC and methodology review of the same build: no unwaived critical item.
 

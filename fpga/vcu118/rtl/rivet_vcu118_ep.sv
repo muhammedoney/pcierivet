@@ -466,12 +466,17 @@ module rivet_vcu118_ep #(
       assign ila_dl_event   = dl_event;
       assign ila_recov_cnt4 = dbg_cnt_recovery[4];
 
+      // The dwell counters sit next to the ILA, far from the debug page. Two
+      // plain registers carry the debug reset there; its net is all routing.
+      (* SHREG_EXTRACT = "NO" *) logic [1:0] ila_rst_q;
+      always_ff @(posedge pipe_clk) ila_rst_q <= {ila_rst_q[0], dbg_prst_q[3]};
+
       rivet_ltssm_dwell #(.LO(6'h02), .HI(6'h04), .W(24)) u_poll_dwell (
-        .clk_i (pipe_clk), .rst_ni (dbg_prst_q[3]), .ltssm_i (cfg_ltssm_state),
+        .clk_i (pipe_clk), .rst_ni (ila_rst_q[1]), .ltssm_i (cfg_ltssm_state),
         .cnt_o (ila_poll_dwell)
       );
       rivet_ltssm_dwell #(.LO(6'h05), .HI(6'h0A), .W(24)) u_cfg_dwell (
-        .clk_i (pipe_clk), .rst_ni (dbg_prst_q[3]), .ltssm_i (cfg_ltssm_state),
+        .clk_i (pipe_clk), .rst_ni (ila_rst_q[1]), .ltssm_i (cfg_ltssm_state),
         .cnt_o (ila_cfg_dwell)
       );
 

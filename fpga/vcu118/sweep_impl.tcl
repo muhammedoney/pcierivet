@@ -13,9 +13,14 @@
 #
 #   vivado -mode batch -source fpga/vcu118/sweep_impl.tcl
 #   vivado -mode batch -source fpga/vcu118/sweep_impl.tcl -tclargs Performance_Explore
+#   vivado -mode batch -source fpga/vcu118/sweep_impl.tcl -tclargs -reroute
 #
 # Run create_project.cmd first. Runs are named impl_sweep_<n> and replace any
 # earlier ones of that name; impl_1 (the bitstream run) is left alone.
+# Each run routes with margin to spare (route_margin.tcl); its timing is then
+# measured on the routed design with the real clock constraints. -reroute keeps
+# the placement of the existing runs and only repeats routing; use it when
+# neither the RTL nor anything before route_design has changed.
 
 set script_dir [file normalize [file dirname [info script]]]
 set repo_root  [file normalize [file join $script_dir .. ..]]
@@ -32,9 +37,15 @@ set strategies {
   Performance_NetDelay_high
   Congestion_SpreadLogic_high
 }
+set reroute 0
+if {[info exists argv] && [lindex $argv 0] eq "-reroute"} {
+  set reroute 1
+  set argv [lrange $argv 1 end]
+}
 if {[info exists argv] && [llength $argv] > 0} {
   set strategies $argv
 }
+source [file join $script_dir route_margin.tcl]
 
 if {![file exists $xpr]} {
   puts "ERROR: missing $xpr. Run create_project.cmd first."
@@ -71,10 +82,20 @@ set reviewed ""
 foreach s $strategies {
   incr n
   set run impl_sweep_$n
-  if {[llength [get_runs -quiet $run]] > 0} {
-    delete_runs $run
+  if {$reroute} {
+    set r [get_runs -quiet $run]
+    if {[llength $r] == 0 || [get_property STRATEGY $r] ne $s || [get_property NEEDS_REFRESH $r]} {
+      puts "ERROR: -reroute needs an up-to-date $run placed with $s"
+      exit 1
+    }
+    reset_run $run -from_step route_design
+  } else {
+    if {[llength [get_runs -quiet $run]] > 0} {
+      delete_runs $run
+    }
+    create_run $run -parent_run synth_1 -flow $flow -strategy $s
   }
-  create_run $run -parent_run synth_1 -flow $flow -strategy $s
+  rivet_route_margin [get_runs $run]
   launch_runs $run -to_step route_design -jobs 8
   catch {wait_on_run $run}
   set r [get_runs $run]
@@ -82,10 +103,9 @@ foreach s $strategies {
   if {[get_property PROGRESS $r] ne "100%"} {
     set wns NA; set tns NA; set whs NA; set ths NA; set ok 0
   } else {
-    set wns [get_property STATS.WNS $r]
-    set tns [get_property STATS.TNS $r]
-    set whs [get_property STATS.WHS $r]
-    set ths [get_property STATS.THS $r]
+    open_run $run -name sweep_$n
+    lassign [rivet_design_timing] wns tns whs ths
+    puts "SWEEP $n: recorded with the routing margin: WNS=[get_property STATS.WNS $r] WHS=[get_property STATS.WHS $r]"
     set ok [expr {$wns >= $wns_min && $whs >= $whs_min}]
   }
   if {$reviewed eq "" && $wns ne "NA"} {
@@ -94,11 +114,10 @@ foreach s $strategies {
   if {!$ok} {
     set all_ok 0
     if {$wns ne "NA"} {
-      open_run $run -name sweep_$n
       report_timing_summary -max_paths 20 -file [file join $out_dir impl_sweep_${n}_timing.rpt]
-      close_design
     }
   }
+  if {$wns ne "NA"} { close_design }
   set fh [open $csv a]
   puts $fh "\"$s\",\"$status\",$wns,$tns,$whs,$ths,[expr {$ok ? "yes" : "no"}]"
   close $fh

@@ -96,10 +96,13 @@ module rivet_dll_tlp_tx #(
   logic         live_cand_q, live_eop_q;
   logic [3:0]   live_n_q;
   logic         tl_ready_t, tl_ready_nt;
+  // Room for one more TL word, in acc and in the TLP's retry slot, if no live
+  // beat leaves (nt) or if it does (t). Registered like the live beat; not used
+  // while an LCRC is pending.
+  logic         room_nt_q, room_t_q;
   logic         lcrc_pend_q;
   logic [ACC_B*8-1:0] eff_acc;   // accumulator with a pending LCRC placed
   logic         third_frame;
-  logic [15:0]  room_add;
 
   assign next_tx_seq_o = next_seq_q;
   assign idle_o        = (state_q == ST_IDLE) && !cap_pend_q && (acc_n_q == 6'd0);
@@ -128,10 +131,6 @@ module rivet_dll_tlp_tx #(
                           beat_ready_i;
 
   assign cap_free = !cap_pend_q || cap_ready_i;
-
-  // A new packet needs 2 sequence bytes + an 8-byte beat + 4 LCRC bytes.
-  // An open packet needs at most one more beat and the LCRC.
-  assign room_add = pkt_q ? 16'd12 : 16'd14;
 
   typedef struct packed {
     logic       cand;
@@ -163,6 +162,21 @@ module rivet_dll_tlp_tx #(
     return r;
   endfunction
 
+  // {room if the live beat leaves, room if it does not}
+  // A new packet needs 2 sequence bytes + an 8-byte beat + 4 LCRC bytes.
+  // An open packet needs at most one more beat and the LCRC.
+  function automatic logic [1:0] room_calc(input logic [5:0] an,
+                                           input logic [3:0] n,
+                                           input logic       pkt,
+                                           input logic [15:0] pay);
+    logic [7:0] add;
+    logic       slot;
+    add  = pkt ? 8'd12 : 8'd14;
+    slot = (pay + {8'h0, add}) <= 16'(SLOT_BYTES);
+    return {slot && (({2'b0, 6'(an - {2'b0, n})} + add) <= 8'(ACC_B)),
+            slot && (({2'b0, an} + add) <= 8'(ACC_B))};
+  endfunction
+
   // The live beat from registers alone; cap_free, which depends on the retry
   // buffer's ready, only enables it.
   always_comb begin
@@ -179,11 +193,9 @@ module rivet_dll_tlp_tx #(
     logic tl_base;
     third_frame = !pkt_q && (eop2_n_q != 6'd0);
     tl_base     = enable_i && (pkt_q || !start_hold_i) && !replay_en_i && !start_rp && !lcrc_pend_q &&
-                  (state_q != ST_EMIT) && !third_frame &&
-                  ((pay_q + room_add) <= 16'(SLOT_BYTES));
-    tl_ready_nt = tl_base && (({2'b0, acc_n_q} + room_add[7:0]) <= 8'(ACC_B));
-    tl_ready_t  = tl_base &&
-                  (({2'b0, 6'(acc_n_q - {2'b0, live_n_c})} + room_add[7:0]) <= 8'(ACC_B));
+                  (state_q != ST_EMIT) && !third_frame;
+    tl_ready_nt = tl_base && room_nt_q;
+    tl_ready_t  = tl_base && room_t_q;
     tl_ready_o  = (live_v && beat_ready_i) ? tl_ready_t : tl_ready_nt;
   end
 
@@ -467,6 +479,8 @@ module rivet_dll_tlp_tx #(
       live_cand_q  <= 1'b0;
       live_n_q     <= '0;
       live_eop_q   <= 1'b0;
+      room_nt_q    <= 1'b1;
+      room_t_q     <= 1'b1;
     end else begin
       // Next state_q, acc_n_q, eop_n_q, lcrc_pend_q, for live_*_q.
       state_e       st_n;
@@ -475,6 +489,7 @@ module rivet_dll_tlp_tx #(
       live_r_t      lr;
       live_r_t      lr_live;   // the late-select branch's next live beat
       logic         in_live;
+      logic [1:0]   room_live; // and its room for a TL word
       logic [ACC_B*8-1:0] acc;
       logic [5:0]   an;
       logic [5:0]   eop_n;
@@ -525,6 +540,7 @@ module rivet_dll_tlp_tx #(
       lp_n     = lcrc_pend_q;
       in_live  = 1'b0;
       lr_live  = '0;
+      room_live = '0;
 
       if (cap_pend_q && cap_ready_i)
         cap_pend = 1'b0;
@@ -605,10 +621,15 @@ module rivet_dll_tlp_tx #(
           // it after the compares. ST_LIVE stands for both IDLE and LIVE: in
           // IDLE the accumulator is empty and there is no beat either way.
           begin
-            live_r_t lr_nt, lr_t;
+            live_r_t lr_nt, lr_t, nl_nt, nl_t;
             lr_nt = live_calc(ST_LIVE, s_nt.an, s_nt.eop_n, s_nt.lpend);
             lr_t  = live_calc(ST_LIVE, s_t.an,  s_t.eop_n,  s_t.lpend);
             lr_live = (live_v && beat_ready_i) ? lr_t : lr_nt;
+            // Leaves out a pending LCRC: TL ready is low while there is one.
+            nl_nt = live_calc(ST_LIVE, s_nt.an, s_nt.eop_n, 1'b0);
+            nl_t  = live_calc(ST_LIVE, s_t.an,  s_t.eop_n,  1'b0);
+            room_live = (live_v && beat_ready_i) ? room_calc(s_t.an,  nl_t.n,  s_t.pkt,  s_t.pay)
+                                                 : room_calc(s_nt.an, nl_nt.n, s_nt.pkt, s_nt.pay);
             in_live = 1'b1;
           end
           if (live_v && beat_ready_i)
@@ -677,6 +698,8 @@ module rivet_dll_tlp_tx #(
       live_cand_q <= lr.cand;
       live_n_q    <= lr.n;
       live_eop_q  <= lr.eop;
+      // ST_EMIT holds an empty accumulator and no open frame.
+      {room_t_q, room_nt_q} <= in_live ? room_live : room_calc(6'd0, 4'd0, 1'b0, pay_q);
       if (clear_i)
         next_seq_q <= '0;
     end
@@ -691,6 +714,9 @@ module rivet_dll_tlp_tx #(
       if ({live_cand_q, live_n_q, live_eop_q} !== {ref_lr.cand, ref_lr.n, ref_lr.eop})
         $error("rivet_dll_tlp_tx: live beat %0b/%0d/%0b != %0b/%0d/%0b from the registers",
                live_cand_q, live_n_q, live_eop_q, ref_lr.cand, ref_lr.n, ref_lr.eop);
+      if (!lcrc_pend_q && ({room_t_q, room_nt_q} !== room_calc(acc_n_q, live_n_q, pkt_q, pay_q)))
+        $error("rivet_dll_tlp_tx: room %0b/%0b != %0b from the registers",
+               room_t_q, room_nt_q, room_calc(acc_n_q, live_n_q, pkt_q, pay_q));
     end
 
   // The MAC frames a TLP from its first beat to its last with no idle

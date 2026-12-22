@@ -65,6 +65,8 @@ catch {
 if {[catch {set_property strategy Performance_Explore $impl} err]} {
   puts "WARN: impl strategy: $err"
 }
+source [file join $script_dir route_margin.tcl]
+rivet_route_margin $impl
 
 reset_run synth_1
 # Functional sim does not need a bitstream. Stop after route.
@@ -82,15 +84,13 @@ if {$prog ne "100%"} {
   exit 1
 }
 
-set wns [get_property STATS.WNS $impl]
-set tns [get_property STATS.TNS $impl]
-set whs [get_property STATS.WHS $impl]
+open_run impl_1
+lassign [rivet_design_timing] wns tns whs ths
 puts "WNS=$wns ns  TNS=$tns ns  WHS=$whs ns"
 if {$wns < 0.0} {
   puts "WARN: timing not met (WNS=$wns). Functional sim still exported."
 }
 
-open_run impl_1
 file mkdir $sim_dir
 write_verilog -force -mode funcsim $netlist_raw
 rivet_strip_phy_modules $netlist_raw $netlist

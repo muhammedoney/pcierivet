@@ -24,7 +24,9 @@ To build on another machine without cloning, `pack_transfer.cmd` (or `pack_trans
 
 ### Timing margin and CDC review
 
-`vivado -mode batch -source fpga/vcu118/sweep_impl.tcl` implements the Gen2 project with five strategies from one synthesis and writes `build/impl_sweep.csv`. It passes only if every strategy reaches WNS of at least +0.100 ns and WHS of at least 0. It also runs `report_cdc` and `report_methodology` on the first routed run and fails on any unwaived critical item. Waived items and their reasons are in `constraints/vcu118_waivers.xdc`. All of them come from the constraints of the AMD PHY IP. Results are in [docs/verification.md](../../docs/verification.md#implementation-strategy-sweep).
+`vivado -mode batch -source fpga/vcu118/sweep_impl.tcl` implements the Gen2 project with five strategies from one synthesis and writes `build/impl_sweep.csv`. It passes only if every strategy reaches WNS of at least +0.100 ns and WHS of at least 0. Add `-tclargs -reroute` to keep the finished placements and repeat only the routing. It also runs `report_cdc` and `report_methodology` on the first routed run and fails on any unwaived critical item. Waived items and their reasons are in `constraints/vcu118_waivers.xdc`. All of them come from the constraints of the AMD PHY IP. Results are in [docs/verification.md](../../docs/verification.md#implementation-strategy-sweep).
+
+The Gen2 builds (`impl.tcl`, `sweep_impl.tcl`, and `export_funcsim.tcl`) route with 0.150 ns of extra setup uncertainty and remove it before timing is reported (`route_margin.tcl`). Without it, the router can use up setup slack on short paths while it fixes hold.
 
 ## What is in the image
 
