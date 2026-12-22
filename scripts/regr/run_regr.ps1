@@ -650,5 +650,6 @@ $elapsed = [math]::Round(((Get-Date) - $runStart).TotalSeconds, 1)
 Write-Result ("SUMMARY pass={0} fail={1} knownfail={2} skipped={3} elapsed={4}s" -f $pass, $fail, $known, $skip, $elapsed)
 Write-Output ("CSV: {0}" -f $Csv)
 
-if ($fail -gt 0) { exit 1 }
+# A configuration that did not compile leaves its tests unrun: not a pass.
+if (($fail -gt 0) -or ($skip -gt 0)) { exit 1 }
 exit 0

@@ -266,10 +266,10 @@ LED 0 is on and only LED 7 of the state LEDs is lit.
 
 | `LnkSta` | Check |
 |---|---|
-| Speed 2.5GT/s | Is the port or the BIOS limited to Gen1? See `LnkCap` and `LnkCtl2` of the root port. Read `CNT_RECOVERY` and the LTSSM history: `Recovery.Speed` in the history means the change was tried and failed. Capture with `trig_recovery_loop.tcl` |
+| Speed 2.5GT/s | Is the port or the BIOS limited to Gen1? See `LnkCap` and `LnkCtl2` of the root port. Read `CNT_RECOVERY` and the LTSSM history. `Recovery.Speed` is there once after a good change too. Two of them, with 24 ms in `Recovery.RcvrLock` between them, mean the link did not hold at Gen2 and Rivet went back to Gen1. None means the host never asked for Gen2. Capture with `trig_recovery_loop.tcl` |
 | Width x1 or x2 | Does the slot have 4 lanes? See `LnkCap` of the root port. If it does, a lane failed in training. In the ILA, find the lane whose `ila_rxvalid` is low or whose `ila_rxstatus` shows errors. Reseat the card, then try another slot. If the bad lane number stays with the slot, it is the host. If it stays with the card, it is the board or the image |
 
-To hold the link at Gen1 and see whether only Gen2 has the problem, set the root port's target speed and retrain:
+If the link does not lock at Gen2, Rivet returns to Gen1 by itself and does not ask for Gen2 again; the host can. To hold the link at Gen1 and see whether only Gen2 has the problem, set the root port's target speed and retrain:
 
 ```sh
 sudo setpci -s 00:01.0 CAP_EXP+30.w=0001:000f    # Link Control 2: target 2.5 GT/s

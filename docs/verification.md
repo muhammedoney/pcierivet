@@ -29,7 +29,7 @@ Primary verified width: **×4** through Gen4 for EP, RC, USP, and DSP. Default e
 The Gen2 x4 endpoint also runs against the root-complex model of [openPCIE_BFM](https://github.com/chili-chips/openPCIE_BFM), on Verilator under WSL or Linux. The model enumerates the endpoint, moves traffic and injects faults, and its checker tests each Rivet response against a PCIe rule.
 
 ```bash
-bash scripts/sim_openpcie_bfm.sh --pipe-scramble RUN_US=9000
+bash scripts/sim_openpcie_bfm.sh --pipe-scramble RUN_US=12000
 ```
 
 `scripts/bfm_openpcie/fetch.sh` clones the BFM at commit `e38f4cc8829700c186deb464cb13fe9311be24ee` into `build/openpcie_bfm/` and builds it. The BFM is GPL-3.0-or-later and BSD-3-Clause licensed, so none of its files are committed here. Rivet's bench (`tb/openpcie/`) and scripts are Apache-2.0 and reference the BFM only by path. The log is `build/openpcie_rivet/run.scr.log`.
@@ -71,7 +71,13 @@ PM and the Loopback slave have no UVM test, because the UVM link partner has no 
 
 Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per test and a final `SUMMARY pass=… fail=…` line. An RTL assertion that prints `** Error:` fails its test, even when the UVM report counts no error.
 
-`scripts\sim_dll_tlp_rx.ps1` (Verilator) is a random unit test of the DLL TLP receiver against an independent model: bad LCRC, duplicate and skipped sequence numbers, PHY errors, EDB, oversize frames, frames cut off with no end, and backpressure. It covers three receiver bugs found while closing timing: a withdrawn completion could take the last beat of the TLP before it, a frame cut off by link down could be continued by the next frame, and a cut-off oversize frame cost the next good one a Nak.
+`scripts\sim_dll_tlp_rx.ps1` (Verilator) is a random unit test of the DLL TLP receiver against an independent model: bad LCRC, duplicate and skipped sequence numbers, PHY errors, EDB, oversize frames, frames cut off with no end, and backpressure. It covers three receiver bugs found while closing timing: a withdrawn completion could take the last beat of the TLP before it, a frame cut off by link down could be continued by the next frame, and a cut-off oversize frame cost the next good one a Nak. It also counts Naks: one for a fault, then none until the expected TLP arrives.
+
+`scripts\sim_dll_partner.ps1` (Verilator) drives the DLL as a link partner would, at 64, 128 and 256 bits: one bad TLP with seven good ones already behind it must bring one Nak, and flow control initialization must finish when an InitFC1 or InitFC2 is lost or a TLP comes early.
+
+`scripts\sim_descramble_skp.ps1` (Verilator) sends SKP sets of 1 to 5 symbols through the 8b/10b descrambler, on either symbol of the word, with data right behind them.
+
+`scripts\sim_ltssm_rate.ps1` (Verilator) checks what the LTSSM does when a link does not hold at 5.0 GT/s: back to 2.5 GT/s, Detect only if that fails too, and a Detect.Quiet of at least 1 ms after a Hot Reset at 5.0 GT/s.
 
 `scripts\sim_dll_retry_full.ps1` (Verilator) runs two DLLs against each other with Acks that come late or not at all, until the 16-TLP retry buffer is full, for the 64-, 128- and 256-bit transmitters. A TLP must never pause between its first and last beat, and lost Acks must end in a replay. It covers a fault that needed a slow link partner: the buffer reported full on the first word of its 16th TLP, which cut that TLP off on the wire, and with its Acks lost the transmitter never went idle to replay. A slot is now reserved when a TLP starts, and only new TLPs wait. `smoke_dl_retry_full_gen2_x4` checks the same at the full controller.
 

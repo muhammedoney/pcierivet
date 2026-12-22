@@ -73,8 +73,8 @@ set wns [get_property STATS.WNS $impl]
 set tns [get_property STATS.TNS $impl]
 set whs [get_property STATS.WHS $impl]
 puts "WNS=$wns ns  TNS=$tns ns  WHS=$whs ns"
-if {$wns < 0.0} {
-  puts "ERROR: timing not met: WNS=$wns TNS=$tns"
+if {$wns < 0.0 || $whs < 0.0} {
+  puts "ERROR: timing not met: WNS=$wns TNS=$tns WHS=$whs"
   catch {close_project}
   exit 1
 }

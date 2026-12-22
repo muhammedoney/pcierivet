@@ -405,6 +405,9 @@ if ($Step -eq "all" -or $Step -eq "simulate") {
     $status = "NORUN"; $reason = "empty log - vsim never ran"
   } elseif ($text -match "Rivet FAIL|FAIL - Test FAILED") {
     $status = "FAIL"; $reason = "rivet_board_test0 check failed"
+  } elseif ($text -match "(?m)^# \*\* Error") {
+    # An assertion or a simulator error, even if the test itself completed.
+    $status = "FAIL"; $reason = "vsim error - see $log"
   } elseif (($text -match "Class A PASS") -and ($text -match "Rivet PASS --- debug ID") -and
             ($text -match "PASS - Test Completed Successfully")) {
     $status = "PASS"; $reason = "Class A, BAR0 readback, debug ID"
@@ -412,8 +415,6 @@ if ($Step -eq "all" -or $Step -eq "simulate") {
     $status = "FAIL"; $reason = "Class A / Cfg incomplete"
   } elseif ($text -match "link training timeout|Config reached then back to Detect|TIMEOUT") {
     $status = "FAIL"; $reason = "link training"
-  } elseif ($text -match "\*\* Error") {
-    $status = "FAIL"; $reason = "vsim error - see $log"
   }
 
   $line = "{0} wall={1}s reason={2} log={3}" -f $status, $wall, $reason, $log

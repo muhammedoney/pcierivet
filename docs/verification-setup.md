@@ -150,7 +150,7 @@ Expected from `run_regr.ps1`: `RESULT PASS ... ltssm_l0_gen2_x4` and `SUMMARY pa
 **The openPCIE_BFM cross-check** (Verilator, in WSL or Linux):
 
 ```sh
-bash scripts/sim_openpcie_bfm.sh --pipe-scramble RUN_US=9000
+bash scripts/sim_openpcie_bfm.sh --pipe-scramble RUN_US=12000
 ```
 
 The first run clones the BFM from GitHub at a pinned commit into `build/openpcie_bfm/` and builds it, so it needs network access. Expected, at the end: `Checker: profile full: 114 rules, 0 violations` and `RC MODEL RESULT: PASS`.
