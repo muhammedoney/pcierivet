@@ -1,14 +1,14 @@
 // Copyright 2026 Rivet contributors
 // SPDX-License-Identifier: Apache-2.0
 // Link disruption during traffic, Gen2 x4: PERST# in the middle of an RQ
-// MemWr, Recovery during a MemWr burst, Hot Reset during a MemWr burst. The
+// MemWr, Recovery, Hot Reset, or Link Disable during a MemWr burst. The
 // vseq drives the traffic and the disruption; the test checks the TLPs the
 // partner received.
 
 class rivet_disrupt_vseq extends rivet_phy_vseq;
   `uvm_object_utils(rivet_disrupt_vseq)
 
-  typedef enum {DISRUPT_PERST, DISRUPT_RECOVERY, DISRUPT_HOT_RESET} disrupt_e;
+  typedef enum {DISRUPT_PERST, DISRUPT_RECOVERY, DISRUPT_HOT_RESET, DISRUPT_DISABLE} disrupt_e;
   disrupt_e    kind         = DISRUPT_RECOVERY;
   int unsigned perst_cycles = 500;   // 2 us at the 250 MHz pclk
   int unsigned burst_pkts   = 8;
@@ -19,7 +19,7 @@ class rivet_disrupt_vseq extends rivet_phy_vseq;
   bit [31:0]   id_after;    // cfg_mgmt DW0 after the disruption
   bit [31:0]   cmd_after;   // Command after the disruption, before it is set again
   bit          after_ok;    // the MemWr sent after L0 reached the partner
-  int unsigned n_rx_at_reset;  // TLPs the partner held when Hot Reset was entered
+  int unsigned n_rx_at_reset;  // TLPs the partner held when Hot Reset or Disabled was entered
 
   rivet_axi_st_vif rq_vif;
   rivet_pipe_ltssm_peer peer;
@@ -47,7 +47,7 @@ class rivet_disrupt_vseq extends rivet_phy_vseq;
     wr.start(p_sequencer.rq_sqr);
   endtask
 
-  // Wait for the LTSSM to reach state s (Hot Reset 0x27, Recovery 0x0B).
+  // Wait for the LTSSM to reach state s (Hot Reset 0x27, Disabled 0x20, Recovery 0x0B).
   task wait_state(logic [5:0] s, int unsigned max_cyc, output bit seen);
     seen = 1'b0;
     for (int unsigned c = 0; c < max_cyc; c++) begin
@@ -123,21 +123,21 @@ class rivet_disrupt_vseq extends rivet_phy_vseq;
         if (!ok)
           `uvm_error(get_type_name(), "Not in L0 at Gen2 after Recovery")
       end
-      DISRUPT_HOT_RESET: begin
+      DISRUPT_HOT_RESET, DISRUPT_DISABLE: begin
         fork
           send_wr(burst_pkts, burst_dws, 8'h40);
           begin
             // Once the partner has the first TLP, the rest are in flight.
             wait_stat("peer_stat_rx_accepted", base + 1, 20_000, ok);
             uvm_config_db#(bit)::set(null, "*", "peer_recovery_fired", 1'b0);
-            uvm_config_db#(bit)::set(null, "*", "peer_hot_reset_go", 1'b1);
-            wait_state(6'h27, 20_000, seen);
+            uvm_config_db#(bit)::set(null, "*", (kind == DISRUPT_DISABLE) ? "peer_disable_go" : "peer_hot_reset_go", 1'b1);
+            wait_state((kind == DISRUPT_DISABLE) ? 6'h20 : 6'h27, 20_000, seen);
             disrupted = seen;
             n_rx_at_reset = peer.rx_tlps.size();
           end
         join
         if (!disrupted)
-          `uvm_fatal(get_type_name(), "Did not enter Hot Reset (0x27)")
+          `uvm_fatal(get_type_name(), "Did not enter Hot Reset (0x27) or Disabled (0x20)")
         bring_up();
         after_l0();
       end

@@ -130,7 +130,7 @@ class rivet_cfg_walk_seq extends rivet_phy_vseq;
     wr32(dw, 4'hF, v_old);
   endtask
 
-  task walk();
+  virtual task walk();
     bit [31:0] v, cmd, bar_orig;
     bit [7:0]  ptr;
     bit [7:0]  seen[bit [7:0]];

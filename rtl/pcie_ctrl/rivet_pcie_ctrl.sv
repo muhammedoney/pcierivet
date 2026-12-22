@@ -853,6 +853,9 @@ module rivet_pcie_ctrl #(
   // sets Bus Master Enable again. Whole packets from the RQ FIFO are dropped
   // in that window. A packet the RQ already started is passed to its end, so
   // the RQ never waits inside a packet.
+  // cfg_soft_rst can be a single cycle (link down without Hot Reset), and Bus
+  // Master Enable falls only once configuration space takes the reset, so the
+  // window ends on BME seen with configuration space idle (fab_busy low).
   logic rq_in_pkt_q, rq_drop_pkt_q, rq_flush_q, rq_drop_now;
   assign rq_drop_now = rq_in_pkt_q ? rq_drop_pkt_q : rq_flush_q;
   assign rq_p_tvalid = rq_f_tvalid && !rq_drop_now;
@@ -865,7 +868,7 @@ module rivet_pcie_ctrl #(
     end else begin
       if (cfg_soft_rst)
         rq_flush_q <= 1'b1;
-      else if (bus_master_en)
+      else if (bus_master_en && !fab_busy)
         rq_flush_q <= 1'b0;
       if (rq_f_tvalid && rq_f_tready) begin
         if (!rq_in_pkt_q)

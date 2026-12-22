@@ -58,7 +58,7 @@ class rivet_phy_vseq extends uvm_sequence;
 
   // From reset to L0 at Gen2 with credits settled, then the partner's
   // Type 0 CfgWr that assigns the endpoint its bus and device.
-  task bring_up();
+  virtual task bring_up();
     bit ok;
     wait (status_vif.preset_n === 1'b1);
     // First L0 is at Gen1. The partner, as a root port would, then forces

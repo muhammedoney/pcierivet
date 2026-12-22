@@ -31,7 +31,10 @@ class rivet_disrupt_base_test extends rivet_base_test;
     uvm_config_db#(bit)::set(this, "env.ltssm_peer", "ltssm_peer_enable", 1'b1);
     uvm_config_db#(bit)::set(this, "env.ltssm_peer", "dllp_fc_enable", 1'b1);
     uvm_config_db#(bit)::set(this, "env.ltssm_peer", "speed_change_enable", 1'b1);
-    uvm_config_db#(bit)::set(this, "env.ltssm_peer", "hot_reset_enable", 1'b1);
+    uvm_config_db#(bit)::set(this, "env.ltssm_peer", "hot_reset_enable",
+                               kind == rivet_disrupt_vseq::DISRUPT_HOT_RESET);
+    uvm_config_db#(bit)::set(this, "env.ltssm_peer", "disable_link_enable",
+                               kind == rivet_disrupt_vseq::DISRUPT_DISABLE);
     uvm_config_db#(bit)::set(this, "env.dllp_mon", "dllp_mon_enable", 1'b1);
     uvm_config_db#(bit)::set(this, "env.scoreboard", "ltssm_l0_mode", 1'b1);
     super.build_phase(phase);
@@ -140,7 +143,7 @@ class smoke_hot_reset_traffic_gen2_x4 extends rivet_disrupt_base_test;
   function void configure();
     kind = rivet_disrupt_vseq::DISRUPT_HOT_RESET;
   endfunction
-  // A request the user gave before the Hot Reset must not reach the partner
+  // A request the user gave before the reset must not reach the partner
   // after it: the function was reset and its Bus Master Enable cleared.
   function void check_disrupt();
     check_after_reset();
@@ -148,7 +151,19 @@ class smoke_hot_reset_traffic_gen2_x4 extends rivet_disrupt_base_test;
       rivet_pipe_ltssm_peer::tlp_bytes_t t;
       t = env.ltssm_peer.rx_tlps[k];
       if ((t.size() >= 12) && (t[0] == 8'h40) && (t[6] != 8'h50))
-        `uvm_error(get_type_name(), $sformatf("MemWr tag 0x%02h from before the Hot Reset reached the partner after it", t[6]))
+        `uvm_error(get_type_name(), $sformatf("MemWr tag 0x%02h from before the reset reached the partner after it", t[6]))
     end
   endfunction
 endclass : smoke_hot_reset_traffic_gen2_x4
+
+// Link Disable during an 8-TLP MemWr burst, then the partner enables the link
+// again. DL_Down resets the function, so the checks are those of Hot Reset.
+class smoke_disabled_traffic_gen2_x4 extends smoke_hot_reset_traffic_gen2_x4;
+  `uvm_component_utils(smoke_disabled_traffic_gen2_x4)
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+  function void configure();
+    kind = rivet_disrupt_vseq::DISRUPT_DISABLE;
+  endfunction
+endclass : smoke_disabled_traffic_gen2_x4
