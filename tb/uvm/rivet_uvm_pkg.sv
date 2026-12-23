@@ -209,6 +209,7 @@ package rivet_uvm_pkg;
   `include "tests/rivet_perf_gen2_x4.svh"
   `include "tests/rivet_perf_gen3_x4.svh"
   `include "tests/rivet_perf_gen4_x4.svh"
+  `include "tests/smoke_dl_replay_wide_x4.svh"
   `include "tests/smoke_gen3_block_x4.svh"
   `include "tests/smoke_gen4_block_x4.svh"
   `include "tests/smoke_gen3_ts_x4.svh"

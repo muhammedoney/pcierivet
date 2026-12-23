@@ -40,9 +40,9 @@ class rivet_axi_rq_memwr_seq extends uvm_sequence #(rivet_axi_st_item);
     if (n_pkt < 1)
       n_pkt = 1;
     // A MemWr64 whose payload is a multiple of 32 bytes ends 16 bytes into a
-    // beat. Pack the next descriptor into that half so the burst is one
+    // beat (a MemWr32, with its shorter header, does not). Pack the next descriptor into that half so the burst is one
     // continuous 32-byte stream.
-    if ((n_pkt > 1) && (axi_w >= 256) && ((payload_dw % 8) == 0)) begin
+    if ((n_pkt > 1) && (axi_w >= 256) && (addr_hi != 0) && ((payload_dw % 8) == 0)) begin
       logic [7:0] stream[$];
       int unsigned tlp_bytes, off, bi, n;
       tlp_bytes = 16 + payload_dw * 4;

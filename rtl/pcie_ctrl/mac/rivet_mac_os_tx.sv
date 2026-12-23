@@ -312,7 +312,6 @@ module rivet_mac_os_tx #(
   (* equivalent_register_removal = "no" *) logic [2:0]       n_en_q;
   (* equivalent_register_removal = "no" *) logic [4:0]       os_step_q;
   (* equivalent_register_removal = "no" *) logic [5:0]       sym_step_q;
-  (* equivalent_register_removal = "no" *) logic             sym_step_gt16_q;
   (* equivalent_register_removal = "no" *) logic             pkt_en_loc_q;
   // SKP scheduling (Base 4.2.7.3): L0, and at 8b/10b also the training sets
   // (TS1, TS2) and the Idle data of Configuration.Idle and Recovery.Idle.
@@ -413,10 +412,12 @@ module rivet_mac_os_tx #(
   assign last_beat_g3  = last_beat_g3_q;
   assign have_bytes_g3 = last_beat_g3_q ? (tlp_ram_occ_q == '0) : emit_ge_slot_q;
   assign take_b_g2     = pos_z_q ? (sym_step[3:0] - 4'd1) : sym_step[3:0];
-  assign tlp_em_done   = tlp_em_done_q;
-  assign emit_fire     = (tlp_flow_q || (mode_q == ST_TLP_EM)) && !tlp_em_done_q &&
+  // At a block rate the last beat ends the packet as it goes out. At 8b/10b
+  // the END symbol does, and it needs no more bytes from the buffer.
+  assign tlp_em_done   = gen3_pkt ? (emit_fire && last_beat_g3_q) : tlp_em_done_q;
+  assign emit_fire     = (tlp_flow_q || (mode_q == ST_TLP_EM)) &&
                          (gen3_pkt ? have_bytes_g3
-                                   : ({3'd0, take_b_g2} <= emit_cnt_q));
+                                   : (!tlp_em_done_q && ({3'd0, take_b_g2} <= emit_cnt_q)));
   assign in_pkt_emit   = take_dllp || (mode_q == ST_PKT) || (mode_q == ST_TLP_EM) ||
                          tlp_flow_q;
   assign skp_finishing =
@@ -667,13 +668,18 @@ module rivet_mac_os_tx #(
           end
         end else if (take_tlp_start) begin
           // Buffer updates this cycle; STP goes out on the next pclk.
-          // Gen3 already knows the frame length, so emit overlaps collect.
+          // Gen3 already knows the frame length, so emit overlaps collect. A
+          // TLP cannot pause on the wire, and the DLL may leave one idle cycle
+          // before its last beat: start with a second beat in hand. One already
+          // waiting at the input will do for 16-byte beats: the DLL was held
+          // off meanwhile and got ahead by a cycle. With 32-byte beats its
+          // accumulator has no room for that.
           tlp_pos_d    = '0;
           tlp_rem_d    = {8'd0, beat_n_c} + (gen3_pkt ? 16'd3 : 16'd2);
           pkt_ptr_d    = '0;
           tlp_closed_d = in_eop_q[0];
           mode_d       = in_eop_q[0] ? ST_TLP_EM : ST_TLP_COL;
-          if ((gen3_pkt) && !in_eop_q[0])
+          if (gen3_pkt && !in_eop_q[0] && in_v_q[1] && !in_quad_q[0])
             tlp_flow_d = 1'b1;
         end
       end
@@ -686,9 +692,8 @@ module rivet_mac_os_tx #(
         end
       end
       ST_TLP_COL: begin
-        // Gen3 waits for EOP so the dump never inserts idle inside the length.
-        if (take_tlp_col && (tlp_wr_slot_q == TLP_AW'(1)) && !in_eop_q[0] &&
-            !gen3_pkt)
+        if (take_tlp_col && !in_eop_q[0] &&
+            (gen3_pkt || (tlp_wr_slot_q == TLP_AW'(1))))
           tlp_flow_d = 1'b1;
         if (take_tlp_col && in_eop_q[0]) begin
           mode_d       = ST_TLP_EM;
@@ -839,17 +844,9 @@ module rivet_mac_os_tx #(
     end
   end
 
-  // Gen4 x4 steps 32 bytes. Emitting a data word while the buffer is
-  // short inserts 00 inside the TLP and the peer's length count ends early.
-  // Drop valid instead: the scrambler and the peer both freeze, and the
-  // next word is a block start that does not reseed an armed LFSR.
-  wire tlp_underrun;
-  assign tlp_underrun = ((mode_q == ST_TLP_EM) || tlp_flow_q) &&
-                        sym_step_gt16_q && !emit_fire;
-  assign sym_valid_d = !tlp_underrun &&
-                       (take_dllp ||
+  assign sym_valid_d = take_dllp ||
                        (mode_q == ST_PKT) || (mode_q == ST_TLP_EM) || tlp_flow_q ||
-                       (cur != RIVET_MAC_OS_NONE));
+                       (cur != RIVET_MAC_OS_NONE);
   assign sym_blk_start_d = gen3_pkt && sym_valid_d &&
                            (word_q == 2'd0);
 
@@ -864,7 +861,6 @@ module rivet_mac_os_tx #(
       n_en_q          <= 3'(LANES);
       os_step_q       <= 5'd2;
       sym_step_q      <= 6'(2 * LANES);
-      sym_step_gt16_q <= 1'b0;
       cur_q           <= RIVET_MAC_OS_NONE;
       ptr_q           <= '0;
       sent_q          <= '0;
@@ -929,7 +925,6 @@ module rivet_mac_os_tx #(
       n_en_q          <= n_en_next;
       os_step_q       <= 5'(rivet_pkg::rivet_pipe_nsym(rate_i));
       sym_step_q      <= sym_step_next;
-      sym_step_gt16_q <= (sym_step_next > 6'd16);
       mode_q          <= mode_d;
       pkt_q           <= pkt_d;
       pkt_ptr_q       <= pkt_ptr_d;
@@ -1056,10 +1051,7 @@ module rivet_mac_os_tx #(
                              ? (emit_cnt_d - {1'b0, slot_b_next}) : 7'd0;
       emit_ge_slot_q  <= (emit_cnt_d >= {1'b0, slot_b_next});
       last_beat_g3_q  <= tlp_closed_d && (tlp_rem_d <= {10'd0, sym_step_next});
-      tlp_em_done_q   <= tlp_closed_d &&
-                         ((sym_step_next > 6'd16)
-                             ? (tlp_rem_d == 16'd0)
-                             : (tlp_rem_d <= {10'd0, sym_step_next}));
+      tlp_em_done_q   <= tlp_closed_d && (tlp_rem_d <= {10'd0, sym_step_next});
       tlp_flow_q      <= tlp_flow_d;
       tlp_closed_q    <= tlp_closed_d;
       sym_data_q      <= sym_data_d;

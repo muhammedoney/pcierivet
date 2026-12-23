@@ -81,9 +81,11 @@ Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per
 
 `scripts\sim_dll_retry_full.ps1` (Verilator) runs two DLLs against each other with Acks that come late or not at all, until the 16-TLP retry buffer is full, for the 64-, 128- and 256-bit transmitters. A TLP must never pause between its first and last beat, and lost Acks must end in a replay. It covers a fault that needed a slow link partner: the buffer reported full on the first word of its 16th TLP, which cut that TLP off on the wire, and with its Acks lost the transmitter never went idle to replay. A slot is now reserved when a TLP starts, and only new TLPs wait. `smoke_dl_retry_full_gen2_x4` checks the same at the full controller.
 
-Latest RTL result (2026-12-22): 113 of 113 pass. The two newest tests are `smoke_disabled_traffic_gen2_x4` (Link Disable during traffic) and `smoke_cfg_early_gen2_x4` (a configuration read right after link up). The first found a bug: requests queued on RQ before a link down could stay queued and go out on the next link.
+`smoke_dl_replay_gen3_x4` and `smoke_dl_replay_gen4_x4` send bursts of writes from 1 to 128 DW at 8.0 and 16.0 GT/s: undisturbed, with the Acks withheld until the replay timer expires, and with a Nak. The link partner checks the LCRC of every TLP, first sent or replayed, and that `TxDataValid` never drops inside one. The performance tests make the same checks. They cover three faults: at 8.0 GT/s the last beat of every TLP, with its LCRC, went out as zeros; the wide transmitters replayed 8 bytes per cycle whatever the link needed; and at 16.0 GT/s the MAC dropped `TxDataValid` to wait for a late last beat.
 
-Latest gate-level result (2026-12-23): 113 of 113 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set.
+Latest RTL result (2026-12-23): 115 of 115 pass, the two replay tests above included.
+
+Latest gate-level result (2026-12-23): 115 of 115 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set.
 
 ### Board netlist against the PG213 Root Port
 

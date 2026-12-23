@@ -634,6 +634,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     end
   endfunction
 
+  logic [31:0] g3_lcrc, g3_lcrc_got;
+
   // Gen3 frame: STP, 2-byte little-endian DLL length, DLL bytes. A payload
   // byte equal to STP, SDP, or END is data. st: 0 hunt, 1 len lo, 2 len hi,
   // 3 TLP body, 4 DLLP body.
@@ -665,22 +667,56 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       n    = 0;
       st   = (left == 0) ? 0 : 3;
     end else if (st == 3) begin
-      if (n == 0) b0 = sym;
-      else if (n == 1) b1 = sym;
+      if (n == 0) begin
+        b0      = sym;
+        g3_lcrc = 32'hFFFF_FFFF;
+      end else if (n == 1) b1 = sym;
       else if (n == 2) seen_fmt = sym;
       else if (n == 8) seen_tag = sym;
+      if ((n + 4) < left) g3_lcrc = rivet_pkg::rivet_crc32_fold(g3_lcrc, {56'h0, sym}, 4'd1);
+      else                g3_lcrc_got = {sym, g3_lcrc_got[31:8]};
       n++;
       if (n >= left) begin
-        seq     = {b0[3:0], b1};
-        pending = 1'b1;
-        // Only reads are owed a completion: MemRd32 (0x00) or MemRd64 (0x20).
-        // A Cpl from the DUT has no data either, but it answers the partner,
-        // and an MSI or other MemWr is posted.
-        if ((seen_fmt == 8'h00) || (seen_fmt == 8'h20)) begin
-          req_tag_q.push_back(seen_tag);
-          tlp_ends++;
+        logic [11:0] rx_seq;
+        bit          dup;
+        rx_seq = {b0[3:0], b1};
+        st     = 0;
+        // Every TLP the DUT sends, replays too, carries a good LCRC
+        // (3.5.2.1). A bad one is not acknowledged.
+        dup = dut_seq_any && (12'(dut_max_seq - rx_seq) < 12'd2048);
+        if (g3_lcrc_got !== ~g3_lcrc) begin
+          `uvm_error(get_type_name(),
+                     $sformatf("DUT TLP %0d (%s) with a bad LCRC %08h (expected %08h), %0d bytes", rx_seq,
+                               dup ? "a replay" : "first sent",
+                               g3_lcrc_got, ~g3_lcrc, left))
+        end else begin
+          // Only the next expected number is accepted; one already seen is a
+          // replay. The ACK names the last accepted one.
+          bit acc;
+          acc = (rx_seq == dut_next_seq);
+          if (dup) begin
+            st_dut_dup++;
+            uvm_config_db#(bit)::set(null, "*", "peer_ack_drop_until_dup", 1'b0);
+          end else begin
+            dut_max_seq = rx_seq;
+            dut_seq_any = 1'b1;
+          end
+          if (acc) begin
+            dut_next_seq = dut_next_seq + 12'd1;
+            st_rx_accepted++;
+          end
+          stats_dirty = 1'b1;
+          seq     = dut_next_seq - 12'd1;
+          pending = 1'b1;
+          // Only reads are owed a completion: MemRd32 (0x00) or MemRd64 (0x20).
+          // A Cpl from the DUT has no data either, but it answers the partner,
+          // and an MSI or other MemWr is posted. A replayed copy of a read the
+          // partner already took is not owed a second one.
+          if (acc && ((seen_fmt == 8'h00) || (seen_fmt == 8'h20))) begin
+            req_tag_q.push_back(seen_tag);
+            tlp_ends++;
+          end
         end
-        st = 0;
       end
     end else begin
       // DLLP body: 6 payload/CRC bytes plus trailing END. Do not exit early if
@@ -1410,6 +1446,10 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       begin
         automatic int unsigned ends_before;
         ends_before = tlp_ends;
+      // The PHY sends without a break: a packet may not pause for its next bytes.
+      if (perf_rc && peer_active && (phase_q == P_IDLE) && (vif.rate >= 3'd2) &&
+          (vif.txelecidle == '0) && (vif.txdata_valid == '0) && (parse_st == 3))
+        `uvm_error(get_type_name(), $sformatf("TxDataValid low inside a DUT TLP, %0d of %0d bytes sent", parse_n, g3_left))
       if (perf_rc && peer_active && (vif.txelecidle == '0) &&
           (vif.txdata_valid != '0) &&
           (((peer_gen3 || peer_gen4) && (vif.rate == 3'd2)) ||

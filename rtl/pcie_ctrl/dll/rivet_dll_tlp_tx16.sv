@@ -30,7 +30,7 @@ module rivet_dll_tlp_tx16 #(
   output logic         replay_ready_o,
   input  logic [11:0]  replay_seq_i,
   input  logic [15:0]  replay_len_i,
-  input  logic [63:0]  replay_word_i,
+  input  logic [WORD_BITS-1:0] replay_word_i,
   output logic [15:0]  replay_word_idx_o,
 
   output logic         cap_valid_o,
@@ -57,6 +57,7 @@ module rivet_dll_tlp_tx16 #(
   import rivet_pkg::*;
 
   localparam int unsigned BEAT_B = WORD_BITS / 8;
+  localparam int unsigned BEAT_W = WORD_BITS / 64;
   // Steady state holds the 2-byte sequence skew plus one beat. The
   // rest covers the first packet waiting for a Gen3 block boundary.
   localparam int unsigned ACC_B  = 80;
@@ -91,7 +92,7 @@ module rivet_dll_tlp_tx16 #(
   logic [11:0]  cseq0_q, cseq1_q;
   logic [15:0]  clen0_q, clen1_q;
   logic [1:0]   cnum_q;
-  logic [127:0] hold_q;
+  logic [WORD_BITS-1:0] hold_q;
   logic [63:0]  cap_acc_q;
   logic [3:0]   cap_n_q;
   logic         cap_pend_q, cap_last_q, cap_hi_q, cap_ex_q;
@@ -128,12 +129,14 @@ module rivet_dll_tlp_tx16 #(
                     replay_valid_i && !in_v_q && !lcrc_pend_q &&
                     !cap_pend_q && (acc_n_q == 7'd0);
 
-  // The retry RAM reads one cycle late. In ST_EMIT, word_idx_q - 1 is the
-  // word the next accepted beat loads: keep it addressed until that beat
-  // goes, so a stalled beat (a SKP, say) does not skip a word.
-  assign replay_word_idx_o = start_rp ? 16'd1 :
+  // A replay sends whole beats, as the first transmission does: the MAC
+  // cannot pause inside a TLP. The retry RAM reads one cycle late. In
+  // ST_EMIT, word_idx_q - BEAT_W is the word the next accepted beat loads:
+  // keep it addressed until that beat goes, so a stalled beat (a SKP, say)
+  // does not skip a word.
+  assign replay_word_idx_o = start_rp ? 16'(BEAT_W) :
                              (state_q != ST_EMIT) ? 16'd0 :
-                             (beat_valid_o && beat_ready_i) ? word_idx_q : (word_idx_q - 16'd1);
+                             (beat_valid_o && beat_ready_i) ? word_idx_q : (word_idx_q - 16'(BEAT_W));
 
   assign replay_ready_o = (state_q == ST_EMIT) && beat_valid_o && beat_ready_i &&
                           beat_o.eop;
@@ -198,9 +201,9 @@ module rivet_dll_tlp_tx16 #(
       if (rem_q != 16'd0) begin
         beat_valid_o = 1'b1;
         beat_o.sop   = emit_sop_q;
-        beat_o.eop   = (rem_q <= 16'd8);
-        beat_o.keep  = len_to_keep16((rem_q >= 16'd8) ? 16'd8 : rem_q);
-        beat_o.data  = {64'h0, hold_q[63:0]};
+        beat_o.eop   = (rem_q <= 16'(BEAT_B));
+        beat_o.keep  = len_to_keep16((rem_q >= 16'(BEAT_B)) ? 16'(BEAT_B) : rem_q);
+        beat_o.data[WORD_BITS-1:0] = hold_q;
       end
     end else if (live_v) begin
       beat_valid_o = 1'b1;
@@ -330,15 +333,15 @@ module rivet_dll_tlp_tx16 #(
       if (state_q == ST_EMIT) begin
         if (beat_valid_o && beat_ready_i) begin
           logic [15:0] take;
-          take = (rem_q >= 16'd8) ? 16'd8 : rem_q;
+          take = (rem_q >= 16'(BEAT_B)) ? 16'(BEAT_B) : rem_q;
           sop        = 1'b0;
           rem_q     <= rem_q - take;
-          if (rem_q <= 16'd8) begin
+          if (rem_q <= 16'(BEAT_B)) begin
             state_q  <= ST_IDLE;
             replay_q <= 1'b0;
           end else begin
-            hold_q     <= {64'h0, replay_word_i};
-            word_idx_q <= word_idx_q + 16'd1;
+            hold_q     <= replay_word_i;
+            word_idx_q <= word_idx_q + 16'(BEAT_W);
           end
         end
         emit_sop_q <= sop;
@@ -346,8 +349,8 @@ module rivet_dll_tlp_tx16 #(
         seq          = replay_seq_i;
         rem_q       <= replay_len_i;
         frame_len_q <= replay_len_i;
-        hold_q      <= {64'h0, replay_word_i};
-        word_idx_q  <= 16'd2;
+        hold_q      <= replay_word_i;
+        word_idx_q  <= 16'(2 * BEAT_W);
         sop          = 1'b1;
         replay_q    <= 1'b1;
         acc          = '0;

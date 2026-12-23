@@ -116,7 +116,7 @@ Add-Test "ltssm_l0_gen2_dsp_x4" 2 4 3 "g2dsp" "smoke"
 foreach ($n in @(
     "smoke_gen3_l0_x4", "smoke_gen3_memwr_x4", "smoke_gen3_cpld_x4",
     "smoke_gen3_block_x4", "smoke_gen3_ts_x4",
-    "smoke_hot_reset_gen3_x4", "smoke_disabled_gen3_x4"
+    "smoke_hot_reset_gen3_x4", "smoke_disabled_gen3_x4", "smoke_dl_replay_gen3_x4"
   )) { Add-Test $n 3 4 0 "g3ep" "smoke" }
 
 # --- Gen3 port roles --------------------------------------------------------
@@ -135,7 +135,7 @@ foreach ($n in @("smoke_gen3_l0_dsp_x4", "smoke_gen3_memwr_dsp_x4", "smoke_gen3_
 # --- Gen4 EP (64-bit PIPE, RIVET_RQ_G4) -------------------------------------
 foreach ($n in @(
     "smoke_gen4_l0_x4", "smoke_gen4_memwr_x4", "smoke_gen4_cpld_x4",
-    "smoke_gen4_block_x4", "smoke_hot_reset_gen4_x4", "smoke_disabled_gen4_x4"
+    "smoke_gen4_block_x4", "smoke_hot_reset_gen4_x4", "smoke_disabled_gen4_x4", "smoke_dl_replay_gen4_x4"
   )) { Add-Test $n 4 4 0 "g4ep" "smoke" }
 
 # --- Gen4 port roles --------------------------------------------------------

@@ -124,7 +124,7 @@ module rivet_dll #(
   logic [15:0] cap_len;
   logic                           rep_start, rep_active, rep_v, rep_r;
   logic [11:0]                    rep_seq;
-  logic [63:0]                    rep_word;
+  logic [TX_DATA_W-1:0]           rep_word;
   logic [15:0]                    rep_word_idx;
   logic [15:0]                    rep_len;
   logic [15:0]                    tx_word_idx;
@@ -553,7 +553,8 @@ module rivet_dll #(
 
   rivet_dll_replay #(
     .TLP_SLOTS  (REPLAY_TLP_SLOTS),
-    .SLOT_BYTES (REPLAY_SLOT_BYTES)
+    .SLOT_BYTES (REPLAY_SLOT_BYTES),
+    .RD_WORDS   (TX_DATA_W / 64)
   ) u_replay (
     .clk_i           (pclk_i),
     .rst_ni          (rst_ni),

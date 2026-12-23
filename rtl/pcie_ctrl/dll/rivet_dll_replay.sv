@@ -7,7 +7,10 @@
 
 module rivet_dll_replay #(
   parameter int unsigned TLP_SLOTS  = 16,
-  parameter int unsigned SLOT_BYTES = 160
+  parameter int unsigned SLOT_BYTES = 160,
+  // 64-bit words read per cycle: 1, 2 or 4. The transmitter replays at the
+  // rate of the link, so this is its beat width.
+  parameter int unsigned RD_WORDS   = 1
 ) (
   input  logic        clk_i,
   input  logic        rst_ni,
@@ -44,7 +47,8 @@ module rivet_dll_replay #(
   input  logic                       replay_ready_i,
   output logic [11:0]                replay_seq_o,
   input  logic [15:0]                replay_word_idx_i,
-  output logic [63:0]                replay_word_o,
+  // Words replay_word_idx_i and up, the first in the low bits.
+  output logic [64*RD_WORDS-1:0]     replay_word_o,
   output logic [15:0]                replay_len_o,
 
   output logic        full_o,
@@ -124,16 +128,18 @@ module rivet_dll_replay #(
   assign replay_valid_o  = replay_valid_q;
   assign replay_seq_o    = seq_q[replay_idx_q];
   assign replay_len_o    = len_q[replay_idx_q];
-  assign replay_word_o   = word_rdata[0];
 
   assign word_waddr[0] = {wr_q, wr_word_q};
   assign word_waddr[1] = {wr_q, WORD_W'(wr_word_q + 1'b1)};
   assign word_waddr[2] = {wr_q, WORD_W'(wr_word_q + 2'd2)};
   assign word_waddr[3] = {wr_q, WORD_W'(wr_word_q + 2'd3)};
-  assign word_raddr[0] = {replay_idx_q, replay_word_idx_i[WORD_W-1:0]};
-  assign word_raddr[1] = word_raddr[0];
-  assign word_raddr[2] = word_raddr[0];
-  assign word_raddr[3] = word_raddr[0];
+  for (genvar w = 0; w < 4; w++) begin : g_rd
+    assign word_raddr[w] = {replay_idx_q,
+        WORD_W'(replay_word_idx_i[WORD_W-1:0] + ((w < RD_WORDS) ? WORD_W'(w) : WORD_W'(0)))};
+    if (w < RD_WORDS) begin : g_word
+      assign replay_word_o[64*w +: 64] = word_rdata[w];
+    end
+  end
 
   rivet_ram_lane4 #(.DEPTH(RAM_WORDS)) u_word (
     .clk_i   (clk_i),
