@@ -277,16 +277,17 @@ The token equations match AMD's PCIe block: every STP token its Gen3 Root Port m
 
 | Item | AMD Root Port at 8.0 GT/s | Rivet |
 |------|---------------------------|-------|
-| Speed change from 2.5 GT/s | Goes to Recovery.Speed | Stays in Recovery.RcvrCfg until it times out |
+| Speed change from 2.5 GT/s | Sends EQ TS2s, with a preset in symbol 6 (`A0`), then goes to Recovery.Speed | Takes only TS2s with `45` in symbols 6 to 15, so it drops these and stays in Recovery.RcvrCfg until it times out |
 | Sync header | `01` ordered set, `10` data | Swapped |
 | EIEOS | `00 FF` × 8, first block after a speed change; restarts the scramblers | Not sent |
 | SDS | `E1`, `55` × 15 before the data stream | Not sent |
 | TS symbols 10 to 15 | `4A` (TS1), 14 and 15 also balance DC | Zero |
+| Equalization, TS1 symbols 6 to 9 | Phase `01`, FS `28`, LF `0C`, parity `80` | Its own format in symbols 6 and 7 |
 | SKP | `AA` × 12, `E1`, three bytes of LFSR state, every 364 or 365 blocks | No `E1`, different interval |
 | Scrambler seed | One per lane | The same on every lane |
 | `TxDataValid` | Paces 130 bits onto the PIPE | Not paced |
 
-At x1 and x2 a token must also start on a DW boundary of the PIPE word. The UVM partner has the same gaps as Rivet, so the Gen3 and Gen4 tests do not show them.
+At x1 and x2 a token must also start on a DW boundary of the PIPE word. The UVM partner has the same gaps as Rivet, so the Gen3 and Gen4 tests do not show them. The order of the fixes is in the [Gen3 link plan](design/2026-12-23-gen3-link-plan.md).
 
 ---
 
