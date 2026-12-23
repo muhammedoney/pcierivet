@@ -100,6 +100,33 @@ package rivet_pkg;
   localparam logic [7:0] RIVET_SYM_END = 8'hFD; // K29.7 End good packet
   localparam logic [7:0] RIVET_SYM_EDB = 8'hFE; // K30.7 End bad / nullified
 
+  // Framing tokens at 8 and 16 GT/s (Base 4.0, 4.2.2.3.1). The first Symbol
+  // on Lane 0 is the low byte. Every token starts on a DW of the data stream.
+  localparam logic [31:0] RIVET_TOK_EDS   = 32'h0090_801F; // End of Data Stream
+  localparam logic [31:0] RIVET_TOK_EDB   = 32'hC0C0_C0C0; // End Bad, after a nullified TLP
+  localparam logic [15:0] RIVET_TOK_SDP   = 16'hACF0;      // Start of DLLP, then 6 DLLP bytes
+  localparam logic [10:0] RIVET_STP_MIN_DW = 11'd5;        // STP + 3 DW header + LCRC
+  localparam logic [10:0] RIVET_STP_MAX_DW = 11'd1031;     // + 4 DW header, 1024 DW, digest
+
+  // {parity, FCRC[3:0]} over the STP Length. FCRC divides by x^4 + x + 1,
+  // L[0] first; the parity makes the whole 16 bits even.
+  function automatic logic [4:0] rivet_stp_check(input logic [10:0] l);
+    logic [3:0] c;
+    c[0] = l[10] ^ l[7] ^ l[6] ^ l[4] ^ l[2] ^ l[1] ^ l[0];
+    c[1] = l[10] ^ l[9] ^ l[7] ^ l[5] ^ l[4] ^ l[3] ^ l[2];
+    c[2] = l[9]  ^ l[8] ^ l[6] ^ l[4] ^ l[3] ^ l[2] ^ l[1];
+    c[3] = l[8]  ^ l[7] ^ l[5] ^ l[3] ^ l[2] ^ l[1] ^ l[0];
+    return {^{l, c}, c};
+  endfunction
+
+  // Length counts DWs: this token, header, payload, digest, and LCRC.
+  function automatic logic [31:0] rivet_stp_token(input logic [10:0] len_dw,
+                                                  input logic [11:0] seq);
+    logic [4:0] chk;
+    chk = rivet_stp_check(len_dw);
+    return {seq[7:0], chk[3:0], seq[11:8], chk[4], len_dw[10:4], len_dw[3:0], 4'hF};
+  endfunction
+
   // Wire DLLP: SDP + 6 bytes + END. Bytes 1..4 = info, bytes 5..6 = CRC-16.
   // The DLL↔MAC beat stays 64-bit (bytes 7..8 unused).
   localparam int unsigned RIVET_DLLP_INFO_BYTES  = 4;

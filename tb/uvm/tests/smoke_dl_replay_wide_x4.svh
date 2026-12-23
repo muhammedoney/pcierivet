@@ -3,13 +3,15 @@
 // EP x4 at 8.0 and 16.0 GT/s: TLPs the DUT sends again must reach the partner
 // intact. Bursts of writes from 1 to 128 DW go out three times: with the Acks
 // withheld until a replay (replay timer), with a Nak, and undisturbed. The
-// partner checks the LCRC of every TLP, first sent or replayed.
+// partner checks the LCRC of every TLP, first sent or replayed. Then the
+// partner sends a bad framing token twice; the link must retrain and go on.
 
 class rivet_dl_replay_wide_vseq extends rivet_perf_vseq;
   `uvm_object_utils(rivet_dl_replay_wide_vseq)
 
   int unsigned n_tlp = 6;
   int unsigned sent;
+  bit          seen_rec;
 
   function new(string name = "rivet_dl_replay_wide_vseq");
     super.new(name);
@@ -66,6 +68,23 @@ class rivet_dl_replay_wide_vseq extends rivet_perf_vseq;
         burst(sizes[s], a[0], "peer_ack_drop_until_dup");
         burst(sizes[s], a[0], "peer_nak_go");
       end
+    // A framing token with a bit error: Recovery, then L0, and the TLP whose
+    // Ack was lost goes again (4.2.2.3.4).
+    foreach (sizes[s]) if (sizes[s] inside {4, 32}) begin
+      seen_rec = 1'b0;
+      fork
+        repeat (8_600) begin
+          @(posedge status_vif.pclk);
+          if (status_vif.cfg_ltssm_state != 6'h10) seen_rec = 1'b1;
+        end
+        burst(sizes[s], 1'b0, "peer_sdp_bad_go");
+      join
+      if (!seen_rec)
+        `uvm_error(get_type_name(), "No Recovery after a framing error")
+      if (status_vif.cfg_ltssm_state != 6'h10)
+        `uvm_error(get_type_name(), $sformatf("Link in state %02h, not L0, after a framing error", status_vif.cfg_ltssm_state))
+    end
+    burst(8, 1'b0, "");
     if (status_vif.cfg_ltssm_state != 6'h10)
       `uvm_error(get_type_name(), "Link is not in L0 at the end of the test")
     `uvm_info(get_type_name(), $sformatf("%0d TLPs accepted, %0d replayed copies, %0d Naks", sent,
@@ -91,6 +110,7 @@ class smoke_dl_replay_gen3_x4 extends rivet_base_test;
     uvm_config_db#(bit)::set(this, "env.ltssm_peer", (gen == 4) ? "peer_gen4" : "peer_gen3", 1'b1);
     uvm_config_db#(bit)::set(this, "env.ltssm_peer", "dllp_fc_enable", 1'b1);
     uvm_config_db#(bit)::set(null, "*", "peer_perf_rc", 1'b1);
+    uvm_config_db#(int unsigned)::set(null, "*", "peer_g3_skp_blocks", 20);  // SKP between the packets
     uvm_config_db#(bit)::set(this, "env.scoreboard", "ltssm_l0_mode", 1'b1);
     super.build_phase(phase);
   endfunction

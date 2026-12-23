@@ -159,6 +159,7 @@ Under `rtl/pcie_ctrl/mac/` (names locked for follow-on slices):
 | `rivet_ltssm` | State machine, timers, power/rate requests, link_up / cfg_ltssm_state |
 | `rivet_mac_os_tx` | Ordered-set / TS encoder → symbol stream to PIPE adapter |
 | `rivet_mac_os_rx` | Symbol stream → OS/TS detect, Idle, DLLP/TLP unstripe, deskew hooks |
+| `rivet_mac_rx_blk` (in `rivet_mac_os_rx.sv`) | 128b/130b data stream → DLLPs and TLPs; framing errors |
 | `rivet_mac_scrambler` / `_descrambler` | Per-lane Gen2 LFSR (K/TS bypass) |
 | `rivet_mac_lane_map` | Full reverse logical↔physical (optional Spec; product) |
 | `rivet_mac_pipe_adapter` | Pack/unpack `LANES` × `PIPE_DATA_WIDTH`; drive `rivet_pipe_if.mac` |
@@ -256,6 +257,29 @@ the loop stays honest against a real Root Port.
 
 `rivet_mac_os_tx` / `rivet_mac_os_rx`: DLLP path untied when `pkt_en` (L0
 `accept_dll_tlp`) for `LANES` ∈ {1,2,4}. Verilator: `scripts/sim_sdp_loop.ps1`.
+### Data stream at 8.0 and 16.0 GT/s
+
+128b/130b has no K-symbols. Packets are framed with tokens (Base 4.0, 4.2.2.3), each a whole number of DWs:
+
+| Token | Symbols | Use |
+|-------|---------|-----|
+| STP | `{Length[3:0], Fh}`, `{parity, Length[10:4]}`, `{FCRC[3:0], Seq[11:8]}`, `Seq[7:0]` | Starts a TLP. Length counts DWs from the token through the LCRC. There is no END |
+| SDP | `F0h ACh` | Starts a DLLP: six more bytes, no END |
+| EDB | `C0h` × 4 | Right after a TLP: the TLP is nullified |
+| EDS | `1Fh 80h 90h 00h` | Last DW of a data block when an ordered set comes next |
+| IDL | `00h` | Between packets |
+
+`rivet_mac_os_tx` sends EDS before each SKP set and before it leaves L0. `rivet_mac_rx_blk` checks each token. On a framing error it drops what follows up to the next ordered set and the LTSSM goes to Recovery.
+
+**Not verified against a real partner.** The packet framing follows the standard, but Gen3 and Gen4 still differ from it in these ways, so do not expect a link with other silicon yet:
+
+- The SKP set has no SKP_END symbol and is not sent every 370 to 375 blocks.
+- No SDS ordered set starts a data stream.
+- Symbols 8 to 15 of the training sets are zero, and every lane scrambles from the same seed.
+- `TxDataValid` does not pace 130 bits onto the PIPE.
+- At x1 and x2 a token must start on a DW boundary of the PIPE word.
+- The FCRC and parity equations were derived from public sources and checked against the known EDS value. Check them against the Base Specification.
+
 ---
 
 ## 7. Lane matrix

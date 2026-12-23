@@ -174,6 +174,25 @@ class rivet_axi_tlp_util;
     frame_bytes = base + 4;
   endfunction
 
+  // 128b/130b STP token (Base 4.0, 4.2.2.3.1), first Symbol in the low byte.
+  // Separate from the design's: FCRC here is a bit-by-bit division of the
+  // Length, L[0] first, by x^4 + x + 1.
+  static function logic [31:0] stp_token(input int unsigned len_dw,
+                                         input logic [11:0] seq);
+    logic [14:0] r;
+    logic        par;
+    r   = '0;
+    par = 1'b0;
+    for (int i = 0; i < 11; i++) begin
+      r[14 - i] = len_dw[i];
+      par      ^= len_dw[i];
+    end
+    for (int i = 14; i >= 4; i--)
+      if (r[i]) r = r ^ (15'h13 << (i - 4));
+    par ^= ^r[3:0];
+    return {seq[7:0], r[3:0], seq[11:8], par, len_dw[10:4], len_dw[3:0], 4'hF};
+  endfunction
+
   // STP + payload + END (idx 0 = STP, idx nbytes+1 = END).
   static function logic [8:0] framed_tlp_sym(
       input int unsigned idx,

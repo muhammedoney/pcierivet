@@ -9,9 +9,9 @@
 // window: with two symbols per pclk a TS can complete on either symbol phase,
 // so both alignments are compared each cycle.
 //
-// Packet framing uses a registered symbol pre-decoder feeding a 16-byte
-// byte-packing gearbox and a 32x64b distributed LUTRAM so 250 MHz timing
-// closes without a 160-byte byte-address mux.
+// 8b/10b packet framing uses a registered symbol pre-decoder feeding a
+// byte-packing gearbox so 250 MHz timing closes without a 160-byte
+// byte-address mux. At 8 and 16 GT/s rivet_mac_rx_blk does the framing.
 
 module rivet_mac_os_rx #(
   parameter int unsigned LANES           = 1,
@@ -682,8 +682,10 @@ module rivet_mac_os_rx #(
 
   // RxStatus errors that the LTSSM treats as loss of a trained link. SKP
   // add/remove are expected elastic-buffer activity, not errors.
+  // So is a framing error in the 128b/130b data stream (4.2.2.3.4).
+  logic blk_ferr;
   always_comb begin
-    rx_err_o = 1'b0;
+    rx_err_o = blk_ferr;
     for (int unsigned l = 0; l < LANES; l++) begin
       if (lane_en_rx_q[l]) begin
         case (rxstatus_i[3*l +: 3])
@@ -697,6 +699,68 @@ module rivet_mac_os_rx #(
     end
   end
 
+  // Local copies of LTSSM control for packet receive. Packets move at 8b/10b
+  // on the 16-bit PIPE, at 8 GT/s on the 32-bit one, and at 16 GT/s on the
+  // 64-bit one.
+  always_ff @(posedge pclk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      gf_gen3_rx_q <= 1'b0;
+      lane_en_rx_q <= '0;
+    end else begin
+      gf_gen3_rx_q <= ((PIPE_DATA_WIDTH == 32) && (rate_i == RIVET_PIPE_RATE_GEN3)) ||
+                      ((PIPE_DATA_WIDTH == 64) && (rate_i == RIVET_PIPE_RATE_GEN4));
+      lane_en_rx_q <= lane_en_i;
+    end
+  end
+
+  if (PIPE_DATA_WIDTH >= 32) begin : g_rx_blk
+    // 128b/130b data stream: one symbol time per lane after the other.
+    localparam int unsigned NDW = PIPE_DATA_WIDTH / 8;
+    logic [32*NDW-1:0] blk_data;
+    logic [3:0]        blk_ndw;
+
+    always_comb begin
+      logic [2:0] n_l;
+      logic [1:0] act [4];
+      n_l = '0;
+      for (int unsigned i = 0; i < 4; i++) act[i] = '0;
+      for (int unsigned l = 0; l < LANES; l++) begin
+        if (lane_en_rx_q[l]) begin
+          act[n_l[1:0]] = 2'(l);
+          n_l           = n_l + 3'd1;
+        end
+      end
+      blk_data = '0;
+      for (int unsigned s = 0; s < SYMS; s++) begin
+        for (int unsigned k = 0; k < LANES; k++) begin
+          automatic logic [7:0] b = '0;
+          for (int unsigned l = 0; l < LANES; l++)
+            if ((3'(k) < n_l) && (act[k] == 2'(l))) b = sym_data_i[PIPE_DATA_WIDTH*l + 8*s +: 8];
+          if (n_l == 3'd1)      begin if (k == 0) blk_data[8*s +: 8]          = b; end
+          else if (n_l == 3'd2) begin if (k < 2)  blk_data[8*(2*s + k) +: 8]  = b; end
+          else                                    blk_data[8*(4*s + k) +: 8]  = b;
+        end
+      end
+      // SYMS symbols on each lane, four to a DW.
+      blk_ndw = 4'((SYMS / 4) * ((n_l >= 3'd4) ? 4 : ((n_l >= 3'd2) ? 2 : 1)));
+    end
+
+    rivet_mac_rx_blk #(.NDW(NDW)) u_rx_blk (
+      .clk_i        (pclk_i),
+      .rst_ni       (rst_ni),
+      .en_i         (gf_gen3_rx_q),
+      .valid_i      (sym_valid_i[0] && lane_en_rx_q[0]),
+      .os_i         (os_block_i[0]),
+      .ndw_i        (blk_ndw),
+      .data_i       (blk_data),
+      .frame_err_o  (blk_ferr),
+      .beat_o       (dll_rx_beat_o),
+      .beat_valid_o (dll_rx_valid_o),
+      .beat_ready_i (dll_rx_ready_i)
+    );
+  end else begin : g_rx_8b10b
+  assign blk_ferr = 1'b0;
+
   // ---------------------------------------------------------------------------
   // Packet framing RX: SDP + 6 D-bytes + END, or STP + N D-bytes + END/EDB
   // striped across enabled lanes (Gen2 16b PIPE).
@@ -705,7 +769,6 @@ module rivet_mac_os_rx #(
   // one frame overlaps capture of the next, so a 4 KB completion does not
   // stall the wire for a second copy.
   // ---------------------------------------------------------------------------
-  localparam bit PKT_RX_OK           = (PIPE_DATA_WIDTH == 16);
   // A 32-bit PIPE symbol time is 16 bytes. Playback hands the DLL that
   // much per beat. The 16-bit PIPE stays at 8 bytes.
   // Playback beat. Gen2 is 8 bytes, Gen3 is 16, Gen4 (64-bit PIPE) is 32.
@@ -754,74 +817,23 @@ module rivet_mac_os_rx #(
   logic [4:0]       p0a_start_idx_q;
   logic [5:0]       p0a_base_q;
   logic [31:0]      p0a_after_start_q;
-  // Gen3 TLP: STP, then a 2-byte length, then that many DLL bytes. The length
-  // is stripped here and the following idle byte is presented as END so the
-  // Gen2 gearbox can run. Gen3 DLLP: SDP, then 6 payload bytes, then END.
-  // Payload and CRC bytes may equal FB, 5C, FD, or FE, so both framing bodies
-  // mask token detection until their byte counts expire.
-  logic [2:0]       gf_st_q;
-  logic [15:0]      gf_left_q;
-  logic             gf_left_hi_z_q;
-
   // Raw token detect is per symbol. All SYMS symbols on a lane share one
   // enable bit, so lane-periodic compaction packs enabled symbols into
-  // dense slots 0..gf_raw_cnt-1, registers Stage IN (in_*_q), runs Stage G0
-  // (framing state + metadata -> g0_*_q), then Stage G1 (filter + 5:1 compact
-  // -> p0_*_q) so every stage fits cleanly inside 4 ns at 250 MHz.
-  logic              gf_gen3_c;
+  // dense slots 0..gf_raw_cnt-1. Two register stages (in_*_q, g0_*_q) carry
+  // them to P0.
   logic              gf_ok_c;
   logic [5:0]        gf_raw_cnt_c;
   logic [NSYM-1:0]   gf_sdp_c, gf_stp_c, gf_end_c, gf_edb_c, gf_k_c;
   logic [8*NSYM-1:0] gf_data_pack;
 
-  // Stage IN registers (dense raw stream + pre-decoded high-byte-zero hints).
-  // gf_gen3_rx_q and lane_en_rx_q are declared with the TS counters.
-  logic              in_gen3_q;
   logic              in_ok_q;
   logic [5:0]        in_cnt_q;
   logic [NSYM-1:0]   in_sdp_q, in_stp_q, in_end_q, in_edb_q, in_k_q;
   logic [8*NSYM-1:0] in_data_q;
-  logic [31:0]       in_tok_q;
-  logic [31:0]       in_l_hi_z_q;
-  logic [31:0]       in_l_hi6_z_q;
-  logic [31:0]       in_l_hi6_1_q;
-
-  // Stage G0 combinational outputs from rivet_mac_gf_scan_meta.
-  logic [2:0]        gf_st_f;
-  logic [15:0]       gf_left_f;
-  logic              gf_left_hi_z_f;
-  logic              g0_open_fin_c;
-  logic [5:0]        g0_h0_c;
-  logic              g0_end_pos0_v_c, g0_dllp_end0_v_c;
-  logic [5:0]        g0_end_pos0_c, g0_dllp_end0_c;
-  logic [1:0]        g0_s1_drops_c;
-  logic              g0_found_c;
-  logic [4:0]        g0_s_idx_c;
-  logic              g0_end_pos1_v_c, g0_dllp_end1_v_c;
-  logic [5:0]        g0_end_pos1_c, g0_dllp_end1_c;
-  logic [1:0]        g0_s2_drops_c;
-
-  // Stage G0 pipeline registers feeding Stage G1 compaction.
-  logic              g0_gen3_q;
   logic              g0_ok_q;
   logic [5:0]        g0_cnt_q;
   logic [NSYM-1:0]   g0_sdp_q, g0_stp_q, g0_end_q, g0_edb_q, g0_k_q;
   logic [8*NSYM-1:0] g0_data_q;
-  logic              g0_open_fin_q;
-  logic [5:0]        g0_h0_q;
-  logic              g0_end_pos0_v_q, g0_dllp_end0_v_q;
-  logic [5:0]        g0_end_pos0_q, g0_dllp_end0_q;
-  logic [1:0]        g0_s1_drops_q;
-  logic              g0_found_q;
-  logic [4:0]        g0_s_idx_q;
-  logic              g0_end_pos1_v_q, g0_dllp_end1_v_q;
-  logic [5:0]        g0_end_pos1_q, g0_dllp_end1_q;
-  logic [1:0]        g0_s2_drops_q;
-
-  // Stage G1 combinational outputs from rivet_mac_gf_compact -> p0_*_q.
-  logic [5:0]        gf_cnt_f;
-  logic [NSYM-1:0]   gf_sdp_f, gf_stp_f, gf_end_f, gf_edb_f, gf_k_f;
-  logic [8*NSYM-1:0] gf_data_f;
 
   // Balanced 32-bit priority encoder (lowest set bit).
   function automatic logic [5:0] prio32(input logic [31:0] m);
@@ -858,15 +870,14 @@ module rivet_mac_os_rx #(
     logic [NSYM-1:0]  raw_sdp, raw_stp, raw_end, raw_edb, raw_k;
     logic [7:0]       raw_data [0:NSYM-1];
 
-    gf_gen3_c = gf_gen3_rx_q;
-    gf_ok_c   = (PKT_RX_OK || gf_gen3_c) && sym_valid_i[0] && lane_en_rx_q[0];
+    gf_ok_c = sym_valid_i[0] && lane_en_rx_q[0];
 
     // Keep gf_ok_c (sym_valid_i[0]) out of lane_e/lane_k/gf_data_pack so the
-    // descrambler valid bit does not feed the crossbar or in_l_hi6_1_q.
+    // descrambler valid bit does not feed the crossbar.
     lane_k = 3'd0;
     for (int unsigned i = 0; i < 4; i++) act_l[i] = 2'd0;
     for (int unsigned l = 0; l < LANES; l++) begin
-      lane_e[l] = lane_en_rx_q[l] && !(gf_gen3_c && os_block_i[l]);
+      lane_e[l] = lane_en_rx_q[l];
       if (lane_e[l]) begin
         act_l[lane_k[1:0]] = 2'(l);
         lane_k             = lane_k + 3'd1;
@@ -884,12 +895,11 @@ module rivet_mac_os_rx #(
         automatic int unsigned p = s * LANES + l;
         automatic logic [7:0] b = sym_data_i[PIPE_DATA_WIDTH*l + 8*s +: 8];
         automatic logic k = (s < 2) ? sym_datak_i[2*l + s] : 1'b0;
-        automatic logic tok = k || (gf_gen3_c && !os_block_i[l]);
         automatic logic e = lane_e[l];
-        raw_sdp[p]  = e && tok && (b == RIVET_SYM_SDP);
-        raw_stp[p]  = e && tok && (b == RIVET_SYM_STP);
-        raw_end[p]  = e && tok && (b == RIVET_SYM_END);
-        raw_edb[p]  = e && tok && (b == RIVET_SYM_EDB);
+        raw_sdp[p]  = e && k && (b == RIVET_SYM_SDP);
+        raw_stp[p]  = e && k && (b == RIVET_SYM_STP);
+        raw_end[p]  = e && k && (b == RIVET_SYM_END);
+        raw_edb[p]  = e && k && (b == RIVET_SYM_EDB);
         raw_k[p]    = e && k;
         raw_data[p] = b;
       end
@@ -924,106 +934,8 @@ module rivet_mac_os_rx #(
     end
   end
 
-  generate
-    if (PIPE_DATA_WIDTH >= 32) begin : g_gf_scan
-      rivet_mac_gf_scan_meta #(
-        .NSYM      (NSYM),
-        .DLLP_BYTES(RIVET_DLLP_WIRE_BYTES)
-      ) u_gf_meta (
-        .st_i         (gf_st_q),
-        .left_i       (gf_left_q),
-        .left_hi_z_i  (gf_left_hi_z_q),
-        .cnt_i        (in_cnt_q),
-        .stp_i        (in_stp_q),
-        .tok_i        (in_tok_q),
-        .data_i       (in_data_q),
-        .l_hi_z_i     (in_l_hi_z_q),
-        .l_hi6_z_i    (in_l_hi6_z_q),
-        .l_hi6_1_i    (in_l_hi6_1_q),
-        .st_o         (gf_st_f),
-        .left_o       (gf_left_f),
-        .left_hi_z_o  (gf_left_hi_z_f),
-        .open_fin_o   (g0_open_fin_c),
-        .h0_o         (g0_h0_c),
-        .end_pos0_v_o (g0_end_pos0_v_c),
-        .end_pos0_o   (g0_end_pos0_c),
-        .dllp_end0_v_o(g0_dllp_end0_v_c),
-        .dllp_end0_o  (g0_dllp_end0_c),
-        .s1_drops_o   (g0_s1_drops_c),
-        .found_o      (g0_found_c),
-        .s_idx_o      (g0_s_idx_c),
-        .end_pos1_v_o (g0_end_pos1_v_c),
-        .end_pos1_o   (g0_end_pos1_c),
-        .dllp_end1_v_o(g0_dllp_end1_v_c),
-        .dllp_end1_o  (g0_dllp_end1_c),
-        .s2_drops_o   (g0_s2_drops_c)
-      );
-
-      rivet_mac_gf_compact #(
-        .NSYM(NSYM)
-      ) u_gf_compact (
-        .cnt_i        (g0_cnt_q),
-        .sdp_i        (g0_sdp_q),
-        .stp_i        (g0_stp_q),
-        .end_i        (g0_end_q),
-        .edb_i        (g0_edb_q),
-        .k_i          (g0_k_q),
-        .data_i       (g0_data_q),
-        .open_fin_i   (g0_open_fin_q),
-        .h0_i         (g0_h0_q),
-        .end_pos0_v_i (g0_end_pos0_v_q),
-        .end_pos0_i   (g0_end_pos0_q),
-        .dllp_end0_v_i(g0_dllp_end0_v_q),
-        .dllp_end0_i  (g0_dllp_end0_q),
-        .s1_drops_i   (g0_s1_drops_q),
-        .found_i      (g0_found_q),
-        .s_idx_i      (g0_s_idx_q),
-        .end_pos1_v_i (g0_end_pos1_v_q),
-        .end_pos1_i   (g0_end_pos1_q),
-        .dllp_end1_v_i(g0_dllp_end1_v_q),
-        .dllp_end1_i  (g0_dllp_end1_q),
-        .s2_drops_i   (g0_s2_drops_q),
-        .cnt_o        (gf_cnt_f),
-        .sdp_o        (gf_sdp_f),
-        .stp_o        (gf_stp_f),
-        .end_o        (gf_end_f),
-        .edb_o        (gf_edb_f),
-        .k_o          (gf_k_f),
-        .data_o       (gf_data_f)
-      );
-    end else begin : g_gf_passthru
-      assign gf_st_f          = '0;
-      assign gf_left_f        = '0;
-      assign gf_left_hi_z_f   = 1'b1;
-      assign g0_open_fin_c    = 1'b0;
-      assign g0_h0_c          = '0;
-      assign g0_end_pos0_v_c  = 1'b0;
-      assign g0_end_pos0_c    = '0;
-      assign g0_dllp_end0_v_c = 1'b0;
-      assign g0_dllp_end0_c   = '0;
-      assign g0_s1_drops_c    = '0;
-      assign g0_found_c       = 1'b0;
-      assign g0_s_idx_c       = '0;
-      assign g0_end_pos1_v_c  = 1'b0;
-      assign g0_end_pos1_c    = '0;
-      assign g0_dllp_end1_v_c = 1'b0;
-      assign g0_dllp_end1_c   = '0;
-      assign g0_s2_drops_c    = '0;
-      assign gf_cnt_f         = g0_cnt_q;
-      assign gf_sdp_f         = g0_sdp_q;
-      assign gf_stp_f         = g0_stp_q;
-      assign gf_end_f         = g0_end_q;
-      assign gf_edb_f         = g0_edb_q;
-      assign gf_k_f           = g0_k_q;
-      assign gf_data_f        = g0_data_q;
-    end
-  endgenerate
-
   always_ff @(posedge pclk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      gf_gen3_rx_q     <= 1'b0;
-      lane_en_rx_q     <= '0;
-      in_gen3_q        <= 1'b0;
       in_ok_q          <= 1'b0;
       in_cnt_q         <= '0;
       in_sdp_q         <= '0;
@@ -1032,14 +944,6 @@ module rivet_mac_os_rx #(
       in_edb_q         <= '0;
       in_k_q           <= '0;
       in_data_q        <= '0;
-      in_tok_q         <= '0;
-      in_l_hi_z_q      <= '0;
-      in_l_hi6_z_q     <= '0;
-      in_l_hi6_1_q     <= '0;
-      gf_st_q          <= '0;
-      gf_left_q        <= '0;
-      gf_left_hi_z_q   <= 1'b1;
-      g0_gen3_q        <= 1'b0;
       g0_ok_q          <= 1'b0;
       g0_cnt_q         <= '0;
       g0_sdp_q         <= '0;
@@ -1048,20 +952,6 @@ module rivet_mac_os_rx #(
       g0_edb_q         <= '0;
       g0_k_q           <= '0;
       g0_data_q        <= '0;
-      g0_open_fin_q    <= 1'b0;
-      g0_h0_q          <= '0;
-      g0_end_pos0_v_q  <= 1'b0;
-      g0_end_pos0_q    <= '0;
-      g0_dllp_end0_v_q <= 1'b0;
-      g0_dllp_end0_q   <= '0;
-      g0_s1_drops_q    <= '0;
-      g0_found_q       <= 1'b0;
-      g0_s_idx_q       <= '0;
-      g0_end_pos1_v_q  <= 1'b0;
-      g0_end_pos1_q    <= '0;
-      g0_dllp_end1_v_q <= 1'b0;
-      g0_dllp_end1_q   <= '0;
-      g0_s2_drops_q    <= '0;
       p0_lanes_ok_q    <= 1'b0;
       p0_cnt_q         <= '0;
       p0_sdp_q         <= '0;
@@ -1084,13 +974,6 @@ module rivet_mac_os_rx #(
       p0a_base_q        <= '0;
       p0a_after_start_q <= '0;
     end else begin
-      // Local copies of LTSSM control for packet-RX Stage IN.
-      gf_gen3_rx_q <= ((PIPE_DATA_WIDTH == 32) && (rate_i == RIVET_PIPE_RATE_GEN3)) ||
-                      ((PIPE_DATA_WIDTH == 64) && (rate_i == RIVET_PIPE_RATE_GEN4));
-      lane_en_rx_q <= lane_en_i;
-
-      // Stage IN: register dense raw symbols + pre-decoded TLP length hints.
-      in_gen3_q <= gf_gen3_c;
       in_ok_q   <= gf_ok_c;
       in_cnt_q  <= gf_raw_cnt_c;
       in_sdp_q  <= gf_sdp_c;
@@ -1099,18 +982,7 @@ module rivet_mac_os_rx #(
       in_edb_q  <= gf_edb_c;
       in_k_q    <= gf_k_c;
       in_data_q <= gf_data_pack;
-      for (int unsigned d = 0; d < 32; d++) begin
-        automatic logic [7:0] b0 = ((d + 1) < NSYM) ? gf_data_pack[8*(d + 1) +: 8] : 8'h00;
-        automatic logic [7:0] b1 = ((d + 2) < NSYM) ? gf_data_pack[8*(d + 2) +: 8] : 8'h00;
-        in_tok_q[d]     <= (d < NSYM) && (6'(d) < gf_raw_cnt_c) &&
-                           (gf_stp_c[d] || gf_sdp_c[d]);
-        in_l_hi_z_q[d]  <= (b1 == 8'h00) && (b0[7:5] == 3'b000);
-        in_l_hi6_z_q[d] <= (b1 == 8'h00) && (b0[7:6] == 2'b00);
-        in_l_hi6_1_q[d] <= (b1 == 8'h00) && (b0[7:6] == 2'b01);
-      end
 
-      // Stage G0: advance framing state and latch compact metadata.
-      g0_gen3_q <= in_gen3_q;
       g0_ok_q   <= in_ok_q;
       g0_cnt_q  <= in_cnt_q;
       g0_sdp_q  <= in_sdp_q;
@@ -1119,68 +991,17 @@ module rivet_mac_os_rx #(
       g0_edb_q  <= in_edb_q;
       g0_k_q    <= in_k_q;
       g0_data_q <= in_data_q;
-      if (in_gen3_q) begin
-        gf_st_q          <= gf_st_f;
-        gf_left_q        <= gf_left_f;
-        gf_left_hi_z_q   <= gf_left_hi_z_f;
-        g0_open_fin_q    <= g0_open_fin_c;
-        g0_h0_q          <= g0_h0_c;
-        g0_end_pos0_v_q  <= g0_end_pos0_v_c;
-        g0_end_pos0_q    <= g0_end_pos0_c;
-        g0_dllp_end0_v_q <= g0_dllp_end0_v_c;
-        g0_dllp_end0_q   <= g0_dllp_end0_c;
-        g0_s1_drops_q    <= g0_s1_drops_c;
-        g0_found_q       <= g0_found_c;
-        g0_s_idx_q       <= g0_s_idx_c;
-        g0_end_pos1_v_q  <= g0_end_pos1_v_c;
-        g0_end_pos1_q    <= g0_end_pos1_c;
-        g0_dllp_end1_v_q <= g0_dllp_end1_v_c;
-        g0_dllp_end1_q   <= g0_dllp_end1_c;
-        g0_s2_drops_q    <= g0_s2_drops_c;
-      end else begin
-        gf_st_q          <= '0;
-        gf_left_q        <= '0;
-        gf_left_hi_z_q   <= 1'b1;
-        g0_open_fin_q    <= 1'b0;
-        g0_h0_q          <= '0;
-        g0_end_pos0_v_q  <= 1'b0;
-        g0_end_pos0_q    <= '0;
-        g0_dllp_end0_v_q <= 1'b0;
-        g0_dllp_end0_q   <= '0;
-        g0_s1_drops_q    <= '0;
-        g0_found_q       <= 1'b0;
-        g0_s_idx_q       <= '0;
-        g0_end_pos1_v_q  <= 1'b0;
-        g0_end_pos1_q    <= '0;
-        g0_dllp_end1_v_q <= 1'b0;
-        g0_dllp_end1_q   <= '0;
-        g0_s2_drops_q    <= '0;
-      end
 
-      // Stage G1: register filtered & compacted P0 stream.
       p0_lanes_ok_q <= g0_ok_q;
-      if (g0_gen3_q) begin
-        p0_cnt_q <= gf_cnt_f;
-        p0_sdp_q <= gf_sdp_f;
-        p0_stp_q <= gf_stp_f;
-        p0_end_q <= gf_end_f;
-        p0_edb_q <= gf_edb_f;
-        p0_k_q   <= gf_k_f;
-        for (int unsigned p = 0; p < NSYM; p++) begin
-          p0_data_q[p] <= gf_data_f[8*p +: 8];
-          p0_nz_q[p]   <= (gf_data_f[8*p +: 8] != 8'h00);
-        end
-      end else begin
-        p0_cnt_q <= g0_cnt_q;
-        p0_sdp_q <= g0_sdp_q;
-        p0_stp_q <= g0_stp_q;
-        p0_end_q <= g0_end_q;
-        p0_edb_q <= g0_edb_q;
-        p0_k_q   <= g0_k_q;
-        for (int unsigned p = 0; p < NSYM; p++) begin
-          p0_data_q[p] <= g0_data_q[8*p +: 8];
-          p0_nz_q[p]   <= (g0_data_q[8*p +: 8] != 8'h00);
-        end
+      p0_cnt_q      <= g0_cnt_q;
+      p0_sdp_q      <= g0_sdp_q;
+      p0_stp_q      <= g0_stp_q;
+      p0_end_q      <= g0_end_q;
+      p0_edb_q      <= g0_edb_q;
+      p0_k_q        <= g0_k_q;
+      for (int unsigned p = 0; p < NSYM; p++) begin
+        p0_data_q[p] <= g0_data_q[8*p +: 8];
+        p0_nz_q[p]   <= (g0_data_q[8*p +: 8] != 8'h00);
       end
 
       // Stage P0a: pre-decode first SDP/STP index & after-start mask.
@@ -1772,7 +1593,7 @@ module rivet_mac_os_rx #(
                 nullified = !p0_end_w[tp[4:0]] && p0_edb_w[tp[4:0]];
                 if (!p0_end_w[tp[4:0]] && !p0_edb_w[tp[4:0]])
                   err = 1'b1;
-                if (PKT_RX_OK && !gf_gen3_rx_q && p0_end_w[tp[4:0]] &&
+                if (p0_end_w[tp[4:0]] &&
                     (p0a_saw_stp_q || p0a_saw_sdp_q) && (p0a_start_idx_q > tp[4:0]))
                   chain_go = 1'b1;
               end
@@ -1826,7 +1647,7 @@ module rivet_mac_os_rx #(
               nullified = !p0_end_w[tp[4:0]] && p0_edb_w[tp[4:0]];
               if (!p0_end_w[tp[4:0]] && !p0_edb_w[tp[4:0]] && p0_k_w[tp[4:0]])
                 err = 1'b1;
-              if (PKT_RX_OK && !gf_gen3_rx_q && (p0_end_w[tp[4:0]] || p0_edb_w[tp[4:0]]) &&
+              if ((p0_end_w[tp[4:0]] || p0_edb_w[tp[4:0]]) &&
                   (p0a_saw_stp_q || p0a_saw_sdp_q) && (p0a_start_idx_q > tp[4:0]))
                 chain_go = 1'b1;
               cap_n     = {1'b0, tp[4:0]};
@@ -2294,605 +2115,578 @@ module rivet_mac_os_rx #(
 
   assign dll_rx_beat_o  = dll_beat_q;
   assign dll_rx_valid_o = dll_beat_valid_q;
+  end
 
 endmodule : rivet_mac_os_rx
 
-// Stage G0 of Gen3/Gen4 framing filter: advances (st_i, left_i) and produces
-// compact metadata for Stage G1. Pre-decoded l_hi_z_i and registered
-// left_hi_z_i eliminate 16-bit comparison carry chains from the critical path.
-module rivet_mac_gf_scan_meta #(
-  parameter int unsigned NSYM       = 32,
-  parameter int unsigned DLLP_BYTES = 6
+// Packet receiver for the 128b/130b data stream (Base 4.0, 4.2.2.3).
+//
+// The stream comes in as DWs; at every rate and width here one beat is a
+// whole number of them. A token starts on a DW, so one beat can hold the end
+// of a TLP, whole DLLPs and TLPs, and the start of another TLP.
+//
+//   in  -> n: raw beat, tokens decoded
+//   n   -> h: for every DW, which later DWs would start a token
+//   h   -> k: walk the beat from the open packet's end, tag TLP DWs
+//   k   -> w: pack tagged DWs into the banks of a circular RAM
+//   RAM -> win -> beat: cut frames at their end tag for the DLL
+//
+// A TLP is stored from its STP token on: bytes 2 and 3 of the token are the
+// sequence number, which the DLL wants in front of the TLP. DLLPs go through
+// a queue of their own and pass waiting TLPs.
+//
+// A framing error stops the walk until the next ordered set and is reported,
+// which sends the LTSSM to Recovery.
+module rivet_mac_rx_blk #(
+  parameter int unsigned NDW    = 4,      // DWs per full beat, 4 or 8
+  parameter int unsigned RAM_DW = 8192    // power of two
 ) (
-  input  logic [2:0]          st_i,
-  input  logic [15:0]         left_i,
-  input  logic                left_hi_z_i,
-  input  logic [5:0]          cnt_i,
-  input  logic [NSYM-1:0]     stp_i,
-  input  logic [31:0]         tok_i,
-  input  logic [8*NSYM-1:0]   data_i,
-  input  logic [31:0]         l_hi_z_i,
-  input  logic [31:0]         l_hi6_z_i,
-  input  logic [31:0]         l_hi6_1_i,
-  output logic [2:0]          st_o,
-  output logic [15:0]         left_o,
-  output logic                left_hi_z_o,
-  output logic                open_fin_o,
-  output logic [5:0]          h0_o,
-  output logic                end_pos0_v_o,
-  output logic [5:0]          end_pos0_o,
-  output logic                dllp_end0_v_o,
-  output logic [5:0]          dllp_end0_o,
-  output logic [1:0]          s1_drops_o,
-  output logic                found_o,
-  output logic [4:0]          s_idx_o,
-  output logic                end_pos1_v_o,
-  output logic [5:0]          end_pos1_o,
-  output logic                dllp_end1_v_o,
-  output logic [5:0]          dllp_end1_o,
-  output logic [1:0]          s2_drops_o
+  input  logic              clk_i,
+  input  logic              rst_ni,
+  input  logic              en_i,         // block rate
+  input  logic              valid_i,
+  input  logic              os_i,         // ordered-set block
+  input  logic [3:0]        ndw_i,        // DWs in this beat: 1, 2, 4, or 8
+  input  logic [32*NDW-1:0] data_i,
+  output logic              frame_err_o,
+
+  output rivet_pkg::rivet_dll_mac_rx_beat_t beat_o,
+  output logic                              beat_valid_o,
+  input  logic                              beat_ready_i
 );
+  import rivet_pkg::*;
 
-  function automatic logic [5:0] prio32(input logic [31:0] m);
-    logic [7:0]  g_v;
-    logic [1:0]  g_i [8];
-    logic [1:0]  h_v;
-    logic [3:0]  h_i [2];
-    logic        v;
-    logic [4:0]  idx;
-    for (int unsigned g = 0; g < 8; g++) begin
-      g_v[g] = |m[4*g +: 4];
-      if      (m[4*g + 0]) g_i[g] = 2'd0;
-      else if (m[4*g + 1]) g_i[g] = 2'd1;
-      else if (m[4*g + 2]) g_i[g] = 2'd2;
-      else                 g_i[g] = 2'd3;
-    end
-    for (int unsigned h = 0; h < 2; h++) begin
-      h_v[h] = |g_v[4*h +: 4];
-      if      (g_v[4*h + 0]) h_i[h] = {2'd0, g_i[4*h + 0]};
-      else if (g_v[4*h + 1]) h_i[h] = {2'd1, g_i[4*h + 1]};
-      else if (g_v[4*h + 2]) h_i[h] = {2'd2, g_i[4*h + 2]};
-      else                   h_i[h] = {2'd3, g_i[4*h + 3]};
-    end
-    v   = h_v[0] || h_v[1];
-    idx = h_v[0] ? {1'b0, h_i[0]} : {1'b1, h_i[1]};
-    return {v, idx};
-  endfunction
+  localparam int unsigned IW   = $clog2(NDW);
+  localparam int unsigned AW   = $clog2(RAM_DW);
+  localparam int unsigned RW   = AW - IW;
+  localparam int unsigned NDL  = NDW / 2;           // DLLPs that can end in a beat
+  localparam int unsigned DLQ  = 32;                // DLLP queue
+  localparam int unsigned DQW  = $clog2(DLQ);
+  localparam int unsigned WIN  = 4 * NDW;
+  localparam int unsigned WW   = $clog2(WIN + 1);
+  localparam int unsigned HIGH = RAM_DW - 1032 - 8 * NDW;
 
-  always_comb begin
-    logic [31:0] stp_w;
-    logic [7:0]  data_b [0:63];
-
-    // Precomputed per-position Step-2 decisions (zero dependence on st_i/left_i).
-    logic [31:0] stp_fin_at;
-    logic [31:0] stp_hi_z_at;
-    logic [31:0] dllp_fin_at;
-    logic [5:0]  end1_at [0:31];
-    logic [15:0] left_step2_at [0:31];
-    logic [31:0] left_hi_z_step2_at;
-    logic [2:0]  st_step2_at [0:31];
-    logic [1:0]  s2_drops_at [0:31];
-    logic [31:0] end_pos1_v_at;
-    logic [31:0] dllp_end1_v_at;
-    logic [5:0]  dllp_end1_at [0:31];
-
-    // Step 1: resolve any open packet carried in (st_i, left_i).
-    logic        open_fin;
-    logic [5:0]  h0;
-    logic        end_pos0_v, dllp_end0_v;
-    logic [5:0]  end_pos0, dllp_end0;
-    logic [1:0]  s1_drops;
-    logic [2:0]  mid_st;
-    logic [15:0] mid_left;
-    logic        left_lt_cnt;
-
-    // Step 2: hunt from h0 for the first STP or SDP in the beat.
-    logic [31:0] cand;
-    logic [5:0]  sp;
-    logic        found;
-    logic [4:0]  s_idx;
-    logic        is_stp;
-    logic [5:0]  rem, rem_pay;
-    logic [7:0]  b0, b1;
-    logic [15:0] l_new;
-    logic        end_pos1_v, dllp_end1_v;
-    logic [5:0]  end_pos1, dllp_end1;
-    logic [1:0]  s2_drops;
-
-    stp_w = '0;
-    stp_w[NSYM-1:0] = stp_i;
-    for (int unsigned i = 0; i < 64; i++)
-      data_b[i] = (i < NSYM) ? data_i[8*i +: 8] : 8'h00;
-
-    for (int unsigned d = 0; d < 32; d++) begin
-      automatic logic [5:0]  rem_d = (cnt_i > (6'(d) + 6'd1)) ? (cnt_i - 6'd1 - 6'(d)) : 6'd0;
-      automatic logic [5:0]  rp_d  = (rem_d >= 6'd2) ? (rem_d - 6'd2) : 6'd0;
-      automatic logic [5:0]  lo_d  = data_b[d + 1][5:0] - rp_d;
-      automatic logic        bor_d = (data_b[d + 1][5:0] < rp_d);
-      automatic logic [9:0]  hi_d  = {data_b[d + 2], data_b[d + 1][7:6]};
-      automatic logic [15:0] stp_l_d  = {hi_d - {9'd0, bor_d}, lo_d};
-      automatic logic [15:0] dllp_l_d = 16'(DLLP_BYTES) - 16'(rem_d);
-      stp_fin_at[d]   = (rem_d >= 6'd2) && l_hi_z_i[d] &&
-                        ({1'b0, data_b[d + 1][4:0]} < rp_d);
-      stp_hi_z_at[d]  = (l_hi6_z_i[d] && !bor_d) || (l_hi6_1_i[d] && bor_d);
-      end1_at[d]      = 6'(d) + 6'd3 + {1'b0, data_b[d + 1][4:0]};
-      dllp_fin_at[d]  = (rem_d > 6'(DLLP_BYTES));
-      dllp_end1_at[d] = 6'(d) + 6'd1 + 6'(DLLP_BYTES);
-
-      end_pos1_v_at[d]  = 1'b0;
-      dllp_end1_v_at[d] = 1'b0;
-      if (stp_w[d]) begin
-        if (rem_d == 6'd0) begin
-          s2_drops_at[d]        = 2'd0;
-          st_step2_at[d]        = 3'd1;
-          left_step2_at[d]      = 16'd0;
-          left_hi_z_step2_at[d] = 1'b1;
-        end else if (rem_d == 6'd1) begin
-          s2_drops_at[d]        = 2'd1;
-          st_step2_at[d]        = 3'd2;
-          left_step2_at[d]      = {8'd0, data_b[d + 1]};
-          left_hi_z_step2_at[d] = (data_b[d + 1][7:6] == 2'b00);
-        end else begin
-          s2_drops_at[d] = 2'd2;
-          if (stp_fin_at[d]) begin
-            end_pos1_v_at[d]      = 1'b1;
-            st_step2_at[d]        = 3'd0;
-            left_step2_at[d]      = 16'd0;
-            left_hi_z_step2_at[d] = 1'b1;
-          end else begin
-            st_step2_at[d]        = 3'd3;
-            left_step2_at[d]      = stp_l_d;
-            left_hi_z_step2_at[d] = stp_hi_z_at[d];
-          end
-        end
-      end else begin
-        s2_drops_at[d]        = 2'd0;
-        left_hi_z_step2_at[d] = 1'b1;
-        if (dllp_fin_at[d]) begin
-          dllp_end1_v_at[d] = 1'b1;
-          st_step2_at[d]    = 3'd0;
-          left_step2_at[d]  = 16'd0;
-        end else begin
-          st_step2_at[d]    = 3'd4;
-          left_step2_at[d]  = dllp_l_d;
-        end
-      end
-    end
-
-    left_lt_cnt = left_hi_z_i && (left_i[5:0] < cnt_i);
-
-    open_fin    = 1'b0;
-    h0          = 6'd0;
-    end_pos0_v  = 1'b0;
-    end_pos0    = 6'd0;
-    dllp_end0_v = 1'b0;
-    dllp_end0   = 6'd0;
-    s1_drops    = 2'd0;
-    mid_st      = st_i;
-    mid_left    = left_i;
-
-    unique case (st_i)
-      3'd0: begin
-        open_fin = 1'b1;
-        h0       = 6'd0;
-        mid_st   = 3'd0;
-        mid_left = 16'd0;
-      end
-      3'd1: begin
-        if (cnt_i == 6'd0) begin
-          open_fin = 1'b0;
-          mid_st   = 3'd1;
-          mid_left = left_i;
-        end else if (cnt_i == 6'd1) begin
-          s1_drops = 2'd1;
-          open_fin = 1'b0;
-          mid_st   = 3'd2;
-          mid_left = {8'd0, data_b[0]};
-        end else begin
-          automatic logic [15:0] l1 = {data_b[1], data_b[0]};
-          automatic logic [5:0]  e1 = 6'd2 + {1'b0, data_b[0][4:0]};
-          automatic logic        e1_fin = (data_b[1] == 8'h00) &&
-                                          (data_b[0][7:5] == 3'b000) &&
-                                          (e1 < cnt_i);
-          s1_drops = 2'd2;
-          if (e1_fin) begin
-            open_fin   = 1'b1;
-            end_pos0_v = 1'b1;
-            end_pos0   = e1;
-            h0         = e1 + 6'd1;
-            mid_st     = 3'd0;
-            mid_left   = 16'd0;
-          end else begin
-            open_fin = 1'b0;
-            mid_st   = 3'd3;
-            mid_left = l1 - (16'(cnt_i) - 16'd2);
-          end
-        end
-      end
-      3'd2: begin
-        if (cnt_i == 6'd0) begin
-          open_fin = 1'b0;
-          mid_st   = 3'd2;
-          mid_left = left_i;
-        end else begin
-          automatic logic [15:0] l2 = {data_b[0], left_i[7:0]};
-          automatic logic [5:0]  e2 = 6'd1 + {1'b0, left_i[4:0]};
-          automatic logic        e2_fin = (data_b[0] == 8'h00) &&
-                                          (left_i[7:5] == 3'b000) &&
-                                          (e2 < cnt_i);
-          s1_drops = 2'd1;
-          if (e2_fin) begin
-            open_fin   = 1'b1;
-            end_pos0_v = 1'b1;
-            end_pos0   = e2;
-            h0         = e2 + 6'd1;
-            mid_st     = 3'd0;
-            mid_left   = 16'd0;
-          end else begin
-            open_fin = 1'b0;
-            mid_st   = 3'd3;
-            mid_left = l2 - (16'(cnt_i) - 16'd1);
-          end
-        end
-      end
-      3'd3: begin
-        if (left_lt_cnt) begin
-          open_fin   = 1'b1;
-          end_pos0_v = 1'b1;
-          end_pos0   = left_i[5:0];
-          h0         = left_i[5:0] + 6'd1;
-          mid_st     = 3'd0;
-          mid_left   = 16'd0;
-        end else begin
-          open_fin = 1'b0;
-          mid_st   = 3'd3;
-          mid_left = left_i - 16'(cnt_i);
-        end
-      end
-      3'd4: begin
-        if (left_lt_cnt) begin
-          open_fin    = 1'b1;
-          dllp_end0_v = 1'b1;
-          dllp_end0   = left_i[5:0];
-          h0          = left_i[5:0] + 6'd1;
-          mid_st      = 3'd0;
-          mid_left    = 16'd0;
-        end else begin
-          open_fin = 1'b0;
-          mid_st   = 3'd4;
-          mid_left = left_i - 16'(cnt_i);
-        end
-      end
-      default: begin
-        open_fin = 1'b1;
-        h0       = 6'd0;
-        mid_st   = 3'd0;
-        mid_left = 16'd0;
-      end
-    endcase
-
-    cand = '0;
-    for (int unsigned d = 0; d < 32; d++)
-      cand[d] = open_fin && (6'(d) >= h0) && tok_i[d];
-    sp    = prio32(cand);
-    found = sp[5];
-    s_idx = sp[4:0];
-
-    is_stp      = stp_w[s_idx];
-    rem         = 6'd0;
-    rem_pay     = 6'd0;
-    b0          = 8'd0;
-    b1          = 8'd0;
-    l_new       = 16'd0;
-    end_pos1_v  = 1'b0;
-    end_pos1    = 6'd0;
-    dllp_end1_v = 1'b0;
-    dllp_end1   = 6'd0;
-    s2_drops    = 2'd0;
-    st_o        = mid_st;
-    left_o      = mid_left;
-    left_hi_z_o = (mid_left[15:6] == 10'd0);
-
-    if (open_fin && found) begin
-      s2_drops    = s2_drops_at[s_idx];
-      st_o        = st_step2_at[s_idx];
-      left_o      = left_step2_at[s_idx];
-      left_hi_z_o = left_hi_z_step2_at[s_idx];
-      end_pos1_v  = end_pos1_v_at[s_idx];
-      end_pos1    = end1_at[s_idx];
-      dllp_end1_v = dllp_end1_v_at[s_idx];
-      dllp_end1   = dllp_end1_at[s_idx];
-    end
-
-    open_fin_o    = open_fin;
-    h0_o          = h0;
-    end_pos0_v_o  = end_pos0_v;
-    end_pos0_o    = end_pos0;
-    dllp_end0_v_o = dllp_end0_v;
-    dllp_end0_o   = dllp_end0;
-    s1_drops_o    = s1_drops;
-    found_o       = found;
-    s_idx_o       = s_idx;
-    end_pos1_v_o  = end_pos1_v;
-    end_pos1_o    = end_pos1;
-    dllp_end1_v_o = dllp_end1_v;
-    dllp_end1_o   = dllp_end1;
-    s2_drops_o    = s2_drops;
+`ifndef SYNTHESIS
+  initial begin
+    if (!((NDW == 4) || (NDW == 8)))
+      $error("rivet_mac_rx_blk: NDW must be 4 or 8 (got %0d)", NDW);
+    if (RAM_DW < 4096)
+      $error("rivet_mac_rx_blk: RAM_DW %0d is less than three full TLPs", RAM_DW);
   end
-endmodule : rivet_mac_gf_scan_meta
+`endif
 
-// Stage G1 of Gen3/Gen4 framing filter: masks payload token flags and compacts
-// out the 0..4 stripped TLP length bytes with a 5:1 mux.
-module rivet_mac_gf_compact #(
-  parameter int unsigned NSYM = 32
-) (
-  input  logic [5:0]          cnt_i,
-  input  logic [NSYM-1:0]     sdp_i,
-  input  logic [NSYM-1:0]     stp_i,
-  input  logic [NSYM-1:0]     end_i,
-  input  logic [NSYM-1:0]     edb_i,
-  input  logic [NSYM-1:0]     k_i,
-  input  logic [8*NSYM-1:0]   data_i,
-  input  logic                open_fin_i,
-  input  logic [5:0]          h0_i,
-  input  logic                end_pos0_v_i,
-  input  logic [5:0]          end_pos0_i,
-  input  logic                dllp_end0_v_i,
-  input  logic [5:0]          dllp_end0_i,
-  input  logic [1:0]          s1_drops_i,
-  input  logic                found_i,
-  input  logic [4:0]          s_idx_i,
-  input  logic                end_pos1_v_i,
-  input  logic [5:0]          end_pos1_i,
-  input  logic                dllp_end1_v_i,
-  input  logic [5:0]          dllp_end1_i,
-  input  logic [1:0]          s2_drops_i,
-  output logic [5:0]          cnt_o,
-  output logic [NSYM-1:0]     sdp_o,
-  output logic [NSYM-1:0]     stp_o,
-  output logic [NSYM-1:0]     end_o,
-  output logic [NSYM-1:0]     edb_o,
-  output logic [NSYM-1:0]     k_o,
-  output logic [8*NSYM-1:0]   data_o
-);
+  // ---- n: one beat, tokens decoded --------------------------------------
+  logic              n_v_q, n_os_q;
+  logic [3:0]        n_cnt_q;
+  logic [32*NDW-1:0] n_d_q;
+  logic [NDW-1:0]    n_idl_q, n_sdp_q, n_eds_q, n_edb_q, n_stp_q;
+  logic [10:0]       n_len_q [NDW];
 
-  always_comb begin
-    logic [31:0] sdp_w, stp_w, end_w, edb_w, k_w;
-    logic [7:0]  data_b [0:35];
-    logic [35:0] f_sdp, f_stp, f_end, f_edb, f_k;
-    logic [7:0]  f_data [0:35];
-    logic [5:0]  q_stp;
-
-    sdp_w = '0;
-    stp_w = '0;
-    end_w = '0;
-    edb_w = '0;
-    k_w   = '0;
-    sdp_w[NSYM-1:0] = sdp_i;
-    stp_w[NSYM-1:0] = stp_i;
-    end_w[NSYM-1:0] = end_i;
-    edb_w[NSYM-1:0] = edb_i;
-    k_w[NSYM-1:0]   = k_i;
-    for (int unsigned i = 0; i < 36; i++)
-      data_b[i] = (i < NSYM) ? data_i[8*i +: 8] : 8'h00;
-
-    f_sdp = '0;
-    f_stp = '0;
-    f_end = '0;
-    f_edb = '0;
-    f_k   = '0;
-    for (int unsigned d = 0; d < 36; d++)
-      f_data[d] = data_b[d];
-
-    for (int unsigned d = 0; d < 32; d++) begin
-      if (6'(d) < cnt_i) begin
-        f_k[d] = k_w[d];
-        if (!open_fin_i || (6'(d) < h0_i)) begin
-          if (end_pos0_v_i && (6'(d) == end_pos0_i)) begin
-            f_end[d] = 1'b1;
-          end else if (dllp_end0_v_i && (6'(d) == dllp_end0_i)) begin
-            f_end[d] = end_w[d];
-            f_edb[d] = edb_w[d];
-          end
-        end else if (!found_i || (6'(d) <= {1'b0, s_idx_i})) begin
-          f_sdp[d] = sdp_w[d];
-          f_stp[d] = stp_w[d];
-          f_end[d] = end_w[d];
-          f_edb[d] = edb_w[d];
-        end else begin
-          if (end_pos1_v_i && (6'(d) == end_pos1_i)) begin
-            f_end[d] = 1'b1;
-          end else if (dllp_end1_v_i && (6'(d) == dllp_end1_i)) begin
-            f_end[d] = end_w[d];
-            f_edb[d] = edb_w[d];
-          end else if ((end_pos1_v_i && (6'(d) > end_pos1_i)) ||
-                       (dllp_end1_v_i && (6'(d) > dllp_end1_i))) begin
-            f_sdp[d] = sdp_w[d];
-            f_stp[d] = stp_w[d];
-            f_end[d] = end_w[d];
-            f_edb[d] = edb_w[d];
-          end
-        end
-      end
-    end
-
-    q_stp  = {1'b0, s_idx_i} - {4'd0, s1_drops_i};
-    cnt_o  = cnt_i - {4'd0, s1_drops_i} - {4'd0, s2_drops_i};
-    sdp_o  = '0;
-    stp_o  = '0;
-    end_o  = '0;
-    edb_o  = '0;
-    k_o    = '0;
-    data_o = '0;
-
-    for (int unsigned q = 0; q < NSYM; q++) begin
-      if (6'(q) < cnt_o) begin
-        automatic logic [2:0] sh;
-        sh = {1'b0, s1_drops_i} +
-             ((open_fin_i && found_i && (s2_drops_i != 2'd0) && (6'(q) > q_stp)) ?
-              {1'b0, s2_drops_i} : 3'd0);
-        unique case (sh)
-          3'd0: begin
-            sdp_o[q]          = f_sdp[q];
-            stp_o[q]          = f_stp[q];
-            end_o[q]          = f_end[q];
-            edb_o[q]          = f_edb[q];
-            k_o[q]            = f_k[q];
-            data_o[8*q +: 8]  = f_data[q];
-          end
-          3'd1: begin
-            sdp_o[q]          = f_sdp[q + 1];
-            stp_o[q]          = f_stp[q + 1];
-            end_o[q]          = f_end[q + 1];
-            edb_o[q]          = f_edb[q + 1];
-            k_o[q]            = f_k[q + 1];
-            data_o[8*q +: 8]  = f_data[q + 1];
-          end
-          3'd2: begin
-            sdp_o[q]          = f_sdp[q + 2];
-            stp_o[q]          = f_stp[q + 2];
-            end_o[q]          = f_end[q + 2];
-            edb_o[q]          = f_edb[q + 2];
-            k_o[q]            = f_k[q + 2];
-            data_o[8*q +: 8]  = f_data[q + 2];
-          end
-          3'd3: begin
-            sdp_o[q]          = f_sdp[q + 3];
-            stp_o[q]          = f_stp[q + 3];
-            end_o[q]          = f_end[q + 3];
-            edb_o[q]          = f_edb[q + 3];
-            k_o[q]            = f_k[q + 3];
-            data_o[8*q +: 8]  = f_data[q + 3];
-          end
-          default: begin
-            sdp_o[q]          = f_sdp[q + 4];
-            stp_o[q]          = f_stp[q + 4];
-            end_o[q]          = f_end[q + 4];
-            edb_o[q]          = f_edb[q + 4];
-            k_o[q]            = f_k[q + 4];
-            data_o[8*q +: 8]  = f_data[q + 4];
-          end
-        endcase
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      n_v_q   <= 1'b0;
+      n_os_q  <= 1'b0;
+      n_cnt_q <= '0;
+      n_d_q   <= '0;
+      n_idl_q <= '0;
+      n_sdp_q <= '0;
+      n_eds_q <= '0;
+      n_edb_q <= '0;
+      n_stp_q <= '0;
+      for (int unsigned i = 0; i < NDW; i++) n_len_q[i] <= '0;
+    end else begin
+      n_v_q   <= en_i && valid_i;
+      n_os_q  <= os_i;
+      n_cnt_q <= ndw_i;
+      n_d_q   <= data_i;
+      for (int unsigned i = 0; i < NDW; i++) begin
+        automatic logic [31:0] d = data_i[32*i +: 32];
+        automatic logic [10:0] l = {d[14:8], d[7:4]};
+        n_len_q[i] <= l;
+        n_idl_q[i] <= (d == 32'h0);
+        n_sdp_q[i] <= (d[15:0] == RIVET_TOK_SDP);
+        n_eds_q[i] <= (d == RIVET_TOK_EDS);
+        n_edb_q[i] <= (d == RIVET_TOK_EDB);
+        n_stp_q[i] <= (d[3:0] == 4'hF) && ({d[15], d[23:20]} == rivet_stp_check(l)) &&
+                      (l >= RIVET_STP_MIN_DW) && (l <= RIVET_STP_MAX_DW);
       end
     end
   end
-endmodule : rivet_mac_gf_compact
 
-// Combinational wrapper pairing G0 meta + G1 compact for standalone unit tests.
-module rivet_mac_gf_scan #(
-  parameter int unsigned NSYM       = 32,
-  parameter int unsigned DLLP_BYTES = 6
-) (
-  input  logic [2:0]          st_i,
-  input  logic [15:0]         left_i,
-  input  logic [5:0]          cnt_i,
-  input  logic [NSYM-1:0]     sdp_i,
-  input  logic [NSYM-1:0]     stp_i,
-  input  logic [NSYM-1:0]     end_i,
-  input  logic [NSYM-1:0]     edb_i,
-  input  logic [NSYM-1:0]     k_i,
-  input  logic [8*NSYM-1:0]   data_i,
-  output logic [2:0]          st_o,
-  output logic [15:0]         left_o,
-  output logic [5:0]          cnt_o,
-  output logic [NSYM-1:0]     sdp_o,
-  output logic [NSYM-1:0]     stp_o,
-  output logic [NSYM-1:0]     end_o,
-  output logic [NSYM-1:0]     edb_o,
-  output logic [NSYM-1:0]     k_o,
-  output logic [8*NSYM-1:0]   data_o
-);
+  // ---- h: the beat waits here for the first DW after it (EDB) -----------
+  logic              h_v_q, h_os_q;
+  logic [3:0]        h_cnt_q;
+  logic [32*NDW-1:0] h_d_q;
+  logic [NDW-1:0]    h_sdp_q, h_eds_q, h_edb_q, h_stp_q, h_bad_q;
+  logic [NDW-1:0]    h_reach_q [NDW];   // [c][i]: a token at c makes i a token start
+  logic [NDW-1:0]    h_cov_q   [NDW];   // [j][i]: a TLP starting at j covers i
+  logic [NDW-1:0]    h_end_q   [NDW];   // [j][i]: and ends there
+  logic [NDW-1:0]    h_spill_q;         // a TLP starting at j runs past the beat
+  logic [10:0]       h_rem_q   [NDW];   // DWs of it after the beat
+  logic              go;                // process h: the beat behind it is known
 
-  logic [31:0] tok_w;
-  logic [31:0] l_hi_z_w;
-  logic [31:0] l_hi6_z_w;
-  logic [31:0] l_hi6_1_w;
-  logic        left_hi_z_unused_w;
-  logic        open_fin_w;
-  logic [5:0]  h0_w;
-  logic        end_pos0_v_w, dllp_end0_v_w;
-  logic [5:0]  end_pos0_w, dllp_end0_w;
-  logic [1:0]  s1_drops_w;
-  logic        found_w;
-  logic [4:0]  s_idx_w;
-  logic        end_pos1_v_w, dllp_end1_v_w;
-  logic [5:0]  end_pos1_w, dllp_end1_w;
-  logic [1:0]  s2_drops_w;
+  assign go = h_v_q && n_v_q;
 
+  logic [NDW-1:0] nx [NDW];
+  logic [NDW-1:0] reach_c [NDW];
   always_comb begin
-    for (int unsigned d = 0; d < 32; d++) begin
-      automatic logic [7:0] b0 = ((d + 1) < NSYM) ? data_i[8*(d + 1) +: 8] : 8'h00;
-      automatic logic [7:0] b1 = ((d + 2) < NSYM) ? data_i[8*(d + 2) +: 8] : 8'h00;
-      tok_w[d]     = (d < NSYM) && (6'(d) < cnt_i) && (stp_i[d] || sdp_i[d]);
-      l_hi_z_w[d]  = (b1 == 8'h00) && (b0[7:5] == 3'b000);
-      l_hi6_z_w[d] = (b1 == 8'h00) && (b0[7:6] == 2'b00);
-      l_hi6_1_w[d] = (b1 == 8'h00) && (b0[7:6] == 2'b01);
+    for (int unsigned j = 0; j < NDW; j++) begin
+      nx[j] = '0;
+      for (int unsigned i = j + 1; i < NDW; i++) begin
+        if (n_stp_q[j])      nx[j][i] = (n_len_q[j] == 11'(i - j));
+        else if (n_sdp_q[j]) nx[j][i] = (i == j + 2);
+        else                 nx[j][i] = (i == j + 1);
+      end
+    end
+    for (int unsigned c = 0; c < NDW; c++) begin
+      reach_c[c]    = '0;
+      reach_c[c][c] = 1'b1;
+      for (int unsigned i = c + 1; i < NDW; i++)
+        for (int unsigned j = c; j < i; j++)
+          if (reach_c[c][j] && nx[j][i]) reach_c[c][i] = 1'b1;
     end
   end
 
-  rivet_mac_gf_scan_meta #(
-    .NSYM      (NSYM),
-    .DLLP_BYTES(DLLP_BYTES)
-  ) u_meta (
-    .st_i         (st_i),
-    .left_i       (left_i),
-    .left_hi_z_i  (left_i[15:6] == 10'd0),
-    .cnt_i        (cnt_i),
-    .stp_i        (stp_i),
-    .tok_i        (tok_w),
-    .data_i       (data_i),
-    .l_hi_z_i     (l_hi_z_w),
-    .l_hi6_z_i    (l_hi6_z_w),
-    .l_hi6_1_i    (l_hi6_1_w),
-    .st_o         (st_o),
-    .left_o       (left_o),
-    .left_hi_z_o  (left_hi_z_unused_w),
-    .open_fin_o   (open_fin_w),
-    .h0_o         (h0_w),
-    .end_pos0_v_o (end_pos0_v_w),
-    .end_pos0_o   (end_pos0_w),
-    .dllp_end0_v_o(dllp_end0_v_w),
-    .dllp_end0_o  (dllp_end0_w),
-    .s1_drops_o   (s1_drops_w),
-    .found_o      (found_w),
-    .s_idx_o      (s_idx_w),
-    .end_pos1_v_o (end_pos1_v_w),
-    .end_pos1_o   (end_pos1_w),
-    .dllp_end1_v_o(dllp_end1_v_w),
-    .dllp_end1_o  (dllp_end1_w),
-    .s2_drops_o   (s2_drops_w)
-  );
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      h_v_q     <= 1'b0;
+      h_os_q    <= 1'b0;
+      h_cnt_q   <= '0;
+      h_d_q     <= '0;
+      h_sdp_q   <= '0;
+      h_eds_q   <= '0;
+      h_edb_q   <= '0;
+      h_stp_q   <= '0;
+      h_bad_q   <= '0;
+      h_spill_q <= '0;
+      for (int unsigned j = 0; j < NDW; j++) begin
+        h_reach_q[j] <= '0;
+        h_cov_q[j]   <= '0;
+        h_end_q[j]   <= '0;
+        h_rem_q[j]   <= '0;
+      end
+    end else if (!en_i) begin
+      h_v_q <= 1'b0;
+    end else if (n_v_q) begin
+      h_v_q   <= 1'b1;
+      h_os_q  <= n_os_q;
+      h_cnt_q <= n_cnt_q;
+      h_d_q   <= n_d_q;
+      h_sdp_q <= n_sdp_q;
+      h_eds_q <= n_eds_q;
+      h_edb_q <= n_edb_q;
+      h_stp_q <= n_stp_q;
+      for (int unsigned j = 0; j < NDW; j++) begin
+        automatic logic [3:0] left = n_cnt_q - 4'(j);   // DWs from j to the end
+        // An EDS is the last DW of its block, so of its beat.
+        h_bad_q[j]   <= !(n_idl_q[j] || n_sdp_q[j] || n_edb_q[j] || n_stp_q[j] ||
+                          (n_eds_q[j] && (4'(j) == (n_cnt_q - 4'd1))));
+        h_reach_q[j] <= reach_c[j];
+        h_spill_q[j] <= (n_len_q[j] > 11'(left));
+        h_rem_q[j]   <= n_len_q[j] - 11'(left);
+        for (int unsigned i = 0; i < NDW; i++) begin
+          h_cov_q[j][i] <= (i >= j) && (n_len_q[j] >  11'(i - j));
+          h_end_q[j][i] <= (i >= j) && (n_len_q[j] == 11'(i - j + 1));
+        end
+      end
+    end
+  end
 
-  rivet_mac_gf_compact #(
-    .NSYM(NSYM)
-  ) u_compact (
-    .cnt_i        (cnt_i),
-    .sdp_i        (sdp_i),
-    .stp_i        (stp_i),
-    .end_i        (end_i),
-    .edb_i        (edb_i),
-    .k_i          (k_i),
-    .data_i       (data_i),
-    .open_fin_i   (open_fin_w),
-    .h0_i         (h0_w),
-    .end_pos0_v_i (end_pos0_v_w),
-    .end_pos0_i   (end_pos0_w),
-    .dllp_end0_v_i(dllp_end0_v_w),
-    .dllp_end0_i  (dllp_end0_w),
-    .s1_drops_i   (s1_drops_w),
-    .found_i      (found_w),
-    .s_idx_i      (s_idx_w),
-    .end_pos1_v_i (end_pos1_v_w),
-    .end_pos1_i   (end_pos1_w),
-    .dllp_end1_v_i(dllp_end1_v_w),
-    .dllp_end1_i  (dllp_end1_w),
-    .s2_drops_i   (s2_drops_w),
-    .cnt_o        (cnt_o),
-    .sdp_o        (sdp_o),
-    .stp_o        (stp_o),
-    .end_o        (end_o),
-    .edb_o        (edb_o),
-    .k_o          (k_o),
-    .data_o       (data_o)
-  );
-endmodule : rivet_mac_gf_scan
+  // ---- walk -------------------------------------------------------------
+  logic [10:0]    left_q;      // DWs still to come of the open TLP
+  logic [NDW:0]   left_oh_q;   // left_q == index, for index <= NDW
+  logic           left_big_q;  // left_q > NDW
+  logic           drop_q;      // the open TLP is not stored: no room
+  logic           dl_q;        // the second DW of a DLLP comes next
+  logic [15:0]    dl_lo_q;
+  logic           tend_q;      // the last DW ended a TLP: EDB may follow
+  logic           eds_q;       // the last DW was EDS: an ordered set follows
+  logic           data_q;      // in a data stream
+  logic           dead_q;      // framing error: wait for an ordered set
+  logic           full_q;
+
+  logic [NDW-1:0] in_beat, first, start, alive, badst, carry_c, keep, eop, null_c;
+  logic [NDW-1:0] tlp_end, dl_end;
+  logic [NDW-1:0] tok_keep, tok_err;
+  logic           fbad;
+  logic           stp_spill;
+  logic [10:0]    stp_rem;
+
+  always_comb begin
+    for (int unsigned i = 0; i < NDW; i++) begin
+      in_beat[i] = (4'(i) < h_cnt_q);
+      carry_c[i] = left_big_q;
+      for (int unsigned k = i + 1; k <= NDW; k++)
+        if (left_oh_q[k]) carry_c[i] = 1'b1;
+    end
+    first = left_oh_q[NDW-1:0];
+    if (dl_q) first = NDW'(2);
+    start = '0;
+    for (int unsigned c = 0; c < NDW; c++)
+      if (first[c]) start = start | h_reach_q[c];
+    start = start & in_beat;
+
+    tlp_end = left_oh_q[NDW:1] & in_beat;
+    for (int unsigned j = 0; j < NDW; j++)
+      if (start[j] && h_stp_q[j]) tlp_end = tlp_end | (h_end_q[j] & in_beat);
+    for (int unsigned i = 0; i < NDW; i++) begin
+      badst[i] = start[i] &&
+                 (h_bad_q[i] ||
+                  (h_edb_q[i] && !((i == 0) ? tend_q : tlp_end[(i == 0) ? 0 : (i - 1)])));
+    end
+    fbad = 1'b0;
+    for (int unsigned i = 0; i < NDW; i++) begin
+      if (badst[i]) fbad = 1'b1;
+      alive[i] = !fbad;
+    end
+    if (dead_q || eds_q) alive = '0;
+
+    // Stored DWs. With the RAM nearly full a TLP is cut to its token, marked
+    // bad: the DLL answers with a Nak.
+    keep     = drop_q ? '0 : carry_c;
+    tok_keep = '0;
+    tok_err  = '0;
+    for (int unsigned j = 0; j < NDW; j++) begin
+      if (start[j] && h_stp_q[j]) begin
+        if (full_q) begin
+          tok_keep[j] = 1'b1;
+          tok_err[j]  = 1'b1;
+        end else begin
+          tok_keep = tok_keep | h_cov_q[j];
+        end
+      end
+    end
+    keep = (keep | tok_keep) & in_beat & alive;
+    eop  = keep & (tlp_end | tok_err);
+    for (int unsigned i = 0; i < NDW; i++) begin
+      if (4'(i) == (h_cnt_q - 4'd1))
+        null_c[i] = eop[i] && !tok_err[i] && !n_os_q && n_edb_q[0];
+      else
+        null_c[i] = eop[i] && !tok_err[i] && h_edb_q[(i == NDW - 1) ? i : (i + 1)];
+    end
+
+    dl_end = '0;
+    dl_end[0] = dl_q;
+    for (int unsigned i = 1; i < NDW; i++)
+      dl_end[i] = start[i-1] && h_sdp_q[i-1];
+    dl_end = dl_end & in_beat & alive;
+
+    stp_spill = 1'b0;
+    stp_rem   = '0;
+    for (int unsigned j = 0; j < NDW; j++) begin
+      if (start[j] && h_stp_q[j] && h_spill_q[j]) begin
+        stp_spill = 1'b1;
+        stp_rem   = stp_rem | h_rem_q[j];
+      end
+    end
+  end
+
+  logic           k_v_q;
+  logic [NDW-1:0] k_keep_q, k_eop_q, k_err_q, k_null_q;
+  logic [32*NDW-1:0] k_d_q;
+  logic [NDW-1:0] dk_v_q;
+  logic [47:0]    dk_d_q [NDW];
+  logic           ferr_q;
+
+  assign frame_err_o = ferr_q;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      left_q     <= '0;
+      left_oh_q  <= (NDW+1)'(1);
+      left_big_q <= 1'b0;
+      drop_q     <= 1'b0;
+      dl_q       <= 1'b0;
+      dl_lo_q    <= '0;
+      tend_q     <= 1'b0;
+      eds_q      <= 1'b0;
+      data_q     <= 1'b0;
+      dead_q     <= 1'b0;
+      ferr_q     <= 1'b0;
+      k_v_q      <= 1'b0;
+      k_keep_q   <= '0;
+      k_eop_q    <= '0;
+      k_err_q    <= '0;
+      k_null_q   <= '0;
+      k_d_q      <= '0;
+      dk_v_q     <= '0;
+      for (int unsigned i = 0; i < NDW; i++) dk_d_q[i] <= '0;
+    end else begin
+      automatic logic [10:0] l_n = left_q;
+      automatic logic        open = (left_q != 11'd0);
+      automatic logic [3:0]  last = h_cnt_q - 4'd1;
+      ferr_q <= 1'b0;
+      k_v_q  <= 1'b0;
+      dk_v_q <= '0;
+      k_d_q  <= h_d_q;
+      for (int unsigned i = 0; i < NDW; i++)
+        dk_d_q[i] <= {h_d_q[32*i +: 32], (i == 0) ? dl_lo_q : h_d_q[32*((i == 0) ? 0 : (i-1)) + 16 +: 16]};
+
+      if (go && !h_os_q) begin
+        k_v_q    <= 1'b1;
+        k_keep_q <= keep;
+        k_eop_q  <= eop;
+        k_null_q <= null_c;
+        k_err_q  <= null_c | tok_err;
+        dk_v_q   <= dl_end;
+        data_q   <= 1'b1;
+        if (!dead_q) begin
+          if (stp_spill)               l_n = stp_rem;
+          else if (left_q > 11'(h_cnt_q)) l_n = left_q - 11'(h_cnt_q);
+          else                         l_n = '0;
+          if (stp_spill) drop_q <= full_q;
+          dl_q    <= start[last[IW-1:0]] && h_sdp_q[last[IW-1:0]];
+          dl_lo_q <= h_d_q[32*last[IW-1:0] + 16 +: 16];
+          tend_q  <= tlp_end[last[IW-1:0]];
+          eds_q   <= start[last[IW-1:0]] && h_eds_q[last[IW-1:0]];
+          // A bad token, or data where an ordered set was announced.
+          if (fbad || eds_q) begin
+            ferr_q <= 1'b1;
+            dead_q <= 1'b1;
+            l_n     = '0;
+            dl_q   <= 1'b0;
+            tend_q <= 1'b0;
+            eds_q  <= 1'b0;
+          end
+        end
+      end else if (h_v_q && h_os_q && (go || data_q)) begin
+        // An ordered set ends the data stream. Without an EDS before it, or
+        // inside a packet, it is a framing error; the open TLP ends bad.
+        ferr_q    <= data_q && !dead_q && !eds_q;
+        k_v_q     <= 1'b1;
+        k_keep_q  <= NDW'(open && !drop_q);
+        k_eop_q   <= NDW'(open && !drop_q);
+        k_err_q   <= NDW'(open && !drop_q);
+        k_null_q  <= '0;
+        l_n        = '0;
+        drop_q    <= 1'b0;
+        dl_q      <= 1'b0;
+        tend_q    <= 1'b0;
+        eds_q     <= 1'b0;
+        data_q    <= 1'b0;
+        dead_q    <= 1'b0;
+      end
+      if (!en_i) begin
+        l_n     = '0;
+        drop_q <= 1'b0;
+        dl_q   <= 1'b0;
+        tend_q <= 1'b0;
+        eds_q  <= 1'b0;
+        data_q <= 1'b0;
+        dead_q <= 1'b0;
+        ferr_q <= 1'b0;
+        // A TLP cut off by the rate change still needs its end.
+        if (open && !drop_q) begin
+          k_v_q    <= 1'b1;
+          k_keep_q <= NDW'(1);
+          k_eop_q  <= NDW'(1);
+          k_err_q  <= NDW'(1);
+          k_null_q <= '0;
+        end
+      end
+      left_q     <= l_n;
+      left_big_q <= (l_n > 11'(NDW));
+      for (int unsigned i = 0; i <= NDW; i++) left_oh_q[i] <= (l_n == 11'(i));
+    end
+  end
+
+  // ---- w: pack kept DWs into the banks ----------------------------------
+  // Tag bits above each DW: end, bad, nullified.
+  logic [AW-1:0]  wptr_q, wvis_q, rptr_q;
+  logic [AW-1:0]  avail;
+  logic [NDW-1:0] w_we_q;
+  logic [RW-1:0]  w_row_q [NDW];
+  logic [34:0]    w_dat_q [NDW];
+  logic [3:0]     k_pre [NDW+1];
+
+  always_comb begin
+    k_pre[0] = '0;
+    for (int unsigned i = 0; i < NDW; i++)
+      k_pre[i+1] = k_pre[i] + 4'(k_keep_q[i] && k_v_q);
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      wptr_q <= '0;
+      wvis_q <= '0;
+      full_q <= 1'b0;
+      w_we_q <= '0;
+      for (int unsigned b = 0; b < NDW; b++) begin
+        w_row_q[b] <= '0;
+        w_dat_q[b] <= '0;
+      end
+    end else begin
+      automatic logic [AW-1:0] used = wptr_q - rptr_q;
+      w_we_q <= '0;
+      for (int unsigned b = 0; b < NDW; b++) begin
+        w_row_q[b] <= RW'((wptr_q + AW'(NDW - 1 - b)) >> IW);
+        for (int unsigned i = 0; i < NDW; i++) begin
+          if (k_v_q && k_keep_q[i] &&
+              ((wptr_q[IW-1:0] + k_pre[i][IW-1:0]) == IW'(b))) begin
+            w_we_q[b]  <= 1'b1;
+            w_dat_q[b] <= {k_null_q[i], k_err_q[i], k_eop_q[i], k_d_q[32*i +: 32]};
+          end
+        end
+      end
+      wptr_q <= wptr_q + AW'(k_pre[NDW]);
+      wvis_q <= wptr_q;           // the words w holds land on this edge
+      full_q <= (used > AW'(HIGH));
+    end
+  end
+
+  // ---- banks and read-ahead window --------------------------------------
+  logic [34:0]    r_dat [NDW];
+  logic           r_en;
+  logic [3:0]     r_n;
+  logic           r_v_q;
+  logic [3:0]     r_n_q;
+  logic [IW-1:0]  r_lo_q;
+  logic [34:0]    win_q [WIN];
+  logic [WW-1:0]  occ_q;
+  logic [3:0]     eat;
+
+  assign avail = wvis_q - rptr_q;
+  assign r_n   = (avail >= AW'(NDW)) ? 4'(NDW) : 4'(avail);
+  assign r_en  = (avail != '0) &&
+                 ((occ_q + WW'(r_v_q ? r_n_q : 4'd0)) <= WW'(WIN - NDW));
+
+  for (genvar b = 0; b < NDW; b++) begin : g_bank
+    (* ram_style = "block" *) logic [34:0] mem [0:(1 << RW)-1];
+    logic [34:0]   q;
+    logic [RW-1:0] row;
+    assign row = RW'((rptr_q + AW'(NDW - 1 - b)) >> IW);
+    always_ff @(posedge clk_i) begin
+      if (w_we_q[b]) mem[w_row_q[b]] <= w_dat_q[b];
+      if (r_en) q <= mem[row];
+    end
+    assign r_dat[b] = q;
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      rptr_q <= '0;
+      r_v_q  <= 1'b0;
+      r_n_q  <= '0;
+      r_lo_q <= '0;
+      occ_q  <= '0;
+      for (int unsigned i = 0; i < WIN; i++) win_q[i] <= '0;
+    end else begin
+      automatic logic [WW-1:0] base = occ_q - WW'(eat);
+      r_v_q <= r_en;
+      if (r_en) begin
+        rptr_q <= rptr_q + AW'(r_n);
+        r_n_q  <= r_n;
+        r_lo_q <= rptr_q[IW-1:0];
+      end
+      for (int unsigned i = 0; i < WIN; i++) begin
+        automatic logic [34:0] sh = win_q[i];
+        for (int unsigned e = 1; e <= NDW; e++)
+          if ((eat == 4'(e)) && ((i + e) < WIN)) sh = win_q[(i + e) % WIN];
+        if (r_v_q && (WW'(i) >= base))
+          sh = r_dat[IW'(WW'(i) - base) + r_lo_q];
+        win_q[i] <= sh;
+      end
+      occ_q <= base + WW'(r_v_q ? r_n_q : 4'd0);
+    end
+  end
+
+  // ---- DLLP queue -------------------------------------------------------
+  // Two neighbouring DWs never both end a DLLP, so DWs 2p and 2p+1 share a
+  // write port.
+  logic [47:0]    dq_mem [DLQ];
+  logic [DQW:0]   dq_w_q, dq_r_q;
+  logic [DQW:0]   dq_n;
+  logic           dq_v;
+  logic [2:0]     dk_pre [NDL+1];
+  assign dq_n = dq_w_q - dq_r_q;
+  assign dq_v = (dq_n != '0);
+
+  always_comb begin
+    dk_pre[0] = '0;
+    for (int unsigned p = 0; p < NDL; p++)
+      dk_pre[p+1] = dk_pre[p] + 3'(dk_v_q[2*p] || dk_v_q[2*p+1]);
+  end
+
+  // ---- one beat to the DLL ----------------------------------------------
+  logic           out_free;
+  logic           sop_q;
+  logic           has_end;
+  logic [WW-2:0]  end_i;
+  logic           take_dl, take_tlp;
+  rivet_dll_mac_rx_beat_t beat_q, tlp_beat;
+  logic           beat_v_q;
+
+  assign beat_o       = beat_q;
+  assign beat_valid_o = beat_v_q;
+  assign out_free     = !beat_v_q || beat_ready_i;
+  assign take_dl      = out_free && dq_v;
+  assign take_tlp     = out_free && !dq_v && (has_end || (occ_q > WW'(NDW)));
+  assign eat          = !take_tlp ? 4'd0 : (has_end ? (4'(end_i[IW-1:0]) + 4'd1) : 4'(NDW));
+
+  always_comb begin
+    has_end = 1'b0;
+    end_i   = '0;
+    for (int i = int'(NDW) - 1; i >= 0; i--) begin
+      if ((WW'(i) < occ_q) && win_q[i][32]) begin
+        has_end = 1'b1;
+        end_i   = (WW-1)'(i);
+      end
+    end
+    tlp_beat          = '0;
+    tlp_beat.pkt_type = RIVET_MAC_PKT_TLP;
+    tlp_beat.sop      = sop_q;
+    tlp_beat.eop      = has_end;
+    // Bytes 0 and 1 of the first DW are token (first beat) or already sent.
+    for (int unsigned i = 0; i < NDW; i++) begin
+      tlp_beat.data[32*i +: 16]      = win_q[i][31:16];
+      tlp_beat.data[32*i + 16 +: 16] = win_q[i+1][15:0];
+      tlp_beat.keep[4*i +: 2]        = {2{!has_end || ((WW-1)'(i) <= end_i)}};
+      tlp_beat.keep[4*i + 2 +: 2]    = {2{!has_end || ((WW-1)'(i) <  end_i)}};
+    end
+    // The FCRC shares a byte with the sequence number, whose upper four bits
+    // are reserved and 0 toward the LCRC.
+    if (sop_q) tlp_beat.data[7:4] = 4'h0;
+    if (has_end && win_q[end_i][33]) begin
+      tlp_beat           = '0;
+      tlp_beat.pkt_type  = RIVET_MAC_PKT_TLP;
+      tlp_beat.sop       = 1'b1;
+      tlp_beat.eop       = 1'b1;
+      tlp_beat.err       = 1'b1;
+      tlp_beat.nullified = win_q[end_i][34];
+      tlp_beat.keep      = 32'h0000_00FF;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      beat_q   <= '0;
+      beat_v_q <= 1'b0;
+      sop_q    <= 1'b1;
+      dq_w_q   <= '0;
+      dq_r_q   <= '0;
+      for (int unsigned i = 0; i < DLQ; i++) dq_mem[i] <= '0;
+    end else begin
+      if (out_free) beat_v_q <= take_dl || take_tlp;
+      if (take_dl) begin
+        beat_q            <= '0;
+        beat_q.data[47:0] <= dq_mem[dq_r_q[DQW-1:0]];
+        beat_q.keep       <= 32'h0000_00FF;
+        beat_q.sop        <= 1'b1;
+        beat_q.eop        <= 1'b1;
+        beat_q.pkt_type   <= RIVET_MAC_PKT_DLLP;
+        dq_r_q            <= dq_r_q + 1'b1;
+      end else if (take_tlp) begin
+        beat_q <= tlp_beat;
+        sop_q  <= has_end;
+      end
+      // No room: the DLLPs of this beat are lost, as on a bad CRC (3.5.2.2).
+      if (dq_n <= (DQW+1)'(DLQ - NDL)) begin
+        for (int unsigned p = 0; p < NDL; p++)
+          if (dk_v_q[2*p] || dk_v_q[2*p+1])
+            dq_mem[dq_w_q[DQW-1:0] + DQW'(dk_pre[p])] <= dk_v_q[2*p] ? dk_d_q[2*p] : dk_d_q[2*p+1];
+        dq_w_q <= dq_w_q + (DQW+1)'(dk_pre[NDL]);
+      end
+    end
+  end
+
+endmodule : rivet_mac_rx_blk

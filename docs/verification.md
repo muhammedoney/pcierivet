@@ -83,6 +83,10 @@ Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per
 
 `smoke_dl_replay_gen3_x4` and `smoke_dl_replay_gen4_x4` send bursts of writes from 1 to 128 DW at 8.0 and 16.0 GT/s: undisturbed, with the Acks withheld until the replay timer expires, and with a Nak. The link partner checks the LCRC of every TLP, first sent or replayed, and that `TxDataValid` never drops inside one. The performance tests make the same checks. They cover three faults: at 8.0 GT/s the last beat of every TLP, with its LCRC, went out as zeros; the wide transmitters replayed 8 bytes per cycle whatever the link needed; and at 16.0 GT/s the MAC dropped `TxDataValid` to wait for a late last beat.
 
+The same two tests then send a bad framing token. The link must go through Recovery and carry traffic again.
+
+`scripts\sim_rx_blk.ps1` (Verilator) sends random packed streams to the 128b/130b receiver at every beat width: payload that looks like a token, nullified TLPs, bit errors in STP tokens, bad lengths, stray EDB tokens, a missing EDS, an ordered set inside a TLP, and a DLL that stalls until the receive RAM overflows.
+
 Latest RTL result (2026-12-23): 115 of 115 pass, the two replay tests above included.
 
 Latest gate-level result (2026-12-23): 115 of 115 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set.
@@ -247,7 +251,7 @@ The link partner for RC and DSP is the PG213 Endpoint model. UVM mode is the thi
 
 Endpoint x4, `GEN=3`, 32-bit pipe. Each row printed `UVM_ERROR : 0` on that date. After the receive path accepted all four symbol times, `smoke_gen3_memwr_x4` and `smoke_gen3_cpld_x4` were run again and both printed `UVM_ERROR : 0` and `UVM_FATAL : 0`. The completion smoke printed `rc_match=1`.
 
-A Gen3 TLP is STP, a 2-byte little-endian DLL length, then the DLL bytes, with no END token, in all four symbol times. The receive gearbox walks those four symbol times and writes two 8-byte RAM words when a cycle carries more than eight frame bytes. Playback toward the DLL is still eight bytes per cycle. The peer sends and counts the same length-prefixed frame, so a payload byte equal to STP, SDP, or END is not a token.
+Packets use the 128b/130b framing tokens listed in [mac.md](mac.md#data-stream-at-80-and-160-gts). On that date they used a private frame instead. The link partner builds and checks the tokens with its own code: the length, parity, and FCRC of every STP token, zeros between packets, and an EDS token before every ordered set. It sends its own SKP sets the same way.
 
 | Gate | Command | Status |
 |------|---------|--------|
@@ -261,7 +265,7 @@ A Gen3 TLP is STP, a 2-byte little-endian DLL length, then the DLL bytes, with n
 
 Endpoint x4, `GEN=4`, 64-bit pipe. Each row printed `UVM_ERROR : 0` on that date. `smoke_gen4_cpld_x4` also printed `UVM_FATAL : 0` and `rc_match=1`.
 
-A Gen4 block is eight symbols. Gen3 on that elaboration still uses the low four symbols and still drops `rxstart_block == 2'b10`. The frame is the same STP, 2-byte little-endian DLL length, and DLL bytes used at Gen3. The descrambler takes a new seed on the first block after the electrical-idle gap.
+A Gen4 block is eight symbols. Gen3 on that elaboration still uses the low four symbols and still drops `rxstart_block == 2'b10`. The framing tokens are the same as at Gen3. The descrambler takes a new seed on the first block after the electrical-idle gap.
 
 | Gate | Command | Status |
 |------|---------|--------|

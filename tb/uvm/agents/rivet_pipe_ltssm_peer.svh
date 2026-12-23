@@ -635,12 +635,23 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   endfunction
 
   logic [31:0] g3_lcrc, g3_lcrc_got;
+  bit          g3_eds;          // the last DW was EDS
+  bit          g3_in_ds;        // the DUT is in a data stream
+  logic [31:0] g3_dw;
+  int unsigned g3_dw_n;
+  // SKP ordered sets at a block rate, this many blocks apart (0 = none).
+  int unsigned g3_skp_blocks, g3_skp_cnt;
+  bit          g3_hold;         // no new packet: a SKP is due
+  bit          g3_eds_sent, g3_skp_now;
+  // peer_sdp_bad_go: one bad SDP token. The DUT must go to Recovery; the
+  // partner follows once it sees the DUT's training sets.
+  bit          g3_bad_arm, g3_rec, g3_dut_ts;
 
-  // Gen3 frame: STP, 2-byte little-endian DLL length, DLL bytes. A payload
-  // byte equal to STP, SDP, or END is data. st: 0 hunt, 1 len lo, 2 len hi,
-  // 3 TLP body, 4 DLLP body.
+  // 128b/130b data stream, one DW at a time (Base 4.0, 4.2.2.3). A token
+  // starts wherever the last packet ended; payload that looks like one is
+  // data. st: 0 token, 3 TLP body, 4 second DW of a DLLP.
   function automatic void dut_note_g3(
-      input logic [7:0] sym,
+      input logic [31:0] dw,
       inout int unsigned st,
       inout int unsigned n,
       inout int unsigned left,
@@ -650,32 +661,41 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       inout logic [11:0] seq,
       inout int unsigned tlp_ends
   );
+    g3_eds = 1'b0;
     if (st == 0) begin
-      if (sym == rivet_pkg::RIVET_SYM_STP) begin
-        st   = 1;
-        n    = 0;
-        left = 0;
-      end else if (sym == rivet_pkg::RIVET_SYM_SDP) begin
+      if (dw == 32'h0) begin
+        // Logical Idle
+      end else if (dw == 32'h0090_801F) begin
+        g3_eds = 1'b1;
+      end else if (dw[15:0] == 16'hACF0) begin
+        fc_note_dut_dllp(dw[23:16]);
         st = 4;
-        n  = 0;
-      end
-    end else if (st == 1) begin
-      left = sym;
-      st   = 2;
-    end else if (st == 2) begin
-      left = (int'(sym) << 8) | (left & 8'hFF);
-      n    = 0;
-      st   = (left == 0) ? 0 : 3;
+      end else if (dw[3:0] == 4'hF) begin
+        int unsigned len;
+        len = {dw[14:8], dw[7:4]};
+        if ((dw !== rivet_axi_tlp_util::stp_token(len, {dw[19:16], dw[31:24]})) || (len < 5))
+          `uvm_error(get_type_name(), $sformatf("DUT STP token %08h: bad parity, FCRC, or length %0d", dw, len))
+        else begin
+          // DLL bytes: the sequence number, then what follows the token.
+          st      = 3;
+          left    = 4 * len - 2;
+          n       = 2;
+          b0      = {4'h0, dw[19:16]};
+          b1      = dw[31:24];
+          g3_lcrc = rivet_pkg::rivet_crc32_fold(32'hFFFF_FFFF, {48'h0, b1, b0}, 4'd2);
+        end
+      end else
+        `uvm_error(get_type_name(), $sformatf("DUT sent %08h where a framing token starts", dw))
     end else if (st == 3) begin
-      if (n == 0) begin
-        b0      = sym;
-        g3_lcrc = 32'hFFFF_FFFF;
-      end else if (n == 1) b1 = sym;
-      else if (n == 2) seen_fmt = sym;
-      else if (n == 8) seen_tag = sym;
-      if ((n + 4) < left) g3_lcrc = rivet_pkg::rivet_crc32_fold(g3_lcrc, {56'h0, sym}, 4'd1);
-      else                g3_lcrc_got = {sym, g3_lcrc_got[31:8]};
-      n++;
+      for (int unsigned i = 0; i < 4; i++) begin
+        logic [7:0] sym;
+        sym = dw[8*i +: 8];
+        if (n == 2) seen_fmt = sym;
+        else if (n == 8) seen_tag = sym;
+        if ((n + 4) < left) g3_lcrc = rivet_pkg::rivet_crc32_fold(g3_lcrc, {56'h0, sym}, 4'd1);
+        else                g3_lcrc_got = {sym, g3_lcrc_got[31:8]};
+        n++;
+      end
       if (n >= left) begin
         logic [11:0] rx_seq;
         bit          dup;
@@ -719,11 +739,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         end
       end
     end else begin
-      // DLLP body: 6 payload/CRC bytes plus trailing END. Do not exit early if
-      // a DLLP payload/CRC byte happens to equal END (0xFD).
-      if (n == 0) fc_note_dut_dllp(sym);
-      n++;
-      if (n >= 7) st = 0;
+      st = 0;
     end
   endfunction
 
@@ -1067,6 +1083,11 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     dut_ts_pos = 0; dut_ts_rate = 8'h00; dut_ts1_spd = 1'b0; dut_spd_err = 1'b0;
     dut_ts_tc = 8'h00; dut_dis_ts1 = 0; dut_ts1_run = 0;
     void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_skp_interval", skp_interval));
+    g3_skp_blocks = 370;        // 370 to 375 blocks apart (4.2.7.3)
+    void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_g3_skp_blocks", g3_skp_blocks));
+    g3_hold = 1'b0; g3_eds_sent = 1'b0; g3_skp_now = 1'b0; g3_skp_cnt = 0;
+    g3_bad_arm = 1'b0; g3_rec = 1'b0; g3_dut_ts = 1'b0;
+    g3_in_ds = 1'b0; g3_eds = 1'b0; g3_dw_n = 0;
     skp_cnt  = 0;
     skp_left = 0;
     st_skp_sent = 0;
@@ -1102,7 +1123,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         continue;
       end
       g3_frame_beat = 1'b0;
-      // Gen3 is four symbols. Gen4 is eight. Both use the length-prefixed frame.
+      // Gen3 is four symbols. Gen4 is eight. Both use 128b/130b tokens.
       g3_wire = (peer_gen3 && (vif.rate == 3'd2)) ||
                 (peer_gen4 && ((vif.rate == 3'd2) || (vif.rate == 3'd3)));
       g3_ns   = (vif.rate == 3'd3) ? 8 : (g3_wire ? 4 : 2);
@@ -1469,6 +1490,15 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           g3_rx_data_blk = (vif.txsync_header[1:0] == 2'b01);
           g3_rx_skp_blk  = (vif.txsync_header[1:0] == 2'b10) &&
                            (vif.txdata[7:0] == 8'hAA);
+          if (g3_rx_arm && g3_in_ds && (g3_rx_data_blk == g3_eds))
+            `uvm_error(get_type_name(), g3_eds ? "DUT data block after EDS" : "DUT ordered set with no EDS before it")
+          g3_in_ds = g3_rx_data_blk;
+          g3_dut_ts = !g3_rx_data_blk && !g3_rx_skp_blk;
+          if (!g3_rx_data_blk) begin
+            parse_st    = 0;
+            g3_eds      = 1'b0;
+          end
+          g3_dw_n = 0;
         end
         if (g3_rx_arm && !g3_rx_skp_blk) begin
           for (s = 0; s < rx_ns; s++) begin
@@ -1479,8 +1509,10 @@ class rivet_pipe_ltssm_peer extends uvm_component;
               step = rivet_pkg::rivet_lfsr23_byte(g3_rx_lfsr[l]);
               g3_rx_lfsr[l] = step[30:8];
               sym  = g3_rx_data_blk ? (raw ^ step[7:0]) : raw;
-              if ((phase_q == P_IDLE) && g3_rx_data_blk)
-                dut_note_g3(sym, parse_st, parse_n, g3_left, seq_b0, seq_b1,
+              g3_dw = {sym, g3_dw[31:8]};
+              g3_dw_n++;
+              if (g3_rx_data_blk && ((g3_dw_n % 4) == 0))
+                dut_note_g3(g3_dw, parse_st, parse_n, g3_left, seq_b0, seq_b1,
                             ack_pending, ack_seq, tlp_ends);
             end
           end
@@ -1505,9 +1537,13 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       if (cpld_auto)
         cpld_owed += tlp_ends - ends_before;
       end
-      if (phase_q != P_IDLE) begin
+      if ((phase_q != P_IDLE) && !g3_wire) begin
         parse_st = 0;
         g3_left  = 0;
+      end
+      if (vif.txelecidle == '1) begin
+        g3_in_ds = 1'b0;
+        g3_eds   = 1'b0;
       end
 
       fc_cyc++;
@@ -1521,7 +1557,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       // A performance RC answers TLPs before it spends the link on UpdateFC,
       // and it does not send UpdateFC after infinite InitFC.
       if ((perf_rc || ack_enable) && ack_pending && peer_active && (phase_q == P_IDLE) &&
-          !fc_sending && !tlp_sending) begin
+          !fc_sending && !tlp_sending && !g3_hold) begin
         int unsigned drop_n;
         bit          nak_go;
         drop_n = 0;
@@ -1593,7 +1629,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           ack_n++;
         end
       end else if (dllp_fc_enable && peer_active && (phase_q == P_IDLE) &&
-                   !fc_sending && !(perf_rc && (fc_idx >= 6))) begin
+                   !fc_sending && !g3_hold && !(perf_rc && (fc_idx >= 6))) begin
         if (fc_gap_left != 0) begin
           fc_gap_left--;
         end else begin
@@ -1615,7 +1651,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
 
       // TLP inject after InitFC2 (fc_idx >= 6), between FC gaps.
       // One-shot by default. perf tests set peer_*_rearm to allow another inject.
-      if (peer_active && (phase_q == P_IDLE) && !fc_sending && !tlp_sending &&
+      if (peer_active && (phase_q == P_IDLE) && !fc_sending && !tlp_sending && !g3_hold &&
           (fc_idx >= 6) && (fc_gap_left > 4)) begin
         bit rearm_m, rearm_c;
         bit memrd_go_now;
@@ -1800,7 +1836,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           end
         end else         if (tlp_sending) begin
           automatic int unsigned ns;
-          // Gen3 uses four symbols. Gen4 uses eight. Both are length-prefixed.
+          // Gen3 uses four symbols. Gen4 uses eight.
           ns = g3_ns;
           for (l = 0; l < peer_lanes; l++) begin
             automatic int unsigned phys;
@@ -1813,22 +1849,25 @@ class rivet_pipe_ltssm_peer extends uvm_component;
                 automatic int unsigned framed_len;
                 automatic bit          g3_tlp;
                 g3_tlp = g3_wire;
-                // Gen3 inserts a 2-byte length after STP and drops END.
-                framed_len = g3_tlp ? (tlp_nbytes + 3) : (tlp_nbytes + 2);
+                // At a block rate the sequence number, DLL bytes 0 and 1, is
+                // in the 4-byte STP token, and there is no END.
+                framed_len = tlp_nbytes + 2;
                 if (g3_tlp) begin
-                  if (stream_idx == 0)
-                    tlp_sym9 = {1'b0, rivet_pkg::RIVET_SYM_STP};
-                  else if (stream_idx == 1)
-                    tlp_sym9 = {1'b0, tlp_nbytes[7:0]};
-                  else if (stream_idx == 2)
-                    tlp_sym9 = {1'b0, tlp_nbytes[15:8]};
-                  else if (stream_idx < framed_len) begin
+                  if (stream_idx < 4) begin
+                    automatic logic [31:0] tok;
+                    tok = rivet_axi_tlp_util::stp_token(framed_len / 4,
+                        tlp_large ? {cpld_mem[0][3:0], cpld_mem[1]}
+                                  : {tlp_frame[3:0], tlp_frame[15:8]});
+                    tlp_sym9 = {1'b0, tok[8*(stream_idx % 4) +: 8]};
+                  end else if (stream_idx < framed_len) begin
                     if (tlp_large)
-                      tlp_sym9 = {1'b0, cpld_mem[stream_idx - 3]};
+                      tlp_sym9 = {1'b0, cpld_mem[stream_idx - 2]};
                     else
                       tlp_sym9 = rivet_axi_tlp_util::framed_tlp_sym(
-                          stream_idx - 2, tlp_frame, tlp_nbytes);
-                  end else
+                          stream_idx - 1, tlp_frame, tlp_nbytes);
+                  end else if (null_arm && (stream_idx < framed_len + 4))
+                    tlp_sym9 = {1'b0, 8'hC0};      // EDB token
+                  else
                     tlp_sym9 = {1'b0, 8'h00};
                 end else if (stream_idx < framed_len) begin
                   if (tlp_large) begin
@@ -1866,8 +1905,10 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             peer_lfsr[phys] = lfsr;
           end
           tlp_sym += peer_lanes * ns;
-          if (tlp_sym >= (g3_wire ? (tlp_nbytes + 3) : (tlp_nbytes + 2)))
+          if (tlp_sym >= (tlp_nbytes + 2 + ((g3_wire && null_arm) ? 4 : 0))) begin
             tlp_sending = 1'b0;
+            if (g3_wire) null_arm = 1'b0;
+          end
         end else if (fc_sending) begin
           for (l = 0; l < peer_lanes; l++) begin
             automatic int unsigned phys;
@@ -1881,6 +1922,21 @@ class rivet_pipe_ltssm_peer extends uvm_component;
                 automatic int unsigned stream_idx = fc_sym + s * peer_lanes + l;
                 if (stream_idx < 8) begin
                   fc_sym9  = rivet_dllp_util::framed_sym(stream_idx, fc_wire);
+                  if (g3_wire)
+                    fc_sym9 = {1'b0, (stream_idx == 0) ? 8'hF0 :
+                                     (stream_idx == 1) ? 8'hAC :
+                                     fc_wire[8*((stream_idx - 2) % 6) +: 8]};
+                  if (g3_wire && (stream_idx == 1)) begin
+                    if (!g3_bad_arm && !g3_rec) begin
+                      void'(uvm_config_db#(bit)::get(null, "*", "peer_sdp_bad_go", g3_bad_arm));
+                      if (g3_bad_arm) uvm_config_db#(bit)::set(null, "*", "peer_sdp_bad_go", 1'b0);
+                    end
+                    if (g3_bad_arm) begin
+                      fc_sym9    = {1'b0, 8'hAD};
+                      g3_bad_arm = 1'b0;
+                      g3_rec     = 1'b1;
+                    end
+                  end
                   peer_tmp = fc_sym9;
                 end else
                   peer_tmp = {1'b0, 8'h00};
@@ -2099,6 +2155,61 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             train_b[1] = 1'b1;
           rate_b   = (vif.rate == 3'd3) ? 8'h1E : 8'h0E;
         end
+        // SKP: hold packets back, close a data block with EDS, send one block.
+        if (g3_rec && g3_dir) begin
+          // Eight TS1, 32 TS2, then a new data stream.
+          g3_hold     = 1'b1;
+          g3_eds_sent = 1'b0;
+          if ((g3_off == 0) && (g3_dir_blk >= 40)) begin
+            g3_dir     = 1'b0;
+            g3_rec     = 1'b0;
+            g3_hold    = 1'b0;
+            g3_skp_cnt = 0;
+            data_blk   = 1'b1;
+          end
+        end else if (g3_rec && (g3_off == 0) && g3_eds_sent) begin
+          g3_dir      = 1'b1;
+          g3_dir_blk  = 0;
+          g3_eds_sent = 1'b0;
+          data_blk    = 1'b0;
+          ts2         = 1'b0;
+          eqc = 8'h00; eqd = 8'h00; train_b = 8'h00;
+          rate_b      = (vif.rate == 3'd3) ? 8'h1E : 8'h0E;
+        end else if (g3_rec) begin
+          g3_hold = g3_dut_ts;
+        end else if (!data_blk || g3_dir) begin
+          g3_hold     = 1'b0;
+          g3_eds_sent = 1'b0;
+          g3_skp_now  = 1'b0;
+          g3_skp_cnt  = 0;
+        end else if (g3_off == 0) begin
+          g3_skp_now  = g3_eds_sent;
+          g3_eds_sent = 1'b0;
+          if (g3_skp_now) begin
+            g3_skp_cnt = 0;
+            st_skp_sent++;
+            stats_dirty = 1'b1;
+          end else begin
+            g3_skp_cnt++;
+            if ((g3_skp_blocks != 0) && (g3_skp_cnt >= g3_skp_blocks)) g3_hold = 1'b1;
+          end
+        end
+        // The hold ends with the last beat of the SKP block.
+        if (g3_skp_now && ((g3_off + nsym) >= 16)) g3_hold = 1'b0;
+        // Hold is one cycle old here at least, so nothing new has started.
+        if (g3_hold && !tlp_sending && !fc_sending && !g3_frame_beat && !g3_skp_now &&
+            ((g3_off + nsym) >= 16)) begin
+          for (int unsigned i = nsym * peer_lanes - 4; i < nsym * peer_lanes; i++) begin
+            automatic int unsigned ln;
+            automatic logic [31:0] eds;
+            eds = 32'h0090_801F;
+            ln  = i % peer_lanes;
+            if (peer_lane_reverse) ln = peer_lanes - 1 - ln;
+            g3_plain[ln][i / peer_lanes] = eds[8*(i % 4) +: 8];
+          end
+          g3_frame_beat = 1'b1;
+          g3_eds_sent   = 1'b1;
+        end
         vif.rxdatak       <= '0;
         vif.rxdata_valid  <= '1;
         for (l = 0; l < lanes; l++) begin
@@ -2106,7 +2217,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           lfsr = g3_lfsr[l];
           vif.rxdata[l*PW +: PW] <= '0;
           vif.rxstart_block[2*l +: 2] <= (g3_off == 0) ? 2'b01 : 2'b00;
-          vif.rxsync_header[2*l +: 2] <= data_blk ? 2'b01 : 2'b10;
+          vif.rxsync_header[2*l +: 2] <= (data_blk && !g3_skp_now) ? 2'b01 : 2'b10;
           for (s = 0; s < nsym; s++) begin
             automatic logic [7:0]  plain;
             automatic logic [30:0] step;
@@ -2116,12 +2227,17 @@ class rivet_pipe_ltssm_peer extends uvm_component;
               plain = g3_plain[l][s];
             else
               plain = 8'h00;
-            // Same 23-bit step as the DUT descrambler. OS advances only.
-            // Data is XORed so a logical idle is 00 after descramble.
-            step = rivet_pkg::rivet_lfsr23_byte(lfsr);
-            lfsr = step[30:8];
-            if (data_blk)
-              plain = plain ^ step[7:0];
+            // Same 23-bit step as the DUT descrambler. OS advances only, and
+            // SKP does not. Data is XORed so a logical idle is 00 after
+            // descramble.
+            if (g3_skp_now) begin
+              plain = ((g3_off + s) < 12) ? 8'hAA : (((g3_off + s) == 12) ? 8'hE1 : 8'h00);
+            end else begin
+              step = rivet_pkg::rivet_lfsr23_byte(lfsr);
+              lfsr = step[30:8];
+              if (data_blk)
+                plain = plain ^ step[7:0];
+            end
             vif.rxdata[l*PW + 8*s +: 8] <= plain;
           end
           g3_lfsr[l] = lfsr;
@@ -2182,6 +2298,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         g3_saw_ts2 = 1'b0;
         g3_dir = 1'b0;
         g3_dir_blk = 0;
+        g3_hold = 1'b0; g3_eds_sent = 1'b0; g3_skp_now = 1'b0; g3_skp_cnt = 0;
         g3_tx_is_ts = 1'b0;
         g3_dut_eq = 8'h00;
         g3_dut_id = 8'h00;

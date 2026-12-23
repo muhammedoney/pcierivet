@@ -657,10 +657,10 @@ module board;
       saw_ep_rq_memwr <= 1'b1;
     end
   end
-  always @(EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.rx_pkt_q) begin
+  always @(EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.g_rx_8b10b.rx_pkt_q) begin
     if (ep_ltssm == 6'h10)
       $display("[%t] : MAC rx_pkt=%0b",
-               $realtime, EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.rx_pkt_q);
+               $realtime, EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.g_rx_8b10b.rx_pkt_q);
   end
   initial begin
     wait (ep_link_up === 1'b1);

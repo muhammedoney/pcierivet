@@ -6,7 +6,10 @@
 // Streams the ordered set the LTSSM asks for and, when L0 packet enable is high,
 // may insert SKP OS (Gen1/Gen2 clock compensation), framed DLLP
 // (SDP + 6 bytes + END), and framed TLP (STP + bytes + END) striped across
-// the enabled lanes (1, 2, or 4). TLP beats are collected to EOP into a
+// the enabled lanes (1, 2, or 4). At 8 and 16 GT/s the framing is the
+// 128b/130b data stream (Base 4.0, 4.2.2.3): a 4-byte STP token that holds the
+// length and sequence number, a 2-byte SDP token, no END, and an EDS token
+// before every ordered set. TLP beats are collected to EOP into a
 // 32x64b distributed LUTRAM with a 16-byte shift buffer at the head so each
 // 250 MHz pclk only shifts 16 bytes instead of a 160-byte register. Symbol
 // outputs are registered on pclk.
@@ -174,9 +177,20 @@ module rivet_mac_os_tx #(
   endfunction
 
   // Framed DLLP stream: [0]=SDP, [1..6]=bytes, [7]=END; else Logical Idle.
+  // Block rate: [0..1]=SDP token, [2..7]=bytes. Eight symbols either way.
   function automatic logic [8:0] pkt_symbol(input logic [6:0] idx,
-                                            input logic [63:0] dllp);
+                                            input logic [63:0] dllp,
+                                            input logic is_block_rate);
     logic [8:0] sym;
+    if (is_block_rate) begin
+      if (idx < 7'd2)
+        sym = {1'b0, RIVET_TOK_SDP[8*idx[0] +: 8]};
+      else if (idx < 7'(RIVET_DLLP_FRAMED_LEN))
+        sym = {1'b0, dllp[8*(idx - 7'd2) +: 8]};
+      else
+        sym = {1'b0, 8'h00};
+      return sym;
+    end
     if (idx == 7'd0)
       sym = {1'b1, RIVET_SYM_SDP};
     else if (idx == 7'(RIVET_DLLP_FRAMED_LEN - 1))
@@ -231,6 +245,14 @@ module rivet_mac_os_tx #(
   // Gen3 may start the next TLP in the middle of a data block. Waiting
   // for word 0 inserts idle tokens between posted writes.
   logic                   tlp_follow_q;
+  // 128b/130b data stream. It ends with an EDS token in the last DW of a data
+  // block; only then may an ordered set start (4.2.2.3.2).
+  logic                   ds_q;       // the last beat was data
+  logic                   eds_q;      // it ended in EDS
+  logic                   last_word;  // this beat ends its block
+  logic                   ds_open;    // an ordered set may not start in this beat
+  logic                   os_wait;    // one is waiting to
+  logic                   send_eds;
 
   // Four write ports and a same-cycle read. One array becomes registers
   // and misses 250 MHz, so the words sit in four distributed banks.
@@ -262,7 +284,7 @@ module rivet_mac_os_tx #(
   logic [1:0]             in_quad_q;
   logic [1:0]             in_wide_q;
   logic [7:0]             in_nbytes_q [2];
-  logic [15:0]            in_frm_len_q [2];
+  logic [10:0]            in_len_dw_q [2];
   logic [255:0]           in_data_q [2];
   logic                   in_push;
   logic                   in_pop;
@@ -276,10 +298,12 @@ module rivet_mac_os_tx #(
   (* max_fanout = 32 *) logic [TLP_AW-1:0] tlp_rd_slot_q;
   logic [TLP_AW-1:0]      tlp_rd_slot_d;
   logic [15:0]            tlp_len_q, tlp_len_d;
-  // Gen3 STP length, known from the TLP header in the first DLL beat.
-  logic [15:0]            frame_len_q, frame_len_d;
+  // STP token at a block rate. The first DLL beat has the sequence number and
+  // enough of the TLP header for the length.
+  logic [31:0]            stp_tok_q, stp_tok_d;
   logic [15:0]            tlp_pos_q, tlp_pos_d;
-  // Remaining framed symbols = (tlp_len + (gen3 ? 3 : 2)) - tlp_pos, sat at 0.
+  // Remaining framed symbols = (tlp_len + 2) - tlp_pos, sat at 0. Two more
+  // than the DLL bytes at every rate: STP and END, or half of the STP token.
   logic [15:0]            tlp_rem_q, tlp_rem_d;
   logic [TLP_AW-1:0]      tlp_ram_occ_q;
   logic                   pos_z_q;
@@ -296,7 +320,7 @@ module rivet_mac_os_tx #(
   // an abandoned TLP) is dropped (in_drop).
   logic                   tx_abort, in_drop;
   // Closed: the EOP beat has been accepted.
-  // Gen2 END is at tlp_len+1. Gen3 has no END; the frame is STP + length + tlp_len.
+  // Gen2 END is at tlp_len+1. A block rate has no END.
   logic                   tlp_closed_q, tlp_closed_d;
   logic                   emit_fire;
   logic                   last_beat_g3;
@@ -354,16 +378,27 @@ module rivet_mac_os_tx #(
   // 8b/10b every build sends SKP, wide-PIPE builds too while they train
   // (Base 4.2.7.3), though they carry no packets there.
   assign want_skp = skp_due && at_boundary &&
-                    (!gen3_pkt || (word_q == 2'd0));
+                    (!gen3_pkt || ((word_q == 2'd0) && !ds_open));
   assign cur = at_boundary
       ? (want_skp ? RIVET_MAC_OS_SKP
-                  : (transmitting ? os_req_i : RIVET_MAC_OS_NONE))
+                  : (!transmitting ? RIVET_MAC_OS_NONE
+                                   : (ds_open ? RIVET_MAC_OS_IDLE : os_req_i)))
       : cur_q;
+  // The data stream runs on as Logical Idle to the end of the block, and
+  // through one more block when no DW is left for EDS in this one.
+  assign last_word = (rate_loc_q == RIVET_PIPE_RATE_GEN4) ? (word_q == 2'd1) : (word_q == 2'd3);
+  assign ds_open   = gen3_pkt && ds_q && !eds_q;
+  assign os_wait   = skp_due || (transmitting && (os_req_i != RIVET_MAC_OS_IDLE));
+  assign send_eds  = gen3_pkt && at_boundary && last_word && os_wait &&
+                     (cur == RIVET_MAC_OS_IDLE);
   // Gen1/Gen2 use the low 16 bits. Gen3 uses four symbols. Gen4 uses eight.
   wire [4:0] os_step;
   assign os_step      = os_step_q;
   assign len          = os_length(cur, gen3_pkt);
-  assign set_done     = (ptr_q + os_step) >= len;
+  // At a block rate Idle is not a set: it may stop after any beat, so what
+  // follows can start on the next block.
+  assign set_done     = ((ptr_q + os_step) >= len) ||
+                        (gen3_pkt && (cur == RIVET_MAC_OS_IDLE));
   assign ptr_next     = set_done ? 5'd0 : (ptr_q + os_step);
 
   // A DLLP is one 8-byte beat. A TLP may use the high half at Gen3.
@@ -378,8 +413,11 @@ module rivet_mac_os_tx #(
                      ((gen3_pkt) && (word_q == 2'd0));
   wire tlp_rate_ok = pkt_rate_ok ||
                      ((gen3_pkt) && tlp_follow_q);
-  assign want_pkt = pkt_en_i && !pkt_hold_i && pkt_rate_ok && l0_idle_ok_q && at_boundary && !want_skp && dllp_ok;
-  assign want_tlp = pkt_en_i && !pkt_hold_i && tlp_rate_ok && l0_idle_ok_q && at_boundary && !want_skp &&
+  // At a block rate an ordered set that waits holds new packets back, so
+  // the stream reaches its EDS.
+  wire pkt_go = pkt_en_i && !pkt_hold_i && !(gen3_pkt && os_wait);
+  assign want_pkt = pkt_go && pkt_rate_ok && l0_idle_ok_q && at_boundary && !want_skp && dllp_ok;
+  assign want_tlp = pkt_go && tlp_rate_ok && l0_idle_ok_q && at_boundary && !want_skp &&
                     tlp_ok && in_sop_q[0] && !dllp_ok;
   assign take_dllp      = want_pkt;
   assign take_tlp_start = want_tlp;
@@ -406,7 +444,6 @@ module rivet_mac_os_tx #(
   assign n_en          = n_en_q;
   assign sym_step      = sym_step_q;
   assign pkt_done      = (pkt_ptr_q + PTR_W'(sym_step)) >= PTR_W'(RIVET_DLLP_FRAMED_LEN);
-  // Gen3 and Gen4 share STP + 2 length bytes + DLL bytes. Gen2 is STP + END.
   assign gen3_pkt      = gen3_pkt_q;
   assign slot_b        = slot_b_q;
   assign last_beat_g3  = last_beat_g3_q;
@@ -457,7 +494,7 @@ module rivet_mac_os_tx #(
     tlp_wr_slot_d = tlp_wr_slot_q;
     tlp_rd_slot_d = tlp_rd_slot_q;
     tlp_len_d     = tlp_len_q;
-    frame_len_d   = frame_len_q;
+    stp_tok_d     = stp_tok_q;
     beat_n        = in_nbytes_q[0];
     quad_beat     = in_quad_q[0];
     wide_beat     = in_wide_q[0];
@@ -500,8 +537,8 @@ module rivet_mac_os_tx #(
         tlp_wr_slot_d = TLP_AW'(1);
         tlp_rd_slot_d = TLP_AW'(1);
       end
-      // STP length is pre-decoded on input skid push.
-      frame_len_d = gen3_pkt ? in_frm_len_q[0] : 16'd0;
+      // The length is pre-decoded on input skid push.
+      stp_tok_d = rivet_stp_token(in_len_dw_q[0], {masked_lo[3:0], masked_lo[15:8]});
     end else if (take_tlp_col) begin
       tlp_len_d = tlp_len_q + 16'(beat_n);
       if (quad_beat) begin
@@ -553,17 +590,13 @@ module rivet_mac_os_tx #(
           base_cnt = 7'd0;
         end else begin
           unique case (slot_b)
-            6'd1:    base_buf = {  8'd0, emit_buf_q[511:  8]};
-            6'd4:    base_buf = { 32'd0, emit_buf_q[511: 32]};
-            6'd5:    base_buf = { 40'd0, emit_buf_q[511: 40]};
-            6'd8:    base_buf = { 64'd0, emit_buf_q[511: 64]};
-            6'd9:    base_buf = { 72'd0, emit_buf_q[511: 72]};
-            6'd12:   base_buf = { 96'd0, emit_buf_q[511: 96]};
-            6'd13:   base_buf = {104'd0, emit_buf_q[511:104]};
+            6'd2 :   base_buf = { 16'd0, emit_buf_q[511: 16]};
+            6'd4 :   base_buf = { 32'd0, emit_buf_q[511: 32]};
+            6'd6 :   base_buf = { 48'd0, emit_buf_q[511: 48]};
+            6'd8 :   base_buf = { 64'd0, emit_buf_q[511: 64]};
+            6'd14:   base_buf = {112'd0, emit_buf_q[511:112]};
             6'd16:   base_buf = {128'd0, emit_buf_q[511:128]};
-            6'd21:   base_buf = {168'd0, emit_buf_q[511:168]};
-            6'd24:   base_buf = {192'd0, emit_buf_q[511:192]};
-            6'd29:   base_buf = {232'd0, emit_buf_q[511:232]};
+            6'd30:   base_buf = {240'd0, emit_buf_q[511:240]};
             default: base_buf = {256'd0, emit_buf_q[511:256]};
           endcase
           base_cnt = emit_cnt_sub_q;
@@ -675,7 +708,7 @@ module rivet_mac_os_tx #(
           // off meanwhile and got ahead by a cycle. With 32-byte beats its
           // accumulator has no room for that.
           tlp_pos_d    = '0;
-          tlp_rem_d    = {8'd0, beat_n_c} + (gen3_pkt ? 16'd3 : 16'd2);
+          tlp_rem_d    = {8'd0, beat_n_c} + 16'd2;
           pkt_ptr_d    = '0;
           tlp_closed_d = in_eop_q[0];
           mode_d       = in_eop_q[0] ? ST_TLP_EM : ST_TLP_COL;
@@ -733,7 +766,6 @@ module rivet_mac_os_tx #(
     logic [15:0] rem_sym_g3;
     logic [15:0] rem_sym_g2;
     logic        pos_z;
-    logic [7:0]  len_lo, len_hi;
     logic [63:0] dllp_src;
     logic [6:0]  pkt_base;
 
@@ -746,8 +778,6 @@ module rivet_mac_os_tx #(
     // Pre-build dense TLP symbol vector indexed by constant k = 0..31 so each
     // lane/symbol only selects across enabled-lane mapping, not a 32:1 mux.
     pos_z      = pos_z_q;
-    len_lo     = (frame_len_q != 16'd0) ? frame_len_q[7:0]  : tlp_len_q[7:0];
-    len_hi     = (frame_len_q != 16'd0) ? frame_len_q[15:8] : tlp_len_q[15:8];
     rem_sym_g3 = tlp_rem_q;
     rem_sym_g2 = (tlp_rem_q != 16'd0) ? (tlp_rem_q - 16'd1) : 16'd0;
     for (int unsigned k = 0; k < 32; k++) begin
@@ -755,14 +785,11 @@ module rivet_mac_os_tx #(
         automatic logic in_rng = (rem_sym_g3[15:5] != 11'd0) || (rem_sym_g3[4:0] > 5'(k));
         if (!emit_fire || !in_rng) begin
           tlp_sym[k] = {1'b0, 8'h00};
-        end else if (pos_z && (k == 0)) begin
-          tlp_sym[k] = {1'b0, RIVET_SYM_STP};
-        end else if (pos_z && (k == 1)) begin
-          tlp_sym[k] = {1'b0, len_lo};
-        end else if (pos_z && (k == 2)) begin
-          tlp_sym[k] = {1'b0, len_hi};
-        end else if (pos_z && (k >= 3)) begin
-          tlp_sym[k] = {1'b0, emit_buf_q[8*((k >= 3) ? (k - 3) : 0) +: 8]};
+        end else if (pos_z && (k < 4)) begin
+          tlp_sym[k] = {1'b0, stp_tok_q[8*(k % 4) +: 8]};
+        end else if (pos_z) begin
+          // The token carries DLL bytes 0 and 1, the sequence number.
+          tlp_sym[k] = {1'b0, emit_buf_q[8*((k >= 4) ? (k - 2) : 0) +: 8]};
         end else begin
           tlp_sym[k] = {1'b0, emit_buf_q[8*k +: 8]};
         end
@@ -795,11 +822,9 @@ module rivet_mac_os_tx #(
         for (int unsigned l = 0; l < LANES; l++) begin
           if (lane_en_loc_q[l]) begin
             stream_idx = PTR_W'(pkt_base + 7'(s * int'(n_en) + ord));
-            sym_tmp    = pkt_symbol(stream_idx[6:0], dllp_src);
+            sym_tmp    = pkt_symbol(stream_idx[6:0], dllp_src, gen3_pkt);
             sym_data_d[PIPE_DATA_WIDTH*l + 8*s +: 8] = sym_tmp[7:0];
-            // Gen3 frame token is a data byte. datak is 2 bits per lane.
-            if (gen3_pkt)
-              sym_tmp[8] = 1'b0;
+            // datak is 2 bits per lane.
             if (s < 2)
               sym_datak_d[2*l + s] = sym_tmp[8];
             ord++;
@@ -814,8 +839,6 @@ module rivet_mac_os_tx #(
             automatic int unsigned sym_i = s * int'(n_en) + ord;
             sym_tmp = tlp_sym[sym_i[4:0]];
             sym_data_d[PIPE_DATA_WIDTH*l + 8*s +: 8] = sym_tmp[7:0];
-            if (gen3_pkt)
-              sym_tmp[8] = 1'b0;
             if (s < 2)
               sym_datak_d[2*l + s] = sym_tmp[8];
             ord++;
@@ -837,6 +860,21 @@ module rivet_mac_os_tx #(
                   (gen3_pkt &&
                    (cur != RIVET_MAC_OS_NONE) && (cur != RIVET_MAC_OS_IDLE)))
                 sym_os_d_d[2*l + s] = 1'b1;
+            end
+          end
+        end
+      end
+      // Last DW of the beat, in stream order.
+      if (send_eds) begin
+        for (int unsigned s = 0; s < SYMS; s++) begin
+          automatic int unsigned ord = 0;
+          for (int unsigned l = 0; l < LANES; l++) begin
+            if (lane_en_loc_q[l]) begin
+              automatic int unsigned idx = s * int'(n_en) + ord + 4;
+              if ((idx >= int'(sym_step)) && (idx < int'(sym_step) + 4))
+                sym_data_d[PIPE_DATA_WIDTH*l + 8*s +: 8] =
+                    RIVET_TOK_EDS[8*(idx % 4) +: 8];
+              ord++;
             end
           end
         end
@@ -871,6 +909,8 @@ module rivet_mac_os_tx #(
       skp_due_q       <= 1'b0;
       word_q          <= '0;
       tlp_follow_q    <= 1'b0;
+      ds_q            <= 1'b0;
+      eds_q           <= 1'b0;
       emit_buf_q      <= '0;
       emit_cnt_q      <= '0;
       tlp_wr_slot_q   <= '0;
@@ -886,13 +926,13 @@ module rivet_mac_os_tx #(
       in_wide_q       <= 2'b00;
       in_nbytes_q[0]  <= '0;
       in_nbytes_q[1]  <= '0;
-      in_frm_len_q[0] <= '0;
-      in_frm_len_q[1] <= '0;
+      in_len_dw_q[0] <= '0;
+      in_len_dw_q[1] <= '0;
       in_data_q[0]    <= '0;
       in_data_q[1]    <= '0;
       tlp_ram_occ_q   <= '0;
       tlp_len_q       <= '0;
-      frame_len_q     <= '0;
+      stp_tok_q       <= '0;
       tlp_pos_q       <= '0;
       tlp_rem_q       <= '0;
       pos_z_q         <= 1'b1;
@@ -911,7 +951,7 @@ module rivet_mac_os_tx #(
     end else begin
       automatic logic [5:0] slot_b_next =
           (tlp_pos_d == 16'd0)
-              ? ((sym_step_next > 6'd3) ? (sym_step_next - 6'd3) : 6'd0)
+              ? (sym_step_next - 6'd2)
               : sym_step_next;
       rate_loc_q      <= rate_i;
       lane_en_loc_q   <= lane_en_i;
@@ -952,16 +992,16 @@ module rivet_mac_os_tx #(
         automatic logic [255:0] p_data = '0;
         automatic logic [7:0]   p_b0;
         automatic logic [9:0]   p_ldw;
-        automatic logic [15:0]  p_hbytes, p_pbytes, p_frm_len;
+        automatic logic [10:0]  p_len_dw;
         for (int unsigned i = 0; i < 32; i++) begin
           if (dll_tx_beat_i.keep[i])
             p_data[8*i +: 8] = dll_tx_beat_i.data[8*i +: 8];
         end
         p_b0      = p_data[23:16];
         p_ldw     = {p_data[33:32], p_data[47:40]};
-        p_hbytes  = p_b0[5] ? 16'd16 : 16'd12;
-        p_pbytes  = p_b0[6] ? (((p_ldw == 10'd0) ? 16'd1024 : {6'd0, p_ldw}) * 16'd4) : 16'd0;
-        p_frm_len = (p_nb >= 8'd6) ? (16'd6 + p_hbytes + p_pbytes) : 16'd0;
+        // Token, header, payload, LCRC. A TLP from the TL has no digest.
+        p_len_dw  = 11'd5 + 11'(p_b0[5]) +
+                    (p_b0[6] ? {(p_ldw == 10'd0), p_ldw} : 11'd0);
 
         case ({in_push, in_pop})
           2'b01: begin
@@ -973,7 +1013,7 @@ module rivet_mac_os_tx #(
             in_quad_q[0]    <= in_quad_q[1];
             in_wide_q[0]    <= in_wide_q[1];
             in_nbytes_q[0]  <= in_nbytes_q[1];
-            in_frm_len_q[0] <= in_frm_len_q[1];
+            in_len_dw_q[0] <= in_len_dw_q[1];
             in_data_q[0]    <= in_data_q[1];
             in_v_q[1]       <= 1'b0;
           end
@@ -987,7 +1027,7 @@ module rivet_mac_os_tx #(
               in_quad_q[0]    <= p_quad;
               in_wide_q[0]    <= p_wide;
               in_nbytes_q[0]  <= p_nb;
-              in_frm_len_q[0] <= p_frm_len;
+              in_len_dw_q[0] <= p_len_dw;
               in_data_q[0]    <= p_data;
             end else begin
               in_v_q[1]       <= 1'b1;
@@ -998,7 +1038,7 @@ module rivet_mac_os_tx #(
               in_quad_q[1]    <= p_quad;
               in_wide_q[1]    <= p_wide;
               in_nbytes_q[1]  <= p_nb;
-              in_frm_len_q[1] <= p_frm_len;
+              in_len_dw_q[1] <= p_len_dw;
               in_data_q[1]    <= p_data;
             end
           end
@@ -1012,7 +1052,7 @@ module rivet_mac_os_tx #(
               in_quad_q[0]    <= in_quad_q[1];
               in_wide_q[0]    <= in_wide_q[1];
               in_nbytes_q[0]  <= in_nbytes_q[1];
-              in_frm_len_q[0] <= in_frm_len_q[1];
+              in_len_dw_q[0] <= in_len_dw_q[1];
               in_data_q[0]    <= in_data_q[1];
               in_v_q[1]       <= 1'b1;
               in_dllp_ok_q[1] <= p_dllp_ok;
@@ -1022,7 +1062,7 @@ module rivet_mac_os_tx #(
               in_quad_q[1]    <= p_quad;
               in_wide_q[1]    <= p_wide;
               in_nbytes_q[1]  <= p_nb;
-              in_frm_len_q[1] <= p_frm_len;
+              in_len_dw_q[1] <= p_len_dw;
               in_data_q[1]    <= p_data;
             end else begin
               in_v_q[0]       <= 1'b1;
@@ -1033,7 +1073,7 @@ module rivet_mac_os_tx #(
               in_quad_q[0]    <= p_quad;
               in_wide_q[0]    <= p_wide;
               in_nbytes_q[0]  <= p_nb;
-              in_frm_len_q[0] <= p_frm_len;
+              in_len_dw_q[0] <= p_len_dw;
               in_data_q[0]    <= p_data;
               in_v_q[1]       <= 1'b0;
             end
@@ -1042,7 +1082,7 @@ module rivet_mac_os_tx #(
         endcase
       end
       tlp_len_q       <= tlp_len_d;
-      frame_len_q     <= frame_len_d;
+      stp_tok_q       <= stp_tok_d;
       tlp_pos_q       <= tlp_pos_d;
       tlp_rem_q       <= tlp_rem_d;
       pos_z_q         <= (tlp_pos_d == 16'd0);
@@ -1071,7 +1111,8 @@ module rivet_mac_os_tx #(
 
       if (os_cnt_clr_i) begin
         sent_q <= '0;
-      end else if ((mode_q == ST_OS) && !in_pkt_emit && (cur == RIVET_MAC_OS_IDLE)) begin
+      end else if ((mode_q == ST_OS) && !in_pkt_emit && (cur == RIVET_MAC_OS_IDLE) &&
+                   (cur == os_req_i)) begin
         if (sent_q < (CNT_MAX - CNT_W'(os_step))) sent_q <= sent_q + CNT_W'(os_step);
       // A SKP set is neither counted nor an interruption (Base 4.2.7.3). Only
       // sets of the type asked for count: a TS still going out after the
@@ -1090,6 +1131,10 @@ module rivet_mac_os_tx #(
         word_q <= 2'd0;
       else
         word_q <= word_q + 2'd1;
+
+      ds_q  <= gen3_pkt && sym_valid_d &&
+               (in_pkt_emit || (cur == RIVET_MAC_OS_IDLE));
+      eds_q <= send_eds;
 
       // Keep the data block open for one idle cycle after a Gen3 TLP so
       // the next frame can start before the following block boundary.

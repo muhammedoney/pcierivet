@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 600" role="img" aria-labelledby="title desc">
   <title id="title">Rivet x4 throughput versus payload</title>
-  <desc id="desc">Endpoint at PIPE, 4 lanes, eight TLPs per size, 4 ns user clock. Heavy lines are Gen4. Lighter lines are Gen3, then Gen2, on the same 0 to 8000 MB/s scale. Grouped figures at the right are MB/s at a 4096-byte TLP. Gen4 wire 7877 MB/s. Gen4 MemWr64 888.889,1777.778,3555.556,4923.077,6095.238,6918.919,7420.290,7699.248,7846.743,7922.631,7961.127. Gen4 MemRd64 100.000,200.000,347.826,688.172,1230.769,2031.746,3240.506,4675.799,5919.075,6803.987,7353.680. Gen3 wire 3938 MB/s. Gen3 MemWr64 333.333,666.667,1333.333,2000.000,2666.667,3200.000,3555.556,3764.706,3878.788,3938.462,3968.992. Gen3 MemRd64 86.957,172.043,307.692,556.522,1007.874,1590.062,2197.425,2701.847,3084.337,3303.226,3424.749. Gen2 wire 2000 MB/s. Gen2 MemWr64 250.000,500.000,800.000,1142.857,1454.545,1684.211,1828.571,1910.448,1954.198,1976.834,1988.350. Gen2 MemRd64 84.211,150.943,275.862,450.704,715.084,1019.920,1296.203,1499.268,1626.688,1698.880,1737.434.</desc>
+  <desc id="desc">Endpoint at PIPE, 4 lanes, eight TLPs per size, 4 ns user clock. Heavy lines are Gen4. Lighter lines are Gen3, then Gen2, on the same 0 to 8000 MB/s scale. Grouped figures at the right are MB/s at a 4096-byte TLP. Gen4 wire 7877 MB/s. Gen4 MemWr64 888.889,1777.778,3555.556,4923.077,6095.238,6918.919,7420.290,7699.248,7846.743,7922.631,7961.127. Gen4 MemRd64 98.765,200.000,359.551,695.652,1267.327,2048.000,3261.146,4718.894,5919.075,6803.987,7353.680. Gen3 wire 3938 MB/s. Gen3 MemWr64 333.333,666.667,1333.333,2000.000,2666.667,3200.000,3555.556,3764.706,3878.788,3938.462,3968.992. Gen3 MemRd64 86.957,172.043,313.725,571.429,1032.258,1651.613,2337.900,2951.009,3407.654,3673.543,3829.827. Gen2 wire 2000 MB/s. Gen2 MemWr64 250.000,500.000,800.000,1142.857,1454.545,1684.211,1828.571,1910.448,1954.198,1976.834,1988.350. Gen2 MemRd64 84.211,150.943,275.862,450.704,715.084,1019.920,1296.203,1499.268,1626.688,1698.880,1737.434.</desc>
   <rect width="1120" height="600" fill="#ffffff"/>
   <text x="72" y="36" fill="#5c6570" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" letter-spacing="0.14em">4 LANES · ENDPOINT AT PIPE</text>
   <text x="776" y="36" fill="#5c6570" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" letter-spacing="0.14em">MB/s AT 4096 BYTES</text>
@@ -28,9 +28,9 @@
   <polyline data-series="gen2_wr" data-values="250.000,500.000,800.000,1142.857,1454.545,1684.211,1828.571,1910.448,1954.198,1976.834,1988.350" fill="none" stroke="#7a8794" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round" points="116.00,456.75 178.00,445.50 240.00,432.00 302.00,416.57 364.00,402.55 426.00,392.21 488.00,385.71 550.00,382.03 612.00,380.06 674.00,379.04 736.00,378.52"/>
   <polyline data-series="gen2_rd" data-values="84.211,150.943,275.862,450.704,715.084,1019.920,1296.203,1499.268,1626.688,1698.880,1737.434" fill="none" stroke="#7a8794" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 4" points="116.00,464.21 178.00,461.21 240.00,455.59 302.00,447.72 364.00,435.82 426.00,422.10 488.00,409.67 550.00,400.53 612.00,394.80 674.00,391.55 736.00,389.82"/>
   <polyline data-series="gen3_wr" data-values="333.333,666.667,1333.333,2000.000,2666.667,3200.000,3555.556,3764.706,3878.788,3938.462,3968.992" fill="none" stroke="#4e5f6c" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" points="116.00,453.00 178.00,438.00 240.00,408.00 302.00,378.00 364.00,348.00 426.00,324.00 488.00,308.00 550.00,298.59 612.00,293.45 674.00,290.77 736.00,289.40"/>
-  <polyline data-series="gen3_rd" data-values="86.957,172.043,307.692,556.522,1007.874,1590.062,2197.425,2701.847,3084.337,3303.226,3424.749" fill="none" stroke="#4e5f6c" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 4" points="116.00,464.09 178.00,460.26 240.00,454.15 302.00,442.96 364.00,422.65 426.00,396.45 488.00,369.12 550.00,346.42 612.00,329.20 674.00,319.35 736.00,313.89"/>
+  <polyline data-series="gen3_rd" data-values="86.957,172.043,313.725,571.429,1032.258,1651.613,2337.900,2951.009,3407.654,3673.543,3829.827" fill="none" stroke="#4e5f6c" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 4" points="116.00,464.09 178.00,460.26 240.00,453.88 302.00,442.29 364.00,421.55 426.00,393.68 488.00,362.79 550.00,335.20 612.00,314.66 674.00,302.69 736.00,295.66"/>
   <polyline data-series="gen4_wr" data-values="888.889,1777.778,3555.556,4923.077,6095.238,6918.919,7420.290,7699.248,7846.743,7922.631,7961.127" fill="none" stroke="#bf4520" stroke-width="2.75" stroke-linejoin="round" stroke-linecap="round" points="116.00,428.00 178.00,388.00 240.00,308.00 302.00,246.46 364.00,193.71 426.00,156.65 488.00,134.09 550.00,121.53 612.00,114.90 674.00,111.48 736.00,109.75"/>
-  <polyline data-series="gen4_rd" data-values="100.000,200.000,347.826,688.172,1230.769,2031.746,3240.506,4675.799,5919.075,6803.987,7353.680" fill="none" stroke="#7a2e16" stroke-width="2.75" stroke-linejoin="round" stroke-linecap="round" points="116.00,463.50 178.00,459.00 240.00,452.35 302.00,437.03 364.00,412.62 426.00,376.57 488.00,322.18 550.00,257.59 612.00,201.64 674.00,161.82 736.00,137.08"/>
+  <polyline data-series="gen4_rd" data-values="98.765,200.000,359.551,695.652,1267.327,2048.000,3261.146,4718.894,5919.075,6803.987,7353.680" fill="none" stroke="#7a2e16" stroke-width="2.75" stroke-linejoin="round" stroke-linecap="round" points="116.00,463.56 178.00,459.00 240.00,451.82 302.00,436.70 364.00,410.97 426.00,375.84 488.00,321.25 550.00,255.65 612.00,201.64 674.00,161.82 736.00,137.08"/>
   <g fill="#bf4520" data-series="gen4_wr" data-marker="circle">
     <circle cx="116.00" cy="428.00" r="3.4"/>
     <circle cx="178.00" cy="388.00" r="3.4"/>
@@ -45,14 +45,14 @@
     <circle cx="736.00" cy="109.75" r="3.4"/>
   </g>
   <g fill="#7a2e16" data-series="gen4_rd" data-marker="diamond">
-    <polygon points="116.00,459.30 120.20,463.50 116.00,467.70 111.80,463.50"/>
+    <polygon points="116.00,459.36 120.20,463.56 116.00,467.76 111.80,463.56"/>
     <polygon points="178.00,454.80 182.20,459.00 178.00,463.20 173.80,459.00"/>
-    <polygon points="240.00,448.15 244.20,452.35 240.00,456.55 235.80,452.35"/>
-    <polygon points="302.00,432.83 306.20,437.03 302.00,441.23 297.80,437.03"/>
-    <polygon points="364.00,408.42 368.20,412.62 364.00,416.82 359.80,412.62"/>
-    <polygon points="426.00,372.37 430.20,376.57 426.00,380.77 421.80,376.57"/>
-    <polygon points="488.00,317.98 492.20,322.18 488.00,326.38 483.80,322.18"/>
-    <polygon points="550.00,253.39 554.20,257.59 550.00,261.79 545.80,257.59"/>
+    <polygon points="240.00,447.62 244.20,451.82 240.00,456.02 235.80,451.82"/>
+    <polygon points="302.00,432.50 306.20,436.70 302.00,440.90 297.80,436.70"/>
+    <polygon points="364.00,406.77 368.20,410.97 364.00,415.17 359.80,410.97"/>
+    <polygon points="426.00,371.64 430.20,375.84 426.00,380.04 421.80,375.84"/>
+    <polygon points="488.00,317.05 492.20,321.25 488.00,325.45 483.80,321.25"/>
+    <polygon points="550.00,251.45 554.20,255.65 550.00,259.85 545.80,255.65"/>
     <polygon points="612.00,197.44 616.20,201.64 612.00,205.84 607.80,201.64"/>
     <polygon points="674.00,157.62 678.20,161.82 674.00,166.02 669.80,161.82"/>
     <polygon points="736.00,132.88 740.20,137.08 736.00,141.28 731.80,137.08"/>
@@ -88,9 +88,9 @@
   <text data-series="gen3_wr" data-end="4096" data-value="3968.992" x="900" y="295.08" fill="#4e5f6c" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="500" text-anchor="end">3968.992</text>
   <line x1="918" y1="291.08" x2="936" y2="291.08" stroke="#4e5f6c" stroke-width="2.6" stroke-linecap="round"/>
   <text data-series="gen3_wr" data-role="name" x="944" y="295.08" fill="#4e5f6c" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="600">MemWr64</text>
-  <text data-series="gen3_rd" data-end="4096" data-value="3424.749" x="900" y="318.63" fill="#4e5f6c" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="500" text-anchor="end">3424.749</text>
-  <line x1="918" y1="314.63" x2="936" y2="314.63" stroke="#4e5f6c" stroke-width="2" stroke-dasharray="3 2" stroke-linecap="round"/>
-  <text data-series="gen3_rd" data-role="name" x="944" y="318.63" fill="#4e5f6c" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13">MemRd64</text>
+  <text data-series="gen3_rd" data-end="4096" data-value="3829.827" x="900" y="312.08" fill="#4e5f6c" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="500" text-anchor="end">3829.827</text>
+  <line x1="918" y1="308.08" x2="936" y2="308.08" stroke="#4e5f6c" stroke-width="2" stroke-dasharray="3 2" stroke-linecap="round"/>
+  <text data-series="gen3_rd" data-role="name" x="944" y="312.08" fill="#4e5f6c" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13">MemRd64</text>
   <rect data-group="GEN2" x="768" y="342.76" width="328" height="67.53" fill="#f7f8f9"/>
   <rect data-group="GEN2" x="768" y="342.76" width="3" height="67.53" fill="#4d5964"/>
   <text data-group="GEN2" x="784" y="358.76" fill="#4d5964" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" letter-spacing="0.12em">GEN2</text>
