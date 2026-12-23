@@ -97,7 +97,9 @@ Latest gate-level result (2026-12-23): 115 of 115 pass, the same tests as the RT
 
 The test, `rivet_board_test0` in `tb/bfm/pg213_ep/rtl/tests.vh`, runs after the bench's Class A check. It enumerates the endpoint, writes and reads back one DW of BAR0 (32-bit, 64 KiB), and reads the debug page ID at BAR0 + `0x8000` and the link register at `0x800C`. It starts once the link has changed from 2.5 to 5.0 GT/s, and the link register must show L0 at 5.0 GT/s. The bench presses CPU_RESET (SW5) once at power-up, while PERST# is low. The debug page resets only from that button. In the RTL run its registers would otherwise stay X, while FPGA flops, and so the netlist, start at 0.
 
-Latest result (2026-12-23, on the RTL of the strategy sweep below): post-route WNS +0.166 ns, WHS +0.011 ns. Link up to L0, Class A PASS, BAR0 readback `0f96c35a`, debug ID `52495654`, `PASS - Test Completed Successfully`. The Root Port's stock system check also prints two `TEST FAIL` lines: Max Link Speed and Device/Vendor ID. Both compare against the AMD sample endpoint's values, not Rivet's, so they are expected. Class C and D (endpoint-initiated requests) are waived because the lab shell has no bus-master application. UVM and the RTL PG213 flow cover them.
+Latest result (2026-12-23, on the RTL of the strategy sweep below): post-route WNS +0.306 ns, WHS +0.011 ns. The link changes to 5.0 GT/s and is in L0 at 120.5 µs, Class A PASS, BAR0 readback `0f96c35a`, debug ID `52495654`, link register `00000310`, `PASS - Test Completed Successfully`. The Root Port's stock system check also prints one `TEST FAIL` line, for Device/Vendor ID. It compares against the AMD sample endpoint's ID, not Rivet's, so it is expected. Class C and D (endpoint-initiated requests) are waived because the lab shell has no bus-master application. UVM and the RTL PG213 flow cover them.
+
+The log also has `RAMB36E2-11` Memory Collision errors from the two async FIFOs between the PIPE and user clocks (`u_cdc_cq`, `u_cdc_cc`). They are harmless. The FIFO reads its next slot all the time, also while it is empty, so the read can meet the write that fills the slot. The write succeeds, and the read data is not marked valid: that needs the write pointer, which arrives two synchronizer stages later, and the slot is then read again. A collision in any other RAM needs a look.
 
 Differences between the simulated board top (`rivet_vcu118_ep_bfm`) and the lab top (`rivet_vcu118_ep`):
 
@@ -117,11 +119,11 @@ Latest result (2026-12-23): **meets the bar** on every strategy.
 
 | Strategy | WNS (ns) | TNS (ns) | WHS (ns) | Meets bar |
 |---|---|---|---|---|
-| Vivado Implementation Defaults | +0.210 | 0 | +0.011 | yes |
-| Performance_Explore | +0.351 | 0 | +0.012 | yes |
-| Performance_ExtraTimingOpt | +0.271 | 0 | +0.010 | yes |
-| Performance_NetDelay_high | +0.157 | 0 | +0.005 | yes |
-| Congestion_SpreadLogic_high | +0.233 | 0 | +0.010 | yes |
+| Vivado Implementation Defaults | +0.406 | 0 | +0.011 | yes |
+| Performance_Explore | +0.216 | 0 | +0.011 | yes |
+| Performance_ExtraTimingOpt | +0.359 | 0 | +0.010 | yes |
+| Performance_NetDelay_high | +0.344 | 0 | +0.003 | yes |
+| Congestion_SpreadLogic_high | +0.279 | 0 | +0.002 | yes |
 
 The first sweep (2026-12-21) failed the bar: no strategy had the margin, and the worst missed timing by 0.296 ns. The worst paths were in the 250 MHz PIPE clock, and these changes fixed them and the ones that later sweeps found:
 
@@ -140,9 +142,9 @@ Where a register now holds a value that used to be decoded in place, a simulatio
 
 The last miss was a routing detour rather than logic. A reset register placed close to its load got 3.65 ns of wire, because the router lengthens wires to fix hold and may use any setup slack above zero to do it. The Gen2 builds therefore route with 0.150 ns of extra setup uncertainty and remove it before timing is measured (`fpga/vcu118/route_margin.tcl`). When it was added, on the same placement, that raised the WNS of `Performance_NetDelay_high` from +0.040 ns to +0.200 ns and left WHS at +0.010 ns. The table shows slack against the real clock constraints.
 
-`Congestion_SpreadLogic_high` has the least margin. Repeat the sweep after any RTL change.
+`Performance_Explore` has the least setup margin and `Congestion_SpreadLogic_high` the least hold margin. Repeat the sweep after any RTL change.
 
-The lab bitstream from `impl.cmd`, built from the same RTL, closes with WNS +0.302 ns and WHS +0.002 ns. `fpga/vcu118/debug/check_ltx.tcl` finds every trigger probe in its `.ltx` file, and `write_cfgmem` makes both flash files from it.
+The lab bitstream from `impl.cmd`, built from the same RTL, closes with WNS +0.212 ns and WHS +0.013 ns. `fpga/vcu118/debug/check_ltx.tcl` finds every trigger probe in its `.ltx` file, and `write_cfgmem` makes both flash files from it.
 
 CDC and methodology review of the same build: no unwaived critical item.
 
@@ -151,7 +153,7 @@ CDC and methodology review of the same build: no unwaived critical item.
 
 The top also checks its reset order in simulation (`ifndef SYNTHESIS` in `rivet_vcu118_ep.sv`). The controller's PIPE-side reset input must rise only while the PHY reports ready. The controller must leave reset no sooner than 2 PIPE clock cycles after PERST# rises. It must stay in reset whenever PERST# is low. Synthesis removes the check, so `run_gate.ps1 -Rtl` runs it on the board bench with the top compiled from RTL and the PG239 behavioral PHY (`RIVET_PG239_SIM`).
 
-Latest result (2026-12-22): PASS. The controller leaves reset at 53.3 µs, more than 255 PIPE clock cycles after PERST#. The rest of the run matches the netlist run: L0 at 105.6 µs, Class A, BAR0 readback, and debug ID. A copy of the top with the controller's reset inputs tied high trips all three checks.
+Latest result (2026-12-23): PASS, with no reset order error. The run matches the netlist run: L0 at 5.0 GT/s at 120.5 µs, Class A, BAR0 readback, debug ID, and link register. A copy of the top with the controller's reset inputs tied high trips all three checks.
 
 ## MVP Gen2 EP ×4 gate (`mvp-gen2-ep-x4`)
 

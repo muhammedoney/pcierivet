@@ -6,6 +6,20 @@ This is the procedure for the first power-on of Rivet in a host PC, and what to 
 
 Board facts are from the VCU118 user guide, UG1224 v1.5.
 
+## Order of work
+
+Take the stages in this order. Go on only when the check passes; otherwise go to the section in the last column.
+
+| Stage | Do | Go on when | If not |
+|---|---|---|---|
+| 1 | Build the image, note its BUILD_ID ([2](#2-build-the-image)) | `PASS: bitstream timing closed`, and `check_ltx.tcl` passes | Do not use the image |
+| 2 | Install the board, boot the host, program over JTAG ([3](#3-install-the-board), [4.1](#41-boot-the-host), [4.2](#42-program-the-fpga)) | DS34 is on and LED 2 flashes | [7.1](#71-no-leds-or-the-phy-never-leaves-reset) |
+| 3 | Read the LEDs ([4.3](#43-read-the-leds)) | L0: LED 0 on, only DS18 lit of the state LEDs | [7.2](#72-link-does-not-come-up) |
+| 4 | Rescan and read `lspci` ([4.4](#44-find-the-card-from-the-host)) | `LnkSta: Speed 5GT/s, Width x4`, and Region 0 has an address | [7.3](#73-link-up-but-the-card-is-not-in-lspci), [7.4](#74-the-link-is-slower-or-narrower-than-gen2-x4) |
+| 5 | `rivet_host.py` `info`, `memtest`, `info` ([4.5](#45-test-bar0)) | BUILD_ID matches, `memtest` passes, error counters stay the same | [7.5](#75-bar0-errors), [7.6](#76-counters-grow) |
+| 6 | One hour of link up, then a warm reboot ([4.5](#45-test-bar0)) | No error counter grows, and the card is found again | [7.6](#76-counters-grow) |
+| 7 | Load from flash ([5](#5-loading-from-flash)) | The card is there after a cold start | Keep using JTAG |
+
 ## 1. What you need
 
 | Item | Notes |
@@ -162,7 +176,7 @@ A **warm reboot** keeps the FPGA programmed, because the board keeps its 12 V su
 
 Use this once the JTAG method works. The card is then there at every power-on.
 
-**Why time matters.** The FPGA starts empty at power-on, and the host may look for cards as early as 100 ms after it releases PERST#. If the image is not loaded by then, the host may not find the card until the next rescan or warm reboot. The image is therefore compressed and loads from both Quad SPI flashes at once, 8 bits wide, with the board's 90 MHz clock. The compressed image is 23.2 MB, so loading takes about 0.26 s (calculated from the size and clock, not measured). That is longer than 100 ms. A PC's BIOS usually takes longer than the load does before it looks for cards, but this has not been measured. If the card is missing after a cold start and appears after a warm reboot, the load was too late.
+**Why time matters.** The FPGA starts empty at power-on, and the host may look for cards as early as 100 ms after it releases PERST#. If the image is not loaded by then, the host may not find the card until the next rescan or warm reboot. The image is therefore compressed and loads from both Quad SPI flashes at once, 8 bits wide, with the board's 90 MHz clock. The compressed image is about 23 MB, so loading takes about 0.26 s (calculated from the size and clock, not measured). That is longer than 100 ms. A PC's BIOS usually takes longer than the load does before it looks for cards, but this has not been measured. If the card is missing after a cold start and appears after a warm reboot, the load was too late.
 
 1. Make the two flash files, one for each device (Vivado Tcl console):
 
@@ -320,7 +334,7 @@ Save these for every attempt, good or bad. They are also what to attach to a Git
 If something fails here first, it is not a surprise:
 
 - the real transceiver: signal quality, clock recovery, receiver detection, and the PHY's reset on silicon
-- the speed change to Gen2 on the built netlist. It is tested on the RTL of the controller, but the board-level simulation runs at Gen1 only
+- the speed change to Gen2 on the real transceiver. The routed netlist makes the change in simulation, but with a behavioral model of the PHY
 - the full-length link timers. Board-level simulation shortens them
 - a real BIOS, its timing, and a real root port
 - loading from flash
