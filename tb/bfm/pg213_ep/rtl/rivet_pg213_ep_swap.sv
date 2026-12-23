@@ -3,7 +3,8 @@
 //
 // Pin-compatible swap for xilinx_pcie4_uscale_ep: serial EP = rivet_pcie_ctrl + PG239.
 // Used by rivet_pg213_board (PG213 RP + usrapp Class A/C/D).
-// GEN=2 soft ctrl. SPEED_CHANGE_EN=0 keeps the link at 2.5 GT/s (board Gen1 run).
+// GEN=2 or 3 soft ctrl. SPEED_CHANGE_EN=0 keeps the link at 2.5 GT/s (board Gen1
+// run). GEN=3 needs a pcie_phy_0 generated for 8.0 GT/s.
 
 `timescale 1ps/1ps
 
@@ -12,6 +13,7 @@ module rivet_pg213_ep_swap #(
   // Narrower negotiated width comes from the RP partner (board LINK_WIDTH).
   parameter [4:0] PL_LINK_CAP_MAX_LINK_WIDTH = 4,
   parameter       C_DATA_WIDTH               = 64,
+  parameter int   GEN                        = 2,
   parameter bit   SPEED_CHANGE_EN            = 1'b1
 ) (
   output [(PL_LINK_CAP_MAX_LINK_WIDTH-1):0] pci_exp_txp,
@@ -51,7 +53,8 @@ module rivet_pg213_ep_swap #(
 
   rivet_pg239_ep #(
     .MODE            (0),
-    .GEN             (2),
+    .GEN             (GEN),
+    .PIPE_DATA_WIDTH ((GEN >= 3) ? 32 : 16),
     .SPEED_CHANGE_EN (SPEED_CHANGE_EN),
     .LANES           (PL_LINK_CAP_MAX_LINK_WIDTH)
   ) u_rivet_ep (

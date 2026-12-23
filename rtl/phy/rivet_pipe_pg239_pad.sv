@@ -1,9 +1,10 @@
 // Copyright 2026 Rivet contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Map Rivet Gen2 logical PIPE (16 bits/lane) onto PG239 UltraScale+ pin width
-// (typically 64 bits/lane). Per PG239: Gen1/Gen2 use phy_txdata/rxdata[15:0];
-// [31:16] Gen3; [63:32] Gen4 — upper bits driven 0 / ignored in Gen2.
+// Map the Rivet PIPE (16 bits/lane, 32 at Gen3) onto PG239 UltraScale+ pin
+// width (typically 64 bits/lane). Per PG239: Gen1/Gen2 use
+// phy_txdata/rxdata[15:0]; Gen3 adds [31:16], Gen4 [63:32]. Bits above
+// PIPE_DATA_WIDTH are driven 0 / ignored.
 
 module rivet_pipe_pg239_pad #(
   parameter int unsigned LANES            = 4,
@@ -25,8 +26,8 @@ module rivet_pipe_pg239_pad #(
 
 `ifndef SYNTHESIS
   initial begin
-    if (PIPE_DATA_WIDTH != 16)
-      $error("rivet_pipe_pg239_pad: PIPE_DATA_WIDTH must be 16 for Gen2 pad");
+    if (!(PIPE_DATA_WIDTH == 16 || PIPE_DATA_WIDTH == 32))
+      $error("rivet_pipe_pg239_pad: PIPE_DATA_WIDTH must be 16 or 32");
     if (PHY_DATA_WIDTH < PIPE_DATA_WIDTH)
       $error("rivet_pipe_pg239_pad: PHY_DATA_WIDTH must be >= PIPE_DATA_WIDTH");
   end

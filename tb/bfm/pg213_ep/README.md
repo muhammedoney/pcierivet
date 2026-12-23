@@ -4,7 +4,7 @@ Vivado **UltraScale+ PCIe Integrated Block (PG213)** example with stock **Root P
 
 Local copy (gitignored): `third_party/xilinx_ip/pcie4_uscale_plus_0_ex/` — refresh via `.\scripts\sync_xilinx_examples.ps1`.
 
-`scripts/gen_pg213_speed.tcl` generates the same example at 8.0 GT/s (`gen3`) and 16.0 GT/s (`gen4`), x4, with Questa scripts, under `$HOME/vivado` or `RIVET_VIVADO_OUT`. Both stock examples train and pass their link checks. They are not connected to the Rivet bench below, which runs at Gen2; see [docs/mac.md](../../../docs/mac.md#data-stream-at-80-and-160-gts) for what Rivet needs first.
+`scripts/gen_pg213_speed.tcl` generates the same example at 8.0 GT/s (`gen3`) and 16.0 GT/s (`gen4`), x4, with Questa scripts, under `$HOME/vivado` or `RIVET_VIVADO_OUT`. Both stock examples train and pass their link checks. The Rivet bench below uses the 8.0 GT/s one with `-Gen 3`, which does not pass yet; see [docs/mac.md](../../../docs/mac.md#data-stream-at-80-and-160-gts) for what Rivet needs first.
 
 ## Topology
 
@@ -27,7 +27,7 @@ Soft Rivet RC is **not** used. Partner is the **PG213 RP BFM**:
   RP = xilinx_pcie4_uscale_rp (+ usrapp_*)     EP = rivet_pg213_ep_swap
         │                                            │
         │◄──────────── serial ×N (N=1/2/4) ─────────►│
-        │                                            │  rivet_pcie_ctrl (GEN=2, SpeedChange=0)
+        │                                            │  rivet_pcie_ctrl (GEN=2, or 3 with -Gen 3)
         │                                            │       ──PIPE── PG239 (PHY fixed ×4)
         │                                            │         ▲
         │                                            │         └── CQ/CC/RQ/RC + cfg_mgmt (dual_app)
@@ -47,6 +47,8 @@ $env:RIVET_PG239_EX = "...\pcie_phy_0_ex"          # Rivet DUT only
 $env:RIVET_QUESTA_SIMLIB = "...\compile_simlib\questa"
 ```
 
+`-Gen 3` uses two other trees, made by `scripts/gen_pg213_speed.tcl` (`gen3`) and `scripts/gen_pg239_speed.tcl`. The script looks for them under `$HOME\vivado`; if they are somewhere else, set `RIVET_PG213_GEN3_EX` and `RIVET_PG239_GEN3_EX`.
+
 ### Stock PG213 (RP ↔ Xilinx EP)
 
 ```powershell
@@ -63,13 +65,14 @@ $env:RIVET_QUESTA_SIMLIB = "...\compile_simlib\questa"
 .\scripts\sim_bfm_pg213.ps1 -Dut rivet -Lanes 4 -Reverse   # pairs 0-3 and 1-2
 .\scripts\sim_bfm_pg213.ps1 -Dut rivet -Lanes 2 -Reverse   # pairs 0-1 swapped
 .\scripts\sim_bfm_pg213.ps1 -Dut rivet -Gen 1     # stay at 2.5 GT/s (default: change to 5.0 GT/s)
+.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Gen 3     # change to 8.0 GT/s (fails today, see below)
 # stepwise:
 .\scripts\sim_bfm_pg213.ps1 -Dut rivet -Step compile
 .\scripts\sim_bfm_pg213.ps1 -Dut rivet -Step elaborate
 .\scripts\sim_bfm_pg213.ps1 -Dut rivet -Step simulate
 ```
 
-Work dir: `tb/bfm/pg213_ep/work/`, or `work_gen1/` with `-Gen 1`.
+Work dir: `tb/bfm/pg213_ep/work/`, or `work_gen1/` and `work_gen3/` with `-Gen 1` and `-Gen 3`.
 
 | Token in `simulate.log` | Script result |
 |-------------------------|---------------|
@@ -114,7 +117,17 @@ EP dual-role app: `rtl/rivet_ep_dual_app.sv` (CQ/CC completer + RQ/RC bus-master
 
 ## Observed bring-up (Rivet DUT)
 
-The link trains at 2.5 GT/s, both ends advertise 5.0 GT/s, and Recovery.Speed takes it there. The board starts the tests once both ends are in L0 at 5.0 GT/s and checks that the link then stays in L0. With `-Gen 1` the RP is capped at 2.5 GT/s and the EP has `SPEED_CHANGE_EN=0`; the board then forces RP `cfg_ltssm_state` **0x0B → 0x10** once, because the test program waits for a Recovery that a Gen1 link does not have. Type 0 Cfg and BAR scan close. The Root Port runs `rivet_pio_classes_test0` (`rtl/tests.vh`): BAR0 writes of 1, 2 and 8 DW, every DW read back, and one 8-DW read. Class A passes on its first PIO Completion. Classes B to E (multi-DW CQ inject, EP RQ MemWr, EP MemRd) share the Root Port's `DATA_STORE` and read-data register, so the board starts them only after the test program's checks, and the program reports its verdict after them.
+The link trains at 2.5 GT/s and Recovery.Speed takes it to 5.0 GT/s, the highest speed of the EP. The RP can always do 8.0 GT/s: the example's wrapper has a `PL_LINK_CAP_MAX_LINK_SPEED` parameter but does not pass it on to the core, and with a cap set on the core itself the link never left Detect and Polling. The board starts the tests once both ends are in L0 at 5.0 GT/s and checks that the link then stays in L0. With `-Gen 1` the EP has `SPEED_CHANGE_EN=0`; the board then forces RP `cfg_ltssm_state` **0x0B → 0x10** once, because the test program waits for a Recovery that a Gen1 link does not have. Type 0 Cfg and BAR scan close. The Root Port runs `rivet_pio_classes_test0` (`rtl/tests.vh`): BAR0 writes of 1, 2 and 8 DW, every DW read back, and one 8-DW read. Class A passes on its first PIO Completion. Classes B to E (multi-DW CQ inject, EP RQ MemWr, EP MemRd) share the Root Port's `DATA_STORE` and read-data register, so the board starts them only after the test program's checks, and the program reports its verdict after them.
+
+### `-Gen 3`
+
+The EP is built with `GEN=3`, a 32-bit PIPE and a 128-bit user port; the test app stays 64 bits wide behind width adapters. The run makes the same checks as at Gen2, with both ends in L0 at 8.0 GT/s. **It fails today, and is expected to:** the RP asks for 8.0 GT/s with EQ TS2s, Rivet does not take them, and it stays in Recovery.RcvrCfg until it times out:
+
+```text
+TIMEOUT in EP Recovery.RcvrCfg at rate 1, target Gen3 (RP Recovery.Equalization.1 at speed 3)
+```
+
+The fixes are planned in [docs/design/2026-12-23-gen3-link-plan.md](../../../docs/design/2026-12-23-gen3-link-plan.md). The traffic part has not run at Gen3 yet.
 
 ## Known gaps
 

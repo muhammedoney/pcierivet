@@ -16,4 +16,4 @@ These notes record how past milestones were designed and verified, in the order 
 | 2026-11-25 | [Gen4 read and write throughput](2026-11-25-gen4-mem-perf.md) | Removing idle cycles on the Gen4 paths |
 | 2026-11-25 | [Gen4 small-write packing](2026-11-25-gen4-small-memwr.md) | Packing the next header into a half-empty beat |
 | 2026-12-18 | [Golden image](2026-12-18-golden-image.md), [plan](2026-12-18-golden-image-plan.md) | First hardware bring-up: VCU118 Gen2 x4 Endpoint (gates met in simulation and implementation; not yet on a board) |
-| 2026-12-23 | [Gen3 link plan](2026-12-23-gen3-link-plan.md) | Standard 128b/130b link training, checked against AMD's Gen3 Root Port model (not started) |
+| 2026-12-23 | [Gen3 link plan](2026-12-23-gen3-link-plan.md) | Standard 128b/130b link training, checked against AMD's Gen3 Root Port model (task 1 of 7 done) |

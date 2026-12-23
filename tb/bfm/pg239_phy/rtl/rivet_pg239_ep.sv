@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Simulation / FPGA-shell Endpoint: local Vivado pcie_phy_0 (PG239) +
-// rivet_pcie_ctrl on PIPE with 16-in-64 pad. Proprietary IP is not in git;
-// instantiate only when RIVET_PG239_EX / compile paths provide pcie_phy_0.
+// rivet_pcie_ctrl on PIPE with a 16- or 32-in-64 pad. Proprietary IP is not in
+// git; instantiate only when RIVET_PG239_EX / compile paths provide pcie_phy_0.
+// The app is 64 bits wide. At AXI_DATA_WIDTH=128 (Gen3) CQ and CC keep the
+// 64-bit layout in the low half of the beat; RQ and RC go through adapters.
 
 `timescale 1ps/1ps
 
@@ -14,6 +16,7 @@ module rivet_pg239_ep #(
   parameter int unsigned LANES             = 4,
   parameter int unsigned PIPE_DATA_WIDTH   = 16,
   parameter int unsigned PHY_DATA_WIDTH    = 64,
+  parameter int unsigned AXI_DATA_WIDTH    = rivet_pkg::rivet_axi_data_width(GEN),
   parameter int unsigned LTSSM_TIMER_SCALE = 500,
   parameter int unsigned N_TS1_POLLING     = 32
 ) (
@@ -83,7 +86,7 @@ module rivet_pg239_ep #(
   logic                            as_mac_in_detect;
   logic                            as_cdr_hold_req;
 
-  // Rivet 16-bit PIPE
+  // Rivet PIPE
   logic [PIPE_DATA_WIDTH*LANES-1:0] mac_txdata;
   logic [2*LANES-1:0]               mac_txdatak;
   logic [PIPE_DATA_WIDTH*LANES-1:0] mac_rxdata;
@@ -204,6 +207,94 @@ module rivet_pg239_ep #(
   logic [84:0] rq_tuser;
   logic [74:0] rc_tuser;
 
+  // Controller side of the user port
+  localparam int unsigned AXI_KEEP_WIDTH = AXI_DATA_WIDTH / 32;
+  logic [AXI_DATA_WIDTH-1:0] ctl_cq_tdata, ctl_rq_tdata, ctl_rc_tdata;
+  logic [AXI_KEEP_WIDTH-1:0] ctl_cq_tkeep, ctl_rq_tkeep, ctl_rc_tkeep;
+  logic                      ctl_cq_tlast, ctl_cq_tvalid;
+  logic [87:0]               ctl_cq_tuser;
+  logic                      ctl_rq_tlast, ctl_rq_tvalid;
+  logic [3:0]                ctl_rq_tready;
+  logic [84:0]               ctl_rq_tuser;
+  logic                      ctl_rc_tlast, ctl_rc_tvalid, ctl_rc_tready;
+  logic [74:0]               ctl_rc_tuser;
+
+  assign cq_tdata  = ctl_cq_tdata[63:0];
+  assign cq_tkeep  = ctl_cq_tkeep[1:0];
+  assign cq_tlast  = ctl_cq_tlast;
+  assign cq_tvalid = ctl_cq_tvalid;
+  assign cq_tuser  = ctl_cq_tuser;
+
+  if (AXI_DATA_WIDTH == 64) begin : g_axi64
+    assign ctl_rq_tdata  = rq_tdata;
+    assign ctl_rq_tkeep  = rq_tkeep;
+    assign ctl_rq_tlast  = rq_tlast;
+    assign ctl_rq_tvalid = rq_tvalid;
+    assign ctl_rq_tuser  = rq_tuser;
+    assign rq_tready     = ctl_rq_tready;
+    assign rc_tdata      = ctl_rc_tdata;
+    assign rc_tkeep      = ctl_rc_tkeep;
+    assign rc_tlast      = ctl_rc_tlast;
+    assign rc_tvalid     = ctl_rc_tvalid;
+    assign rc_tuser      = ctl_rc_tuser;
+    assign ctl_rc_tready = rc_tready;
+  end else begin : g_axi_wide
+    logic rq_ready;
+    assign rq_tready = {4{rq_ready}};
+    axis_adapter #(
+      .S_DATA_WIDTH (64),
+      .S_KEEP_WIDTH (2),
+      .M_DATA_WIDTH (AXI_DATA_WIDTH),
+      .M_KEEP_WIDTH (AXI_KEEP_WIDTH),
+      .USER_WIDTH   (85)
+    ) u_rq_up (
+      .clk           (user_clk),
+      .rst           (phy_phystatus_rst | ~sys_rst_n),
+      .s_axis_tdata  (rq_tdata),
+      .s_axis_tkeep  (rq_tkeep),
+      .s_axis_tvalid (rq_tvalid),
+      .s_axis_tready (rq_ready),
+      .s_axis_tlast  (rq_tlast),
+      .s_axis_tid    ('0),
+      .s_axis_tdest  ('0),
+      .s_axis_tuser  (rq_tuser),
+      .m_axis_tdata  (ctl_rq_tdata),
+      .m_axis_tkeep  (ctl_rq_tkeep),
+      .m_axis_tvalid (ctl_rq_tvalid),
+      .m_axis_tready (ctl_rq_tready[0]),
+      .m_axis_tlast  (ctl_rq_tlast),
+      .m_axis_tid    (),
+      .m_axis_tdest  (),
+      .m_axis_tuser  (ctl_rq_tuser)
+    );
+    axis_adapter #(
+      .S_DATA_WIDTH (AXI_DATA_WIDTH),
+      .S_KEEP_WIDTH (AXI_KEEP_WIDTH),
+      .M_DATA_WIDTH (64),
+      .M_KEEP_WIDTH (2),
+      .USER_WIDTH   (75)
+    ) u_rc_down (
+      .clk           (user_clk),
+      .rst           (phy_phystatus_rst | ~sys_rst_n),
+      .s_axis_tdata  (ctl_rc_tdata),
+      .s_axis_tkeep  (ctl_rc_tkeep),
+      .s_axis_tvalid (ctl_rc_tvalid),
+      .s_axis_tready (ctl_rc_tready),
+      .s_axis_tlast  (ctl_rc_tlast),
+      .s_axis_tid    ('0),
+      .s_axis_tdest  ('0),
+      .s_axis_tuser  (ctl_rc_tuser),
+      .m_axis_tdata  (rc_tdata),
+      .m_axis_tkeep  (rc_tkeep),
+      .m_axis_tvalid (rc_tvalid),
+      .m_axis_tready (rc_tready),
+      .m_axis_tlast  (rc_tlast),
+      .m_axis_tid    (),
+      .m_axis_tdest  (),
+      .m_axis_tuser  (rc_tuser)
+    );
+  end
+
   // Bus-master knobs (board may force for Class C/D; idle keeps Class A PIO-only)
   logic        bm_go, bm_do_wr, bm_do_rd, bm_busy, bm_done, bm_err;
   logic [31:0] bm_host_addr, bm_wr_data, bm_rd_data;
@@ -260,6 +351,7 @@ module rivet_pg239_ep #(
     .SPEED_CHANGE_EN   (SPEED_CHANGE_EN),
     .LANES             (LANES),
     .PIPE_DATA_WIDTH   (PIPE_DATA_WIDTH),
+    .AXI_DATA_WIDTH    (AXI_DATA_WIDTH),
     .LTSSM_TIMER_SCALE (LTSSM_TIMER_SCALE),
     .N_TS1_POLLING     (N_TS1_POLLING)
   ) u_ctrl (
@@ -268,30 +360,30 @@ module rivet_pg239_ep #(
     .pclk        (pipe_clk),
     .preset_n    (~phy_phystatus_rst & sys_rst_n),
 
-    .m_axis_cq_tdata  (cq_tdata),
-    .m_axis_cq_tkeep  (cq_tkeep),
-    .m_axis_cq_tlast  (cq_tlast),
-    .m_axis_cq_tvalid (cq_tvalid),
+    .m_axis_cq_tdata  (ctl_cq_tdata),
+    .m_axis_cq_tkeep  (ctl_cq_tkeep),
+    .m_axis_cq_tlast  (ctl_cq_tlast),
+    .m_axis_cq_tvalid (ctl_cq_tvalid),
     .m_axis_cq_tready (cq_tready),
-    .m_axis_cq_tuser  (cq_tuser),
-    .s_axis_cc_tdata  (cc_tdata),
-    .s_axis_cc_tkeep  (cc_tkeep),
+    .m_axis_cq_tuser  (ctl_cq_tuser),
+    .s_axis_cc_tdata  (AXI_DATA_WIDTH'(cc_tdata)),
+    .s_axis_cc_tkeep  (AXI_KEEP_WIDTH'(cc_tkeep)),
     .s_axis_cc_tlast  (cc_tlast),
     .s_axis_cc_tvalid (cc_tvalid),
     .s_axis_cc_tready (cc_tready),
     .s_axis_cc_tuser  (cc_tuser),
-    .s_axis_rq_tdata  (rq_tdata),
-    .s_axis_rq_tkeep  (rq_tkeep),
-    .s_axis_rq_tlast  (rq_tlast),
-    .s_axis_rq_tvalid (rq_tvalid),
-    .s_axis_rq_tready (rq_tready),
-    .s_axis_rq_tuser  (rq_tuser),
-    .m_axis_rc_tdata  (rc_tdata),
-    .m_axis_rc_tkeep  (rc_tkeep),
-    .m_axis_rc_tlast  (rc_tlast),
-    .m_axis_rc_tvalid (rc_tvalid),
-    .m_axis_rc_tready (rc_tready),
-    .m_axis_rc_tuser  (rc_tuser),
+    .s_axis_rq_tdata  (ctl_rq_tdata),
+    .s_axis_rq_tkeep  (ctl_rq_tkeep),
+    .s_axis_rq_tlast  (ctl_rq_tlast),
+    .s_axis_rq_tvalid (ctl_rq_tvalid),
+    .s_axis_rq_tready (ctl_rq_tready),
+    .s_axis_rq_tuser  (ctl_rq_tuser),
+    .m_axis_rc_tdata  (ctl_rc_tdata),
+    .m_axis_rc_tkeep  (ctl_rc_tkeep),
+    .m_axis_rc_tlast  (ctl_rc_tlast),
+    .m_axis_rc_tvalid (ctl_rc_tvalid),
+    .m_axis_rc_tready (ctl_rc_tready),
+    .m_axis_rc_tuser  (ctl_rc_tuser),
 
     .pcie_cq_np_req       (2'b01),
     .pcie_cq_np_req_count (),

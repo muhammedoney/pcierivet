@@ -6,7 +6,8 @@
 //
 // EP is the post-route functional netlist of rivet_vcu118_ep_bfm (scaled
 // LTSSM). The link trains at 2.5 GT/s and changes to 5.0 GT/s before the test
-// starts, as on a Gen2 host. PHY/GTY come from the PG239 sim model, not SDF.
+// starts. The Root Port can do 8.0 GT/s, as a newer host can. PHY/GTY come
+// from the PG239 sim model, not SDF.
 // Class C/D/E WAIVE: the FPGA shell ties RQ idle. Class A is RP Cfg + BAR0 PIO.
 // The Root Port runs rivet_board_test0 from tests.vh in this directory: BAR0
 // write and readback, then the debug page ID and LINK registers (0x8000, 0x800C).
@@ -108,7 +109,6 @@ module board;
   );
 
   xilinx_pcie4_uscale_rp #(
-    .PL_LINK_CAP_MAX_LINK_SPEED (2), // 5.0 GT/s
     .PL_LINK_CAP_MAX_LINK_WIDTH (5'(PHY_WIDTH)),
     .PF0_DEV_CAP_MAX_PAYLOAD_SIZE (3'b011)
   ) RP (

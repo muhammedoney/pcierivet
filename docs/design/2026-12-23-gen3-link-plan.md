@@ -16,7 +16,7 @@
 
 ## Tasks
 
-### Task 1: AMD Gen3 bench
+### Task 1: AMD Gen3 bench (done)
 
 - `scripts\sim_bfm_pg213.ps1 -Gen 3`, using the projects that `scripts/gen_pg213_speed.tcl` makes, a 32-bit PIPE and a 128-bit user port.
 - It checks L0 at 8.0 GT/s on both ends, that the link stays there, and then traffic.

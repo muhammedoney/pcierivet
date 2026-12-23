@@ -14,8 +14,11 @@
 
 .PARAMETER Gen
   Rivet DUT only: link speed. 2 (default) trains at 2.5 GT/s and changes to
-  5.0 GT/s before the tests; 1 stays at 2.5 GT/s. Each has its own work
-  directory, so the two can run side by side.
+  5.0 GT/s before the tests; 1 stays at 2.5 GT/s; 3 changes to 8.0 GT/s. Each
+  has its own work directory, so they can run side by side. Gen 3 uses the
+  examples that scripts/gen_pg213_speed.tcl (gen3) and scripts/gen_pg239_speed.tcl
+  make: RIVET_PG213_GEN3_EX and RIVET_PG239_GEN3_EX, by default under
+  $HOME\vivado.
 
 .PARAMETER Reverse
   Rivet DUT only: swap the live serial pairs (x4: 0-3 and 1-2; x2: 0-1).
@@ -27,7 +30,7 @@ param(
   [string]$Dut = "stock",
   [ValidateSet(1, 2, 4)]
   [int]$Lanes = 4,
-  [ValidateSet(1, 2)]
+  [ValidateSet(1, 2, 3)]
   [int]$Gen = 2,
   [switch]$Reverse,
   [switch]$Gui,
@@ -62,19 +65,32 @@ if (-not $env:RIVET_QUESTA_SIMLIB) {
 
 $Ex213   = $env:RIVET_PG213_EX
 $Ex239   = $env:RIVET_PG239_EX
+if ($Gen -eq 3) {
+  if ($Dut -ne "rivet") {
+    Write-Error "-Gen 3 is for -Dut rivet. Run the stock 8.0 GT/s example with its own scripts."
+    exit 1
+  }
+  $Ex213 = $(if ($env:RIVET_PG213_GEN3_EX) { $env:RIVET_PG213_GEN3_EX }
+             else { Join-Path $HOME "vivado\rivet_pg213_gen3_ex\pcie4_uscale_plus_0_ex" })
+  $Ex239 = $(if ($env:RIVET_PG239_GEN3_EX) { $env:RIVET_PG239_GEN3_EX }
+             else { Join-Path $HOME "vivado\rivet_phy_gen3_ex\pcie_phy_0_ex" })
+}
 $SimLib  = $env:RIVET_QUESTA_SIMLIB
 $Questa213 = Join-Path $Ex213 "questa"
 $BfmRoot = Join-Path $RepoRoot "tb\bfm\pg213_ep"
-$WorkDir = Join-Path $BfmRoot $(if ($Gen -eq 1) { "work_gen1" } else { "work" })
+$WorkDir = Join-Path $BfmRoot $(if ($Gen -eq 2) { "work" } else { "work_gen$Gen" })
 
 function Fail([string]$Msg) { Write-Error $Msg; exit 1 }
 function Require-Path([string]$Path, [string]$Hint) {
   if (-not (Test-Path $Path)) { Fail ("Missing: {0}`n{1}" -f $Path, $Hint) }
 }
 
-Require-Path $Ex213 "Set RIVET_PG213_EX in scripts/local_paths.ps1"
+Require-Path $Ex213 $(if ($Gen -eq 3) { "Run scripts/gen_pg213_speed.tcl (gen3) or set RIVET_PG213_GEN3_EX" }
+                      else { "Set RIVET_PG213_EX in scripts/local_paths.ps1" })
 Require-Path (Join-Path $Ex213 "imports\board.v") "PG213 example imports/ missing"
-Require-Path $Questa213 "Questa export missing (expect %RIVET_PG213_EX%\questa)"
+if ($Dut -eq "stock") {
+  Require-Path $Questa213 "Questa export missing (expect %RIVET_PG213_EX%\questa)"
+}
 Require-Path (Join-Path $SimLib "modelsim.ini") @"
 compile_simlib missing. Reuse PG239 simlib or run:
   .\scripts\compile_simlib_pg239.ps1
@@ -187,7 +203,8 @@ if ($Dut -eq "stock") {
 # ---------------------------------------------------------------------------
 # Rivet: PG213 RP model + Rivet EP+PG239 under tb/bfm/pg213_ep/work
 # ---------------------------------------------------------------------------
-Require-Path $Ex239 "Set RIVET_PG239_EX (needed for Rivet EP PHY)"
+Require-Path $Ex239 $(if ($Gen -eq 3) { "Run scripts/gen_pg239_speed.tcl or set RIVET_PG239_GEN3_EX" }
+                      else { "Set RIVET_PG239_EX (needed for Rivet EP PHY)" })
 Require-Path (Join-Path $Ex239 "imports\sys_clk_gen_ds.v") "PG239 example missing sys_clk_gen_ds"
 Require-Path (Join-Path $BfmRoot "rtl\rivet_pg213_board.sv") "Missing rivet_pg213_board.sv"
 
@@ -277,6 +294,7 @@ function New-RivetCompileDo {
     "third_party/ref/common_cells/src/cc_rstgen.sv",
     "third_party/ref/common_cells/src/cc_cdc_2phase.sv",
     "third_party/ref/verilog-axis/rtl/axis_async_fifo.v",
+    "third_party/ref/verilog-axis/rtl/axis_adapter.v",
     "rtl/pcie_ctrl/cdc/rivet_cdc_sync_bus.sv",
     "rtl/pcie_ctrl/cdc/rivet_cdc_axis.sv",
     "rtl/pcie_ctrl/cdc/rivet_cdc_cfg_mgmt.sv",
@@ -377,7 +395,7 @@ function New-RivetCompileDo {
   [void]$sb.AppendLine(('"{0}/glbl.v"' -f $WorkUnix))
   [void]$sb.AppendLine("")
   $revDef = $(if ($Reverse) { "+RIVET_BFM_LANE_REVERSE" } else { "" })
-  if ($Gen -eq 1) { $revDef += "+RIVET_BFM_GEN1" }
+  if ($Gen -ne 2) { $revDef += "+RIVET_BFM_GEN$Gen" }
   # Header sits next to rivet_pkg.sv. vlog's cwd is tb/bfm/pg213_ep/work, so the
   # package directory is on +incdir as well as the including-file directory.
   [void]$sb.AppendLine(('vlog -work xil_defaultlib -sv -incr -mfcu "+incdir+{0}" "+incdir+{1}/rtl/pcie_ctrl" "+incdir+{1}/third_party/ref/common_cells/include" "+define+RIVET_BFM_LANES={2}{3}" \' -f $Imp213, $RepoUnix, $Lanes, $revDef))

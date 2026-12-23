@@ -167,6 +167,7 @@ Latest result (2026-12-23): PASS, with no reset order error. The run matches the
 | RQ↔RC | `.\scripts\sim_questa.ps1 smoke_tlp_rq_rc_gen2_x4 4` | PASS |
 | PG213 BAR0 PIO | `.\scripts\sim_bfm_pg213.ps1 -Dut rivet`: Root Port test `rivet_pio_classes_test0` writes 1, 2 and 8 DW, reads every DW back and reads 8 DW in one request | PASS |
 | PG213 Class A to E | same run, on a link that has changed to 5.0 GT/s (`-Gen 1` stays at 2.5 GT/s): `Class A` to `Class E PASS`, then `PASS - Test Completed Successfully` | PASS |
+| PG213 at 8.0 GT/s | `.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Gen 3`: the same checks at 8.0 GT/s. Rivet stays in Recovery.RcvrCfg; see the [Gen3 link plan](design/2026-12-23-gen3-link-plan.md) | FAIL (expected until the plan is done) |
 | PG239 Stage-2 | `.\scripts\sim_bfm_pg239.ps1 -Dut rivet` → `Test Completed Successfully (Rivet+PG239 link_up)` | PASS |
 
 ```powershell

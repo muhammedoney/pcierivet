@@ -91,7 +91,7 @@ module rivet_ep_dual_app #(
   assign bm_err_o    = err_q;
   assign bm_rd_data_o = rd_data_q;
 
-  assign s_axis_rq_tkeep = 2'b11;
+  assign s_axis_rq_tkeep = (bm_q == ST_WRD) ? 2'b01 : 2'b11; // one data DW
   assign s_axis_rq_tuser = {77'h0, 8'h0F}; // first_be=F, last_be=0
   assign s_axis_rq_tvalid = (bm_q == ST_WR0) || (bm_q == ST_WR1) || (bm_q == ST_WRD) ||
                             (bm_q == ST_RD0) || (bm_q == ST_RD1);

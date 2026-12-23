@@ -10,8 +10,10 @@
 // narrows to LINK_WIDTH (×4 is the full cross-connect; ×2/×1 are a subset).
 // RIVET_BFM_LANE_REVERSE swaps the live pairs (×4: 0↔3,1↔2; ×2: 0↔1).
 // The link trains at 2.5 GT/s and changes to 5.0 GT/s; the tests start after
-// that. RIVET_BFM_GEN1 caps the RP at 2.5 GT/s and turns the EP's Speed Change
-// off.
+// that. The RP can always do 8.0 GT/s: the example's wrapper does not pass its
+// PL_LINK_CAP_MAX_LINK_SPEED on to the core, and a cap set on the core itself
+// keeps the link from training. The EP sets the speed: RIVET_BFM_GEN1 turns its
+// Speed Change off, RIVET_BFM_GEN3 makes it 8.0 GT/s capable.
 
 `timescale 1ps/1ps
 
@@ -30,8 +32,20 @@ module board;
 `endif
 `ifdef RIVET_BFM_GEN1
   localparam int unsigned LINK_GEN = 1;
+`elsif RIVET_BFM_GEN3
+  localparam int unsigned LINK_GEN = 3;
 `else
   localparam int unsigned LINK_GEN = 2;
+`endif
+  // Generate blocks of the controller that the probes below look into.
+`ifdef RIVET_BFM_GEN3
+  localparam int unsigned EP_GEN = 3;
+  `define RIVET_BFM_DLL_RX  g_rx16
+  `define RIVET_BFM_TL_RQ   g_rq128
+`else
+  localparam int unsigned EP_GEN = 2;
+  `define RIVET_BFM_DLL_RX  g_rx8
+  `define RIVET_BFM_TL_RQ   g_rq64
 `endif
   localparam int unsigned PHY_WIDTH          = 4; // PG239 pcie_phy_0 fixed ×4
   localparam int unsigned REF_CLK_HALF_CYCLE = 5000; // ps → 100 MHz (sys_clk_gen is 1ps)
@@ -43,8 +57,8 @@ module board;
       $fatal(1, "board LINK_WIDTH (%0d) > PHY_WIDTH (%0d)", LINK_WIDTH, PHY_WIDTH);
     if (LANE_REVERSE && (LINK_WIDTH < 2))
       $fatal(1, "lane reverse needs LINK_WIDTH 2 or 4");
-    $display("[%t] : BFM LINK_WIDTH=x%0d reverse=%0b Gen%0d (EP PHY=x%0d)",
-             $realtime, LINK_WIDTH, LANE_REVERSE, LINK_GEN, PHY_WIDTH);
+    $display("[%t] : BFM LINK_WIDTH=x%0d reverse=%0b Gen%0d (EP GEN=%0d, PHY=x%0d)",
+             $realtime, LINK_WIDTH, LANE_REVERSE, LINK_GEN, EP_GEN, PHY_WIDTH);
   end
 
   logic sys_rst_n;
@@ -125,6 +139,10 @@ module board;
       6'h0D: ltssm_name = "Recovery.RcvrCfg";
       6'h0E: ltssm_name = "Recovery.Idle";
       6'h10: ltssm_name = "L0";
+      6'h28: ltssm_name = "Recovery.Equalization.0";
+      6'h29: ltssm_name = "Recovery.Equalization.1";
+      6'h2A: ltssm_name = "Recovery.Equalization.2";
+      6'h2B: ltssm_name = "Recovery.Equalization.3";
       default: ltssm_name = $sformatf("0x%0h", s);
     endcase
   endfunction
@@ -199,6 +217,7 @@ module board;
   rivet_pg213_ep_swap #(
     .PL_LINK_CAP_MAX_LINK_WIDTH (5'(PHY_WIDTH)),
     .C_DATA_WIDTH               (64),
+    .GEN                        (EP_GEN),
     .SPEED_CHANGE_EN            (LINK_GEN >= 2)
   ) EP (
     .pci_exp_txp   (ep_pci_exp_txp),
@@ -226,7 +245,6 @@ module board;
   // Stock PG213 Root Port model. Serial shell stays ×4 (same as the
   // passing full-width run). LINK_WIDTH is the number of live pairs above.
   xilinx_pcie4_uscale_rp #(
-    .PL_LINK_CAP_MAX_LINK_SPEED (LINK_GEN), // 1: 2.5 GT/s, 2: 5.0 GT/s
     .PL_LINK_CAP_MAX_LINK_WIDTH (5'(PHY_WIDTH)),
     .PF0_DEV_CAP_MAX_PAYLOAD_SIZE (3'b011)
   ) RP (
@@ -567,6 +585,19 @@ module board;
     classes_done = 1'b1;   // the Root Port test program reports and finishes
   end
 
+  // Training takes about 105 us. Without this limit a link that only cycles
+  // through Detect and Polling runs for ever.
+  logic seen_link = 1'b0;
+  always @(posedge ep_link_up) seen_link = 1'b1;
+  initial begin
+    #(64'd400_000_000); // 400 us
+    if (!seen_link) begin
+      $display("[%t] : TIMEOUT - no link after 400 us (EP %s, RP %s)", $realtime,
+               ltssm_name(ep_ltssm), ltssm_name(rp_ltssm));
+      $finish;
+    end
+  end
+
   // PG213 usrapp (LINK_CAP_MAX_LINK_SPEED>1 hardcoded) waits Recovery then L0
   // before Type0 Cfg. At Gen2 the speed change does that. A Gen1 link has no
   // Recovery, so show the program 0x0B→0x10 there.
@@ -648,8 +679,8 @@ module board;
                EP.u_rivet_ep.u_ctrl.tl_rx_tlast ? "last" : "beat",
                EP.u_rivet_ep.u_ctrl.tl_rx_tdata,
                EP.u_rivet_ep.u_ctrl.tl_rx_tkeep,
-               EP.u_rivet_ep.u_ctrl.u_dll.g_rx8.u_tlp_rx.last_good_seq_o,
-               EP.u_rivet_ep.u_ctrl.u_dll.g_rx8.u_tlp_rx.lcrc_err_o);
+               EP.u_rivet_ep.u_ctrl.u_dll.`RIVET_BFM_DLL_RX.u_tlp_rx.last_good_seq_o,
+               EP.u_rivet_ep.u_ctrl.u_dll.`RIVET_BFM_DLL_RX.u_tlp_rx.lcrc_err_o);
     end
   end
   always @(posedge EP.u_rivet_ep.u_ctrl.tl_tx_tvalid) begin
@@ -679,18 +710,20 @@ module board;
   end
   // Class C/E: EP-originated MemWr on TL TX (RQ packer)
   always @(posedge EP.u_rivet_ep.pipe_clk_o) begin
-    if (EP.u_rivet_ep.u_ctrl.g_rq64.u_tl_rq.tx_accept_o &&
-        (EP.u_rivet_ep.u_ctrl.g_rq64.u_tl_rq.tx_hdr0_o == rivet_pkg::RIVET_TLP_B0_MEMWR32)) begin
+    if (EP.u_rivet_ep.u_ctrl.`RIVET_BFM_TL_RQ.u_tl_rq.tx_accept_o &&
+        (EP.u_rivet_ep.u_ctrl.`RIVET_BFM_TL_RQ.u_tl_rq.tx_hdr0_o == rivet_pkg::RIVET_TLP_B0_MEMWR32)) begin
       if (!saw_ep_rq_memwr)
         $display("[%t] : EP RQ MemWr32 accept data_tag", $realtime);
       saw_ep_rq_memwr <= 1'b1;
     end
   end
+`ifndef RIVET_BFM_GEN3
   always @(EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.g_rx_8b10b.rx_pkt_q) begin
     if (ep_ltssm == 6'h10)
       $display("[%t] : MAC rx_pkt=%0b",
                $realtime, EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.g_rx_8b10b.rx_pkt_q);
   end
+`endif
   initial begin
     wait (ep_link_up === 1'b1);
     forever begin
@@ -742,12 +775,19 @@ module board;
       end
     end
   end
+  // The state before Detect says where training stopped.
+  logic [5:0] fail_from = '0;
   always @(ep_ltssm) begin
+    if (ep_ltssm != 6'h0)
+      fail_from = ep_ltssm;
     if (ep_ltssm >= 6'h5 && ep_ltssm <= 6'h0A)
       seen_cfg = 1'b1;
     if (seen_cfg && ep_ltssm == 6'h0 && ep_phy_ready) begin
       $display("[%t] : TIMEOUT - Config reached then back to Detect (ep_link=%0b RP lnk=%0b)",
                $realtime, ep_link_up, RP.user_lnk_up);
+      $display("[%t] : TIMEOUT in EP %s at rate %0d, target Gen%0d (RP %s at speed %0d)",
+               $realtime, ltssm_name(fail_from), EP.u_rivet_ep.phy_rate_mac + 1, LINK_GEN,
+               ltssm_name(rp_ltssm), RP.cfg_current_speed + 1);
       $display("[%t] : TIMEOUT LTSSM EP=%0h(%s) RP=%0h(%s)",
                $realtime, ep_ltssm, ltssm_name(ep_ltssm), rp_ltssm, ltssm_name(rp_ltssm));
       $display("[%t] : hint: ts2_pad=%0b idle_sym=%0b idle_all=%0b os_sent_peak=%0d sym_hits=%0d k_hits=%0d",
