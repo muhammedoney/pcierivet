@@ -272,7 +272,9 @@ function New-GateCompileDo {
   # Fabric netlist + gate board. No Rivet RTL, no +define+RIVET_BFM_* —
   # rivet_pg213_board_impl.sv hardcodes x4 forward.
   if ($Rtl) {
-    [void]$sb.AppendLine(('vlog -work xil_defaultlib -sv -incr -mfcu -timescale 1ps/1ps +define+RIVET_PG239_SIM "+incdir+{0}/rtl/pcie_ctrl" "+incdir+{0}/third_party/ref/common_cells/include" \' -f $RepoUnix))
+    # With +acc=npr Questa keeps the default value of a connected net port as a
+    # second driver. Variable ports have no such driver.
+    [void]$sb.AppendLine(('vlog -work xil_defaultlib -sv -svinputport=var -incr -mfcu -timescale 1ps/1ps +define+RIVET_PG239_SIM "+incdir+{0}/rtl/pcie_ctrl" "+incdir+{0}/third_party/ref/common_cells/include" \' -f $RepoUnix))
   } else {
     [void]$sb.AppendLine("vlog -work xil_defaultlib -sv -incr -mfcu \")
   }

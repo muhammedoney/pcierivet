@@ -166,7 +166,7 @@ Under `rtl/pcie_ctrl/mac/` (names locked for follow-on slices):
 | `rivet_mac_os_tx` | Ordered-set / TS encoder → symbol stream to PIPE adapter |
 | `rivet_mac_os_rx` | Symbol stream → OS/TS detect, Idle, DLLP/TLP unstripe, deskew hooks |
 | `rivet_mac_rx_blk` (in `rivet_mac_os_rx.sv`) | 128b/130b data stream → DLLPs and TLPs; framing errors |
-| `rivet_mac_scrambler` / `_descrambler` | Per-lane Gen2 LFSR (K/TS bypass) |
+| `rivet_mac_scrambler` / `_descrambler` | Per-lane LFSR: 8b/10b (K/TS bypass) and 128b/130b, with the DC balance of a TS and the last symbols of a SKP set |
 | `rivet_mac_lane_map` | Full reverse logical↔physical (optional Spec; product) |
 | `rivet_mac_pipe_adapter` | Pack/unpack `LANES` × `PIPE_DATA_WIDTH`; drive `rivet_pipe_if.mac` |
 | `rivet_dll_mac_if` (pkg or SV IF) | DLL ↔ MAC streams + **control sideband** (may live under `dll/`) |
@@ -279,22 +279,30 @@ the loop stays honest against a real Root Port.
 
 The token equations match AMD's PCIe block: every STP token its Gen3 Root Port model sent in a recorded run has the length parity and FCRC that `rivet_stp_token` computes.
 
-**No Gen3 or Gen4 link with other silicon yet.** Against AMD's Gen3 Root Port model, Rivet reaches L0 at 2.5 GT/s and both ends change to 8.0 GT/s. There Rivet stays in Recovery.Equalization, because neither side understands the other's ordered sets. A recorded run shows what still has to change:
+Ordered sets and scrambling at 8.0 and 16.0 GT/s follow Base 4.0, 4.2.2 to 4.2.7:
+
+| Item | Rule |
+|------|------|
+| Sync header | `01` ordered set, `10` data |
+| EIEOS | `00 FF` × 8 at 8.0 GT/s, `00 00 FF FF` × 4 at 16.0 GT/s. First block after Electrical Idle, after every 32 TS or FTS, and when a TS follows a data stream. Restarts the scramblers |
+| SDS | `E1`, `55` × 15, before each data stream. A SKP set does not end the stream |
+| Scrambler | x²³ + x²¹ + x¹⁶ + x⁸ + x⁵ + x² + 1, one seed per lane number. Data and TS symbols 1 to 15 are scrambled |
+| TS symbols 10 to 13 | `4A` (TS1), `45` (TS2). The receiver needs all four to accept a TS |
+| TS symbols 14 and 15 | The identifier, or `20 08` / `DF F7` when a lane has sent too many ones or zeros |
+| SKP | `AA` × 12, `E1`, data parity and the LFSR value; every 372 blocks. The receiver accepts any length the PHY's elastic buffer produces |
+
+Not implemented: the Control SKP set that alternates with the standard one at 16.0 GT/s, and lane-to-lane deskew at the block rates.
+
+**No Gen3 or Gen4 link with other silicon yet.** Against AMD's Gen3 Root Port model, Rivet reaches L0 at 2.5 GT/s and both ends change to 8.0 GT/s. There Rivet stays in Recovery.Equalization, because the equalization fields and the pacing are not standard yet. Rivet does lock on the blocks and accepts every TS1 the Root Port sends. A recorded run shows what still has to change:
 
 | Item | AMD Root Port at 8.0 GT/s | Rivet |
 |------|---------------------------|-------|
 | Presets for 8.0 GT/s | Sends EQ TS2s, with a preset in symbol 6 (`A0`), before the speed change | Receives them. As a Downstream Port it does not send them |
 | No link at 8.0 GT/s | Returns to 2.5 GT/s | Goes to Detect, after 24 ms in Recovery.Equalization |
-| Sync header | `01` ordered set, `10` data | Swapped |
-| EIEOS | `00 FF` × 8, first block after a speed change; restarts the scramblers | Not sent |
-| SDS | `E1`, `55` × 15 before the data stream | Not sent |
-| TS symbols 10 to 15 | `4A` (TS1), 14 and 15 also balance DC | Zero |
 | Equalization, TS1 symbols 6 to 9 | Phase `01`, FS `28`, LF `0C`, parity `80` | Its own format in symbols 6 and 7 |
-| SKP | `AA` × 12, `E1`, three bytes of LFSR state, every 364 or 365 blocks | No `E1`, different interval |
-| Scrambler seed | One per lane | The same on every lane |
 | `TxDataValid` | Paces 130 bits onto the PIPE | Not paced |
 
-At x1 and x2 a token must also start on a DW boundary of the PIPE word. The UVM partner has the same gaps as Rivet, so the Gen3 and Gen4 tests do not show them. The order of the fixes is in the [Gen3 link plan](design/2026-12-23-gen3-link-plan.md).
+At x1 and x2 a token must also start on a DW boundary of the PIPE word. The UVM partner has these gaps too, so the Gen3 and Gen4 tests do not show them. The order of the fixes is in the [Gen3 link plan](design/2026-12-23-gen3-link-plan.md).
 
 ---
 

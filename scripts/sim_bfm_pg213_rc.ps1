@@ -211,7 +211,9 @@ Add-VlogBlock $sb "xil_defaultlib" ('"+incdir+{0}/pcie4_uscale_plus_0_ex.gen/sou
 [void]$sb.AppendLine("vlog -work xil_defaultlib \")
 [void]$sb.AppendLine(('"{0}/glbl.v"' -f $WorkUnix))
 [void]$sb.AppendLine("")
-Add-VlogBlock $sb "xil_defaultlib" ('-sv "+define+RIVET_BFM_MODE={0}" "+incdir+{1}" "+incdir+{2}/rtl/pcie_ctrl" "+incdir+{2}/third_party/ref/common_cells/include"' -f $Mode, $imp213, $RepoUnix) $rivetSv
+# With +acc=npr Questa keeps the default value of a connected net port as a
+# second driver. Variable ports have no such driver.
+Add-VlogBlock $sb "xil_defaultlib" ('-sv -svinputport=var "+define+RIVET_BFM_MODE={0}" "+incdir+{1}" "+incdir+{2}/rtl/pcie_ctrl" "+incdir+{2}/third_party/ref/common_cells/include"' -f $Mode, $imp213, $RepoUnix) $rivetSv
 Set-Content -Path (Join-Path $WorkDir "compile.do") -Value $sb.ToString() -Encoding ASCII
 Copy-Item -Force (Join-Path $BfmRoot "questa\elaborate.do") (Join-Path $WorkDir "elaborate.do")
 Copy-Item -Force (Join-Path $BfmRoot "questa\simulate.do") (Join-Path $WorkDir "simulate.do")

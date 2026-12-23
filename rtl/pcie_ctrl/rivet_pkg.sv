@@ -144,11 +144,26 @@ package rivet_pkg;
   // Supported rates are advertised even while the link trains at 2.5 GT/s.
   localparam logic [7:0] RIVET_TS_RATE_GEN1  = 8'h02;
   localparam logic [7:0] RIVET_TS_RATE_GEN2  = 8'h06;
-  // 128b/130b ordered-set identifiers. Byte 1/2/4 stay the Gen2 field positions.
+  // Symbol 0 of the 128b/130b ordered sets, and what follows it (4.2.4, 4.2.7).
   localparam logic [7:0] RIVET_SYM_TS1_BLK   = 8'h1E;
   localparam logic [7:0] RIVET_SYM_TS2_BLK   = 8'h2D;
   localparam logic [7:0] RIVET_SYM_SKP_BLK   = 8'hAA;
-  localparam logic [7:0] RIVET_SYM_EIOS_BLK  = 8'h66;
+  localparam logic [7:0] RIVET_SYM_SKP_END   = 8'hE1; // SKP Symbol 12, three LFSR bytes follow
+  localparam logic [7:0] RIVET_SYM_EIOS_BLK  = 8'h66; // all 16 Symbols
+  localparam logic [7:0] RIVET_SYM_SDS_BLK   = 8'hE1;
+  localparam logic [7:0] RIVET_SYM_SDS_BODY  = 8'h55;
+  localparam logic [7:0] RIVET_SYM_FTS_BLK   = 8'h55;
+  // EIEOS: 00h FFh at 8.0 GT/s, 00h 00h FFh FFh at 16.0 GT/s, repeated.
+  localparam logic [7:0] RIVET_SYM_EIEOS_BLK = 8'h00;
+  // The rest of the FTS at a block rate, Symbol 0 in the low byte.
+  localparam logic [127:0] RIVET_FTS_BLK = 128'h8E8B8D80_7F88EC6E_25C9C6CC_C74E4755;
+  // Sync headers on the PIPE.
+  localparam logic [1:0] RIVET_SYNC_OS       = 2'b01;
+  localparam logic [1:0] RIVET_SYNC_DATA     = 2'b10;
+  // TS sets between two EIEOSs (4.2.4.3), and blocks from SKP to SKP: 370 to
+  // 375 (4.2.7.3).
+  localparam int unsigned RIVET_EIEOS_TS       = 32;
+  localparam int unsigned RIVET_SKP_BLOCKS     = 372;
   localparam logic [7:0] RIVET_TS_RATE_GEN3  = 8'h0E;
   // Bit 4 advertises 16 GT/s. Bits 1–3 stay set, same pattern as Gen3.
   localparam logic [7:0] RIVET_TS_RATE_GEN4  = 8'h1E;
@@ -229,14 +244,17 @@ package rivet_pkg;
     RIVET_MAC_PKT_TLP  = 2'b10
   } rivet_mac_pkt_type_e;
 
-  typedef enum logic [2:0] {
-    RIVET_MAC_OS_NONE = 3'b000, // transmitter parked (electrical idle)
-    RIVET_MAC_OS_TS1  = 3'b001,
-    RIVET_MAC_OS_TS2  = 3'b010,
-    RIVET_MAC_OS_SKP  = 3'b011,
-    RIVET_MAC_OS_EIOS = 3'b100,
-    RIVET_MAC_OS_FTS  = 3'b101,
-    RIVET_MAC_OS_IDLE = 3'b110  // logical Idle data symbols
+  typedef enum logic [3:0] {
+    RIVET_MAC_OS_NONE  = 4'd0, // transmitter parked (electrical idle)
+    RIVET_MAC_OS_TS1   = 4'd1,
+    RIVET_MAC_OS_TS2   = 4'd2,
+    RIVET_MAC_OS_SKP   = 4'd3,
+    RIVET_MAC_OS_EIOS  = 4'd4,
+    RIVET_MAC_OS_FTS   = 4'd5,
+    RIVET_MAC_OS_IDLE  = 4'd6, // logical Idle data symbols
+    // 128b/130b only. The transmitter inserts them, the LTSSM never asks.
+    RIVET_MAC_OS_EIEOS = 4'd7,
+    RIVET_MAC_OS_SDS   = 4'd8
   } rivet_mac_os_type_e;
 
   // DLL -> MAC TX payload beat (AXI-ST-like; not user AXI-ST).
@@ -863,22 +881,32 @@ package rivet_pkg;
     return {lfsr, pad};
   endfunction
 
-  // 128b/130b scrambler: x^23 + x^21 + x^16 + x^8 + x^5 + x^2 + 1.
-  // One byte, bit 0 first. The 2-bit sync header is not in this function.
-  localparam logic [22:0] RIVET_LFSR23_SEED = 23'h7FFFFF;
-
+  // 128b/130b scrambler (4.2.2.4): x^23 + x^21 + x^16 + x^8 + x^5 + x^2 + 1.
+  // The output is D22, which also feeds the taps. One byte, bit 0 first. The
+  // 2-bit sync header is not scrambled and does not advance the LFSR.
   function automatic logic [30:0] rivet_lfsr23_byte(input logic [22:0] lfsr_in);
     logic [22:0] lfsr;
     logic [7:0]  pad;
-    logic        fb;
-    int unsigned i;
     lfsr = lfsr_in;
-    for (i = 0; i < 8; i++) begin
+    for (int unsigned i = 0; i < 8; i++) begin
       pad[i] = lfsr[22];
-      fb = lfsr[22] ^ lfsr[20] ^ lfsr[15] ^ lfsr[7] ^ lfsr[4] ^ lfsr[1];
-      lfsr = {lfsr[21:0], fb};
+      lfsr   = {lfsr[21:0], 1'b0} ^ (lfsr[22] ? 23'h210125 : 23'h0);
     end
     return {lfsr, pad};
+  endfunction
+
+  // Seed of each Lane, by Lane number (4.2.2.4). An EIEOS restores it.
+  function automatic logic [22:0] rivet_lfsr23_seed(input int unsigned lane);
+    case (lane % 8)
+      0:       return 23'h1DBFBC;
+      1:       return 23'h0607BB;
+      2:       return 23'h1EC760;
+      3:       return 23'h18C0DB;
+      4:       return 23'h010F12;
+      5:       return 23'h19CFC9;
+      6:       return 23'h0277CE;
+      default: return 23'h1BB807;
+    endcase
   endfunction
 
   // Parallel DLLP CRC-16 and LCRC-32 folds (scripts/gen_crc_fold.py).

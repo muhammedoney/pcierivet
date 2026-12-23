@@ -253,7 +253,7 @@ module rivet_mac_pipe_adapter #(
         wr_b  = hdr_wr_q;
         rd_b  = hdr_rd_q;
         n_b   = hdr_n_q;
-        hdr_b = 2'b01;
+        hdr_b = RIVET_SYNC_DATA;
         push_b = rx_take_d[0] && block_start(pipe_rxstart_block_i[1:0]);
         pop_b  = sym_tx_valid_i && (tx_word_q == 2'd0) && (n_b != 3'd0);
         if (pop_b) begin
@@ -279,7 +279,7 @@ module rivet_mac_pipe_adapter #(
               pipe_rxdata_i[PIPE_DATA_WIDTH*l +: PIPE_DATA_WIDTH];
             rx_start_q[l] <= block_start(sb);
             if (block_start(sb))
-              rx_os_q[l] <= (pipe_rxsync_header_i[2*l +: 2] == 2'b10);
+              rx_os_q[l] <= (pipe_rxsync_header_i[2*l +: 2] == RIVET_SYNC_OS);
             if (block_start(sb)) begin
               rx_in_q[l] <= 1'b1;
               rx_idx_q[2*l +: 2] <= 2'd1;
@@ -308,7 +308,7 @@ module rivet_mac_pipe_adapter #(
             // Outside Detect, os_tx marks word 0 and OS vs Data directly so
             // block starts stay aligned with the scrambler reseed and SKP.
             tx_start_q <= sym_tx_start_i;
-            tx_hdr_q   <= sym_tx_start_i ? (sym_tx_os_i ? 2'b10 : 2'b01) : 2'b00;
+            tx_hdr_q   <= sym_tx_start_i ? (sym_tx_os_i ? RIVET_SYNC_OS : RIVET_SYNC_DATA) : 2'b00;
             tx_word_q  <= sym_tx_start_i ? 2'd1 :
                           ((tx_word_q == blk_last) ? 2'd0 : (tx_word_q + 2'd1));
           end

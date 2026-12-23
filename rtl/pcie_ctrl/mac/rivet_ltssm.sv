@@ -1148,6 +1148,10 @@ module rivet_ltssm #(
       rx_seen_d    = 1'b0;
       idle_rx_ok_d = 1'b0;
     end
+    // Electrical Idle ends with the first TS1 of the next state, not a cycle
+    // later: at a block rate that cycle holds the start of the EIEOS.
+    if ((state_d == RIVET_LTSSM_RECOVERY_RCVRLOCK) || (state_d == RIVET_LTSSM_RCVRY_EQ0))
+      speed_ei_d = 1'b0;
     if ((state_d == RIVET_LTSSM_DETECT_QUIET) && (state_q != RIVET_LTSSM_DETECT_QUIET)) begin
       // Also from P0 at 2.5 GT/s: the PHY has to reach P1 before a receiver
       // detection, or its PhyStatus would be taken for the detection result.

@@ -87,11 +87,13 @@ Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per
 
 The same two tests then send a bad framing token. The link must go through Recovery and carry traffic again.
 
+`scripts\sim_mac_blk.ps1` (Verilator) compares every symbol the MAC sends at 8.0 GT/s (x1, x2, x4) and 16.0 GT/s (x4) with an independent model of the standard (`tb/common/rivet_blk_model_pkg.sv`): sync headers, EIEOS, SDS, SKP content and interval, scrambling, and DC balance. It then sends the stream back through a model of the PHY's elastic buffer, which changes the length of the SKP sets, and checks the receiver. The UVM link partner uses the same model, so every Gen3 and Gen4 UVM test checks Rivet's blocks too.
+
 `scripts\sim_rx_blk.ps1` (Verilator) sends random packed streams to the 128b/130b receiver at every beat width: payload that looks like a token, nullified TLPs, bit errors in STP tokens, bad lengths, stray EDB tokens, a missing EDS, an ordered set inside a TLP, and a DLL that stalls until the receive RAM overflows.
 
 Latest RTL result (2026-12-23): 115 of 115 pass, the two replay tests above included.
 
-Latest gate-level result (2026-12-23): 115 of 115 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set.
+Latest gate-level result (2026-12-23): 115 of 115 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set. It is older than the standard ordered sets at 8.0 and 16.0 GT/s.
 
 ### Board netlist against the PG213 Root Port
 

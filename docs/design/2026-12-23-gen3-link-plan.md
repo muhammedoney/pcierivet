@@ -30,7 +30,7 @@
 - UVM: the partner sends EQ TS2s.
 - **Done when** both ends change to 8.0 GT/s in the AMD bench.
 
-### Task 3: ordered sets and scrambling
+### Task 3: ordered sets and scrambling (done)
 
 - Sync header `01` for ordered sets, `10` for data.
 - EIEOS after a speed change and at its regular interval. It restarts the scramblers.
@@ -38,6 +38,11 @@
 - TS symbols 10 to 15, with DC balance in symbols 14 and 15.
 - SDS before the data stream.
 - SKP with its end symbol and three LFSR bytes, at the standard interval. The receiver accepts the lengths that a PHY can produce.
+- Also found on the way:
+  - The scrambler polynomial had its taps mirrored.
+  - Electrical Idle ended one cycle after the first word of data, which cut off the start of the EIEOS.
+  - In the AMD benches Questa kept the default value of a connected input port as a second driver (`vopt +acc=npr`), so parts of the MAC did not see the rate. The benches now compile with `-svinputport=var`.
+- Left out: the Control SKP set of 16.0 GT/s.
 - **Done when** a unit test matches the ordered sets of the standard, and Rivet reports block lock and TS1s from AMD's model.
 
 ### Task 4: `TxDataValid` pacing

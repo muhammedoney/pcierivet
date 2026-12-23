@@ -4,6 +4,7 @@
 package rivet_uvm_pkg;
   import uvm_pkg::*;
   import rivet_pkg::*;
+  import rivet_blk_model_pkg::*;
   `include "uvm_macros.svh"
 
 `ifndef RIVET_TB_LANES

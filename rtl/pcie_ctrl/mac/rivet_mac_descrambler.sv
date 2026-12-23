@@ -1,7 +1,12 @@
 // Copyright 2026 Rivet contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Per-lane Gen2 RX descrambler (symbol plane, after PIPE).
+// Per-lane RX descrambler (symbol plane, after PIPE).
+//
+// 128b/130b (Base 4.0, 4.2.2.4): data blocks and TS Symbols 1 to 15 are
+// scrambled. An EIEOS restarts the LFSR, a SKP set holds it, whatever length
+// the PHY's elastic buffer gave the set. Before the first EIEOS the output is
+// noise, and os_rx finds no TS in it.
 
 module rivet_mac_descrambler #(
   parameter int unsigned LANES           = 1,
@@ -47,16 +52,16 @@ module rivet_mac_descrambler #(
   logic [15:0] lfsr_q     [LANES];
   logic [22:0] lfsr23_q   [LANES];
   logic [22:0] lfsr23_next [LANES];
-  // Stay at the seed until the first Gen3 block. The PIPE rate leads the
-  // block data by the adapter registers, and those early bytes are not the
-  // peer's first block.
-  logic        lfsr23_arm_q, lfsr23_arm_n;
-  logic [2:0]  rate_q;
-  // After the rate becomes Gen4, wait out the adapter pipeline and the
-  // electrical-idle gap, then seed on the first new block.
-  logic        hold_q, gap_q;
-  logic [2:0]  skp_left_q [LANES];
-  logic [2:0]  skp_left_n [LANES];
+  // 128b/130b. A 16-bit PIPE never runs at a block rate.
+  typedef enum logic [1:0] {
+    K_DATA, K_TS, K_SKP, K_OTHER
+  } kind_e;
+  kind_e       kind   [LANES];
+  kind_e       kind_q [LANES];
+  logic [LANES-1:0] eie_d, eie_q;    // inside an EIEOS
+  logic        blk_rate, g4;
+  assign blk_rate = (PIPE_DATA_WIDTH > 16) && rivet_pipe_block_rate(rate_i);
+  assign g4       = (rate_i == RIVET_PIPE_RATE_GEN4);
   logic [LANES-1:0] os_q;
   logic [LANES-1:0] start_q;
   logic [4:0]  os_left_q  [LANES];
@@ -73,47 +78,42 @@ module rivet_mac_descrambler #(
 
   always_comb begin
     data_d = data_i;
-    lfsr23_arm_n = lfsr23_arm_q;
     for (int unsigned l = 0; l < LANES; l++) begin
       lfsr_next[l]   = lfsr_q[l];
       lfsr23_next[l] = lfsr23_q[l];
       os_left_n[l]   = os_left_q[l];
       com_pend_n[l]  = com_pend_q[l];
-      skp_left_n[l]  = skp_left_q[l];
-      if (rivet_pkg::rivet_pipe_block_rate(rate_i) && valid_i[l] && lane_en_i[l] &&
-          !(hold_q && !(gap_q && block_start_i[l])) &&
-          (lfsr23_arm_q || block_start_i[l])) begin
-        automatic bit skp_word;
-        if (!lfsr23_arm_q)
-          lfsr23_next[l] = RIVET_LFSR23_SEED;
-        lfsr23_arm_n = 1'b1;
-        skp_word = (skp_left_q[l] != 3'd0) ||
-                   (block_start_i[l] && os_block_i[l] &&
-                    (data_i[PIPE_DATA_WIDTH*l +: 8] == RIVET_SYM_SKP_BLK));
-        if (os_block_i[l] && skp_word) begin
-          if (block_start_i[l])
-            skp_left_n[l] = (rate_i == RIVET_PIPE_RATE_GEN4) ? 3'd1 : 3'd3;
-          else
-            skp_left_n[l] = skp_left_q[l] - 3'd1;
-        end else begin
-          automatic logic [22:0] st;
-          automatic logic [22:0] st4;
-          skp_left_n[l] = 3'd0;
-          st  = lfsr23_next[l];
-          st4 = lfsr23_next[l];
-          for (int unsigned s = 0; s < SYMS; s++) begin
-            automatic logic [7:0]  din;
-            automatic logic [30:0] step;
-            din  = data_i[PIPE_DATA_WIDTH*l + 8*s +: 8];
-            step = rivet_lfsr23_byte(st);
-            st   = step[30:8];
-            if (s == 3)
-              st4 = st;
-            if (!os_block_i[l] && !((rate_i == RIVET_PIPE_RATE_GEN3) && (s >= 4)))
-              data_d[PIPE_DATA_WIDTH*l + 8*s +: 8] = din ^ step[7:0];
-          end
-          lfsr23_next[l] = ((SYMS > 4) && (rate_i == RIVET_PIPE_RATE_GEN3)) ? st4 : st;
+      kind[l]        = kind_q[l];
+      eie_d[l]       = eie_q[l];
+      if (blk_rate && valid_i[l] && lane_en_i[l]) begin
+        automatic logic [22:0] st  = lfsr23_q[l];
+        automatic logic        eie = 1'b0;
+        if (block_start_i[l]) begin
+          if (!os_block_i[l]) kind[l] = K_DATA;
+          else case (data_i[PIPE_DATA_WIDTH*l +: 8])
+            RIVET_SYM_TS1_BLK, RIVET_SYM_TS2_BLK: kind[l] = K_TS;
+            RIVET_SYM_SKP_BLK:                    kind[l] = K_SKP;
+            default:                              kind[l] = K_OTHER;
+          endcase
+          eie = os_block_i[l] && (data_i[PIPE_DATA_WIDTH*l +: 8] == 8'h00) &&
+                (data_i[PIPE_DATA_WIDTH*l + 8 +: 8] == (g4 ? 8'h00 : 8'hFF));
         end
+        for (int unsigned s = 0; s < SYMS; s++) begin
+          automatic logic [30:0] stp;
+          // Four Symbols per word at 8.0 GT/s, also on a 64-bit PIPE.
+          if ((s >= 4) && !g4) continue;
+          stp = rivet_lfsr23_byte(st);
+          st  = stp[30:8];
+          if ((kind[l] == K_DATA) ||
+              ((kind[l] == K_TS) && !(block_start_i[l] && (s == 0))))
+            data_d[PIPE_DATA_WIDTH*l + 8*s +: 8] =
+                data_i[PIPE_DATA_WIDTH*l + 8*s +: 8] ^ stp[7:0];
+        end
+        eie_d[l] = block_start_i[l] ? eie : eie_q[l];
+        if (eie_d[l])
+          lfsr23_next[l] = rivet_lfsr23_seed(l);
+        else if (kind[l] != K_SKP)
+          lfsr23_next[l] = st;
       end else if (valid_i[l] && lane_en_i[l]) begin
         for (int unsigned s = 0; s < SYMS; s++) begin
           automatic logic [7:0]  din;
@@ -186,15 +186,12 @@ module rivet_mac_descrambler #(
       start_q <= '0;
       for (int unsigned l = 0; l < LANES; l++) begin
         lfsr_q[l]     <= RIVET_LFSR_SEED;
-        lfsr23_q[l]   <= RIVET_LFSR23_SEED;
+        lfsr23_q[l]   <= rivet_lfsr23_seed(l);
         os_left_q[l]  <= '0;
         com_pend_q[l] <= 1'b0;
-        skp_left_q[l] <= '0;
+        kind_q[l]     <= K_OTHER;
       end
-      lfsr23_arm_q <= 1'b0;
-      rate_q       <= '0;
-      hold_q       <= 1'b0;
-      gap_q        <= 1'b0;
+      eie_q   <= '0;
     end else begin
       data_q  <= data_d;
       datak_q <= datak_i;
@@ -206,31 +203,9 @@ module rivet_mac_descrambler #(
         lfsr23_q[l]   <= lfsr23_next[l];
         os_left_q[l]  <= os_left_n[l];
         com_pend_q[l] <= com_pend_n[l];
-        skp_left_q[l] <= skp_left_n[l];
+        kind_q[l]     <= blk_rate ? kind[l] : K_OTHER;
       end
-      if (!rivet_pkg::rivet_pipe_block_rate(rate_i)) begin
-        lfsr23_arm_q <= 1'b0;
-        for (int unsigned l = 0; l < LANES; l++)
-          lfsr23_q[l] <= RIVET_LFSR23_SEED;
-      end else if ((rate_i == RIVET_PIPE_RATE_GEN4) &&
-                   (rate_q != RIVET_PIPE_RATE_GEN4)) begin
-        // Gen4 counts eight symbols. Wait out the adapter pipeline and the
-        // electrical-idle gap, then seed on the first new block.
-        lfsr23_arm_q <= 1'b0;
-        hold_q       <= 1'b1;
-        gap_q        <= 1'b0;
-      end else if (hold_q) begin
-        lfsr23_arm_q <= 1'b0;
-        if (!valid_i[0])
-          gap_q <= 1'b1;
-        if (gap_q && valid_i[0] && block_start_i[0]) begin
-          hold_q       <= 1'b0;
-          lfsr23_arm_q <= lfsr23_arm_n;
-        end
-      end else begin
-        lfsr23_arm_q <= lfsr23_arm_n;
-      end
-      rate_q <= rate_i;
+      eie_q <= blk_rate ? eie_d : '0;
     end
   end
 

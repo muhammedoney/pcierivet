@@ -99,11 +99,14 @@ module rivet_mac_os_tx #(
   function automatic logic [8:0] os_symbol(input rivet_mac_os_type_e os_type,
                                            input logic [3:0]         idx,
                                            input logic [7:0]         lane_num,
-                                           input logic               is_block_rate);
+                                           input logic               is_block_rate,
+                                           input logic               is_gen4);
     logic [8:0] sym;
     sym = {1'b0, 8'h00};
     if (is_block_rate) begin
       case (os_type)
+        // Symbols 7 to 9 are the identifier in a TS2 and fields in a TS1. The
+        // scrambler replaces 14 and 15 when the DC balance needs it.
         RIVET_MAC_OS_TS1, RIVET_MAC_OS_TS2: begin
           case (idx)
             4'd0:    sym = (os_type == RIVET_MAC_OS_TS1) ? {1'b0, RIVET_SYM_TS1_BLK}
@@ -114,13 +117,18 @@ module rivet_mac_os_tx #(
             4'd4:    sym = {1'b0, tx_rate_id_i};
             4'd5:    sym = {1'b0, tx_train_ctrl_i};
             4'd6:    sym = {1'b0, tx_eq_ctrl_i};
-            4'd7:    sym = {1'b0, tx_eq_data_i};
-            default: sym = {1'b0, 8'h00};
+            4'd7:    sym = {1'b0, (os_type == RIVET_MAC_OS_TS1) ? tx_eq_data_i : RIVET_SYM_TS2_ID};
+            4'd8, 4'd9:
+                     sym = {1'b0, (os_type == RIVET_MAC_OS_TS1) ? 8'h00 : RIVET_SYM_TS2_ID};
+            default: sym = {1'b0, (os_type == RIVET_MAC_OS_TS1) ? RIVET_SYM_TS1_ID : RIVET_SYM_TS2_ID};
           endcase
         end
-        RIVET_MAC_OS_SKP:  sym = {1'b1, RIVET_SYM_SKP_BLK};
-        RIVET_MAC_OS_EIOS: sym = {1'b0, RIVET_SYM_EIOS_BLK};
-        RIVET_MAC_OS_FTS:  sym = {1'b0, RIVET_SYM_FTS};
+        // The scrambler writes Symbols 13 to 15.
+        RIVET_MAC_OS_SKP:   sym = {1'b0, (idx < 4'd12) ? RIVET_SYM_SKP_BLK : RIVET_SYM_SKP_END};
+        RIVET_MAC_OS_EIOS:  sym = {1'b0, RIVET_SYM_EIOS_BLK};
+        RIVET_MAC_OS_FTS:   sym = {1'b0, RIVET_FTS_BLK[8*idx +: 8]};
+        RIVET_MAC_OS_SDS:   sym = {1'b0, (idx == 4'd0) ? RIVET_SYM_SDS_BLK : RIVET_SYM_SDS_BODY};
+        RIVET_MAC_OS_EIEOS: sym = {1'b0, {8{is_gen4 ? idx[1] : idx[0]}}};
         default:           sym = {1'b0, 8'h00};
       endcase
       return sym;
@@ -148,10 +156,7 @@ module rivet_mac_os_tx #(
 
   function automatic logic [4:0] os_length(input rivet_mac_os_type_e os_type,
                                            input logic               is_block_rate);
-    if (is_block_rate &&
-        ((os_type == RIVET_MAC_OS_TS1) || (os_type == RIVET_MAC_OS_TS2) ||
-         (os_type == RIVET_MAC_OS_SKP) || (os_type == RIVET_MAC_OS_EIOS) ||
-         (os_type == RIVET_MAC_OS_FTS)))
+    if (is_block_rate && (os_type != RIVET_MAC_OS_NONE) && (os_type != RIVET_MAC_OS_IDLE))
       return 5'd16;
     case (os_type)
       RIVET_MAC_OS_TS1,
@@ -253,6 +258,13 @@ module rivet_mac_os_tx #(
   logic                   ds_open;    // an ordered set may not start in this beat
   logic                   os_wait;    // one is waiting to
   logic                   send_eds;
+  // What a block rate puts in front of the set the LTSSM asks for.
+  logic                   in_ds_q;     // in a data stream: SDS sent, not ended yet
+  logic                   eie_need_q;  // the next set must be an EIEOS
+  logic [5:0]             ts_run_q;    // TS or FTS sets since the last EIEOS
+  logic                   req_run;     // TS or FTS asked for
+  logic                   want_eie, want_sds;
+  logic [8:0]             skp_blk_q;   // blocks since a SKP was scheduled
 
   // Four write ports and a same-cycle read. One array becomes registers
   // and misses 250 MHz, so the words sit in four distributed banks.
@@ -379,10 +391,22 @@ module rivet_mac_os_tx #(
   // (Base 4.2.7.3), though they carry no packets there.
   assign want_skp = skp_due && at_boundary &&
                     (!gen3_pkt || ((word_q == 2'd0) && !ds_open));
+  // At a block rate an EIEOS comes first after Electrical Idle, after a data
+  // stream that a TS follows, and after 32 TS or FTS (4.2.4.3); an SDS starts
+  // each data stream (4.2.2.5). A 16-bit PIPE never runs at a block rate.
+  assign req_run  = (os_req_i == RIVET_MAC_OS_TS1) || (os_req_i == RIVET_MAC_OS_TS2) ||
+                    (os_req_i == RIVET_MAC_OS_FTS);
+  assign want_eie = (PIPE_DATA_WIDTH > 16) && gen3_pkt && !ds_open &&
+                    ((eie_need_q && (os_req_i != RIVET_MAC_OS_EIOS)) || (in_ds_q && req_run));
+  assign want_sds = (PIPE_DATA_WIDTH > 16) && gen3_pkt && !in_ds_q &&
+                    (os_req_i == RIVET_MAC_OS_IDLE);
   assign cur = at_boundary
-      ? (want_skp ? RIVET_MAC_OS_SKP
-                  : (!transmitting ? RIVET_MAC_OS_NONE
-                                   : (ds_open ? RIVET_MAC_OS_IDLE : os_req_i)))
+      ? (!transmitting ? (want_skp && !gen3_pkt ? RIVET_MAC_OS_SKP : RIVET_MAC_OS_NONE)
+         : want_eie    ? RIVET_MAC_OS_EIEOS
+         : want_skp    ? RIVET_MAC_OS_SKP
+         : ds_open     ? RIVET_MAC_OS_IDLE
+         : want_sds    ? RIVET_MAC_OS_SDS
+                       : os_req_i)
       : cur_q;
   // The data stream runs on as Logical Idle to the end of the block, and
   // through one more block when no DW is left for EDS in this one.
@@ -415,7 +439,7 @@ module rivet_mac_os_tx #(
                      ((gen3_pkt) && tlp_follow_q);
   // At a block rate an ordered set that waits holds new packets back, so
   // the stream reaches its EDS.
-  wire pkt_go = pkt_en_i && !pkt_hold_i && !(gen3_pkt && os_wait);
+  wire pkt_go = pkt_en_i && !pkt_hold_i && !(gen3_pkt && (os_wait || !in_ds_q));
   assign want_pkt = pkt_go && pkt_rate_ok && l0_idle_ok_q && at_boundary && !want_skp && dllp_ok;
   assign want_tlp = pkt_go && tlp_rate_ok && l0_idle_ok_q && at_boundary && !want_skp &&
                     tlp_ok && in_sop_q[0] && !dllp_ok;
@@ -850,7 +874,8 @@ module rivet_mac_os_tx #(
         for (int unsigned s = 0; s < SYMS; s++) begin
           if (s >= int'(os_step))
             continue;
-          sym_tmp = os_symbol(cur, 4'(ptr_q + 5'(s)), tx_lane_num_i[8*l +: 8], gen3_pkt);
+          sym_tmp = os_symbol(cur, 4'(ptr_q + 5'(s)), tx_lane_num_i[8*l +: 8], gen3_pkt,
+                              rate_loc_q == RIVET_PIPE_RATE_GEN4);
           if (lane_en_loc_q[l]) begin
             sym_data_d[PIPE_DATA_WIDTH*l + 8*s +: 8] = sym_tmp[7:0];
             if (s < 2) begin
@@ -911,6 +936,10 @@ module rivet_mac_os_tx #(
       tlp_follow_q    <= 1'b0;
       ds_q            <= 1'b0;
       eds_q           <= 1'b0;
+      in_ds_q         <= 1'b0;
+      eie_need_q      <= 1'b1;
+      ts_run_q        <= '0;
+      skp_blk_q       <= '0;
       emit_buf_q      <= '0;
       emit_cnt_q      <= '0;
       tlp_wr_slot_q   <= '0;
@@ -958,7 +987,7 @@ module rivet_mac_os_tx #(
       gen3_pkt_q      <= rivet_pkg::rivet_pipe_block_rate(rate_i);
       pkt_en_loc_q    <= pkt_en_i;
       skp_en_q        <= pkt_en_i ||
-                         (os_req_valid_i && !rivet_pkg::rivet_pipe_block_rate(rate_i) &&
+                         (os_req_valid_i &&
                           ((os_req_i == RIVET_MAC_OS_TS1) || (os_req_i == RIVET_MAC_OS_TS2) ||
                            (os_req_i == RIVET_MAC_OS_IDLE)));
       l0_idle_ok_q    <= pkt_en_i && os_req_valid_i && (os_req_i == RIVET_MAC_OS_IDLE);
@@ -1136,6 +1165,31 @@ module rivet_mac_os_tx #(
                (in_pkt_emit || (cur == RIVET_MAC_OS_IDLE));
       eds_q <= send_eds;
 
+      if (!gen3_pkt || !sym_valid_d) begin
+        in_ds_q    <= 1'b0;
+        eie_need_q <= 1'b1;
+        ts_run_q   <= '0;
+      end else if (!in_pkt_emit && set_done) begin
+        unique case (cur)
+          RIVET_MAC_OS_EIEOS: begin
+            in_ds_q    <= 1'b0;
+            eie_need_q <= 1'b0;
+            ts_run_q   <= '0;
+          end
+          RIVET_MAC_OS_TS1, RIVET_MAC_OS_TS2, RIVET_MAC_OS_FTS: begin
+            in_ds_q    <= 1'b0;
+            ts_run_q   <= ts_run_q + 6'd1;
+            eie_need_q <= (ts_run_q == 6'(RIVET_EIEOS_TS - 1));
+          end
+          RIVET_MAC_OS_EIOS: in_ds_q <= 1'b0;
+          RIVET_MAC_OS_SDS: begin
+            in_ds_q    <= 1'b1;
+            eie_need_q <= 1'b0;
+          end
+          default: ;               // SKP and data change nothing
+        endcase
+      end
+
       // Keep the data block open for one idle cycle after a Gen3 TLP so
       // the next frame can start before the following block boundary.
       if (tlp_em_done && (gen3_pkt))
@@ -1174,7 +1228,23 @@ module rivet_mac_os_tx #(
         ptr_q           <= '0;
       end
 
-      if (!skp_en_q || skp_finishing) begin
+      if (gen3_pkt && (PIPE_DATA_WIDTH > 16)) begin
+        // One SKP every 370 to 375 blocks, counted from schedule to schedule:
+        // a packet that delays one does not delay the next (4.2.7.3).
+        skp_sym_q <= '0;
+        if (!sym_valid_d) begin
+          skp_blk_q <= '0;
+          skp_due_q <= 1'b0;
+        end else begin
+          if (sym_blk_start_d)
+            skp_blk_q <= (skp_blk_q == 9'(RIVET_SKP_BLOCKS - 1)) ? '0 : (skp_blk_q + 9'd1);
+          if (sym_blk_start_d && (skp_blk_q == 9'(RIVET_SKP_BLOCKS - 1)))
+            skp_due_q <= 1'b1;
+          else if (skp_finishing)
+            skp_due_q <= 1'b0;
+        end
+      end else if (!skp_en_q || skp_finishing) begin
+        skp_blk_q <= '0;
         skp_sym_q <= '0;
         skp_due_q <= 1'b0;
       end else if (skp_sym_q < SKP_CNT_W'(SKP_INTERVAL_SYM)) begin

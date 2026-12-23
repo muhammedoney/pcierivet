@@ -308,7 +308,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
   localparam logic [7:0] PEER_RATE  = 8'h06;
   localparam int unsigned PW = `RIVET_TB_PIPE_W;
 
-  // Gen3 TS block byte. Byte 6 is {success, phase request}; byte 7 is the preset.
+  // Symbols 1 to 9 of a TS block; rivet_blk_enc adds the rest. In a TS1,
+  // symbol 6 is {success, phase request} and symbol 7 is the preset.
   function automatic logic [7:0] gen3_ts_byte(
     input int unsigned idx,
     input bit          ts2,
@@ -325,7 +326,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       4'd4:    return rate_b;
       4'd5:    return train_b;
       4'd6:    return eq_ctrl;
-      4'd7:    return eq_data;
+      4'd7:    return ts2 ? SYM_TS2_ID : eq_data;
+      4'd8, 4'd9: return ts2 ? SYM_TS2_ID : 8'h00;
       default: return 8'h00;
     endcase
   endfunction
@@ -848,40 +850,36 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     vif.rxsync_header <= '0;
   endtask
 
-  // One 16-byte Gen3 TS1 block on every lane. Byte 1 is the link number,
-  // byte 2 is that lane's number, byte 4 is the rate identifier. Sync header
-  // is an ordered set. Gen2 tests must not call this.
+  // An EIEOS block, then n Gen3 TS1 blocks on every lane. Gen2 tests must not
+  // call this.
   task automatic drive_gen3_ts1(
-      input logic [7:0] link_num,
-      input logic [7:0] rate_id
+      input logic [7:0]  link_num,
+      input logic [7:0]  rate_id,
+      input int unsigned n
   );
-    int unsigned w, l, b;
-    int unsigned nwords;
-    logic [7:0]  sym;
-    logic [31:0] word;
     localparam int unsigned PW = `RIVET_TB_PIPE_W;
-    nwords = 128 / PW;
-    for (w = 0; w < nwords; w++) begin
-      @(posedge vif.pclk);
-      for (l = 0; l < lanes; l++) begin
-        word = '0;
-        for (b = 0; b < (PW/8); b++) begin
-          unique case (w*(PW/8) + b)
-            0: sym = 8'h1E;
-            1: sym = link_num;
-            2: sym = 8'(l);
-            4: sym = rate_id;
-            default: sym = 8'h00;
-          endcase
-          word[8*b +: 8] = sym;
+    rivet_blk_enc enc [];
+    enc = new[lanes];
+    foreach (enc[l]) enc[l] = new(l);
+    for (int unsigned b = 0; b <= n; b++) begin
+      for (int unsigned w = 0; w < 4; w++) begin
+        @(posedge vif.pclk);
+        for (int unsigned l = 0; l < lanes; l++) begin
+          vif.rxdata[l*PW +: PW]      <= '0;
+          for (int unsigned i = 0; i < 4; i++) begin
+            logic [7:0] sym;
+            sym = gen3_ts_byte(4*w + i, 1'b0, 8'(l), 8'h00, 8'h00, rate_id);
+            if (4*w + i == 1) sym = link_num;
+            vif.rxdata[l*PW + 8*i +: 8] <=
+                enc[l].sym((b == 0) ? BLK_EIEOS : BLK_TS1, 4*w + i, sym, 1'b0);
+          end
+          vif.rxdatak[l*2 +: 2]       <= 2'b00;
+          vif.rxdata_valid[l]         <= 1'b1;
+          vif.rxstart_block[l*2 +: 2] <= (w == 0) ? 2'b01 : 2'b00;
+          vif.rxsync_header[l*2 +: 2] <= (w == 0) ? HDR_OS : 2'b00;
+          vif.rxelecidle[l]           <= 1'b1;
+          vif.rxvalid[l]              <= 1'b0;
         end
-        vif.rxdata[l*PW +: PW]      <= word[PW-1:0];
-        vif.rxdatak[l*2 +: 2]       <= 2'b00;
-        vif.rxdata_valid[l]         <= 1'b1;
-        vif.rxstart_block[l*2 +: 2] <= (w == 0) ? 2'b01 : 2'b00;
-        vif.rxsync_header[l*2 +: 2] <= (w == 0) ? 2'b10 : 2'b00;
-        vif.rxelecidle[l]           <= 1'b1;
-        vif.rxvalid[l]              <= 1'b0;
       end
     end
     @(posedge vif.pclk);
@@ -932,9 +930,6 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     bit          recovery_go;
     bit          recovery_pulse;
     logic [2:0]  last_rate;
-    // Pipe data is one cycle behind the rate pin. Descramble with the
-    // rate that actually scrambled this word.
-    logic [2:0]  rate_d1;
     int unsigned rate_ack_left;
     logic [7:0]  peer_rate_byte;
     logic [7:0]  peer_train_byte;
@@ -975,15 +970,21 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     int unsigned g3_sets;
     bit          g3_speed;
     int unsigned com_hold;
-    logic [22:0] g3_lfsr[];
-    logic [22:0] g3_rx_lfsr[];
+    // 128b/130b, both directions (tb/common/rivet_blk_model_pkg.sv). The
+    // decoder checks every symbol the DUT sends against the standard.
+    rivet_blk_enc g3_enc[];
+    rivet_blk_dec g3_dec[];
+    logic [7:0]  g3_dut[0:3][0:7];   // DUT symbols of this cycle, descrambled
+    bit          g3_dut_v;           // and valid
+    blk_kind_e   g3_kind;            // block this side is sending
+    bit          g3_tx_ds;           // in a data stream
+    bit          g3_eie_need;        // the next TS needs an EIEOS before it
+    int unsigned g3_ts_run;          // TS sets since the last EIEOS
+    bit          g3_stop;            // the data stream must end before the TSs
     logic [7:0]  g3_plain[0:3][0:7];
     bit          g3_frame_beat;
     bit          g3_wire;
     int unsigned g3_ns;
-    bit          g3_rx_arm;
-    bit          g3_rx_data_blk;
-    bit          g3_rx_skp_blk;
     int unsigned g3_tx_off;
     int unsigned g3_up_ph;
     int unsigned g3_up_blk;
@@ -1028,8 +1029,14 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     stats_dirty = 1'b0;
     peer_lfsr = new[lanes];
     dut_lfsr  = new[lanes];
-    g3_lfsr    = new[lanes];
-    g3_rx_lfsr = new[lanes];
+    g3_enc     = new[lanes];
+    g3_dec     = new[lanes];
+    for (l = 0; l < lanes; l++) begin
+      automatic int num;
+      num = (peer_lane_reverse && (l < peer_lanes)) ? (peer_lanes - 1 - l) : l;
+      g3_enc[l] = new(num);
+      g3_dec[l] = new(num);
+    end
     wait (vif.preset_n === 1'b1);
 
     phase_q      = P_TS1_PAD;
@@ -1046,10 +1053,10 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     tlp_seq = 0;
     tlp_sym = 0; tlp_nbytes = 0; tlp_frame = '0;
     recovery_go = 1'b0; recovery_pulse = 1'b0;
-    last_rate = 3'd0; rate_d1 = 3'd0; rate_ack_left = 0; peer_rate_byte = PEER_RATE;
+    last_rate = 3'd0; rate_ack_left = 0; peer_rate_byte = PEER_RATE;
     g3_off = 0; g3_sets = 0; g3_speed = 1'b0; com_hold = 0; g3_frame_beat = 1'b0;
-    g3_rx_arm = 1'b0;
-    g3_rx_data_blk = 1'b0; g3_rx_skp_blk = 1'b0;
+    g3_kind = BLK_NONE; g3_tx_ds = 1'b0; g3_eie_need = 1'b1; g3_ts_run = 0;
+    g3_stop = 1'b0; g3_dut_v = 1'b0;
     g3_tx_off = 0; g3_up_ph = 0; g3_up_blk = 0;
     g3_saw_0a = 1'b0; g3_left_eq = 1'b0; g3_saw_ts2 = 1'b0;
     g3_tx_is_ts = 1'b0; g3_dir = 1'b0; g3_dir_blk = 0;
@@ -1062,8 +1069,6 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     for (l = 0; l < lanes; l++) begin
       peer_lfsr[l] = 16'hFFFF;
       dut_lfsr[l]  = 16'hFFFF;
-      g3_lfsr[l]    = 23'h7FFFFF;
-      g3_rx_lfsr[l] = 23'h7FFFFF;
     end
     parse_st = 0; parse_n = 0; g3_left = 0; seq_b0 = '0; seq_b1 = '0;
     ack_pending = 1'b0; ack_inflight = 1'b0; ack_seq = '0; ack_n = 0;
@@ -1137,6 +1142,29 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       for (l = 0; l < 4; l++)
         for (s = 0; s < 8; s++)
           g3_plain[l][s] = 8'h00;
+
+      // DUT blocks: check and descramble them.
+      g3_dut_v = 1'b0;
+      if (g3_wire && (vif.txelecidle != '1) && (vif.txdata_valid != '0)) begin
+        automatic logic [31:0] last_dw;
+        g3_dut_v = 1'b1;
+        for (l = 0; l < peer_lanes; l++)
+          for (s = 0; s < g3_ns; s++)
+            g3_dut[l][s] = g3_dec[l].sym((s == 0) && vif.txstart_block[l], vif.txsync_header[2*l +: 2],
+                                         vif.txdata[l*PW + 8*s +: 8], vif.rate == 3'd3);
+        for (int unsigned i = 0; i < 4; i++) begin
+          automatic int unsigned n;
+          n = g3_ns * peer_lanes - 4 + i;
+          last_dw[8*i +: 8] = g3_dut[n % peer_lanes][n / peer_lanes];
+        end
+        for (l = 0; l < peer_lanes; l++) begin
+          g3_dec[l].eds = (g3_dec[l].kind == BLK_DATA) && (g3_dec[l].idx == 16) &&
+                          (last_dw == 32'h0090_801F);
+          while (g3_dec[l].errs.size() != 0)
+            `uvm_error(get_type_name(), {"DUT 128b/130b: ", g3_dec[l].errs.pop_front()})
+        end
+      end else if (!g3_wire || (vif.txelecidle == '1))
+        for (l = 0; l < lanes; l++) g3_dec[l].restart();
       cpld_auto = 1'b0;
       void'(uvm_config_db#(bit)::get(null, "*", "peer_cpld_auto", cpld_auto));
 
@@ -1307,14 +1335,18 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       if (vif.rate !== last_rate) begin
         if (detect_ack && (vif.rate != 3'd0 || last_rate != 3'd0))
           rate_ack_left = 4;
-        // A new block rate counts a different number of symbols. Start that
-        // block at offset 0 from the seed, matching the DUT descrambler.
-        if (peer_gen4 && (vif.rate == 3'd3)) begin
-          g3_off = 0;
-          for (l = 0; l < lanes; l++)
-            g3_lfsr[l] = 23'h7FFFFF;
-        end
         last_rate = vif.rate;
+        // The DUT may start the speed change before this side acts on
+        // peer_recovery_go. That Recovery is the one asked for.
+        begin
+          bit go;
+          go = 1'b0;
+          void'(uvm_config_db#(bit)::get(null, "*", "peer_recovery_go", go));
+          if (go) begin
+            uvm_config_db#(bit)::set(null, "*", "peer_recovery_go", 1'b0);
+            uvm_config_db#(bit)::set(null, "*", "peer_recovery_fired", 1'b1);
+          end
+        end
       end
       if (rate_ack_left != 0) begin
         for (l = 0; l < lanes; l++) vif.phystatus[l] <= 1'b1;
@@ -1388,7 +1420,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           end
         end
         if ((recovery_go || hot_reset_go || disable_go) &&
-            (phase_q == P_IDLE) && !recovery_pulse) begin
+            (phase_q == P_IDLE) && !recovery_pulse && (!g3_wire || g3_tx_ds)) begin
           vif.rxvalid     <= '0;
           recovery_pulse  = 1'b1;
           // Hot Reset / Disable, or a downstream port that asked for a TS
@@ -1405,7 +1437,6 @@ class rivet_pipe_ltssm_peer extends uvm_component;
               g3_dir_blk = 0;
               g3_speed   = 1'b0;
               g3_sets    = 0;
-              g3_off     = 0;
               g3_up_ph   = 0;
               g3_up_blk  = 0;
               g3_saw_0a  = 1'b0;
@@ -1418,7 +1449,6 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             // Restart EQ TS with the speed-change bit for the Gen4 recovery.
             g3_speed = 1'b1;
             g3_sets  = 0;
-            g3_off   = 0;
             // Upstream slave was in logical idle at Gen3 L0. Recovery needs
             // TS2 with the speed-change bit before the rate pin becomes Gen4.
             if (peer_upstream) begin
@@ -1482,47 +1512,27 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           (vif.txdata_valid != '0) &&
           (((peer_gen3 || peer_gen4) && (vif.rate == 3'd2)) ||
            (peer_gen4 && (vif.rate == 3'd3)))) begin
-        // Arm on the first data block, matching the DUT scrambler's reseed.
-        // Gen4 entry clears the arm so the next data block reloads the seed.
-        automatic int unsigned rx_ns;
-        rx_ns = (vif.rate == 3'd3) ? 8 : 4;
-        if (peer_gen4 && (vif.rate == 3'd3) && (rate_d1 != 3'd3))
-          g3_rx_arm = 1'b0;
-        if (!g3_rx_arm && vif.txstart_block[0] && (vif.txsync_header[1:0] == 2'b01)) begin
-          for (l = 0; l < peer_lanes; l++)
-            g3_rx_lfsr[l] = 23'h7FFFFF;
-          g3_rx_arm = 1'b1;
-        end
         if (vif.txstart_block[0]) begin
-          g3_rx_data_blk = (vif.txsync_header[1:0] == 2'b01);
-          g3_rx_skp_blk  = (vif.txsync_header[1:0] == 2'b10) &&
-                           (vif.txdata[7:0] == 8'hAA);
-          if (g3_rx_arm && g3_in_ds && (g3_rx_data_blk == g3_eds))
-            `uvm_error(get_type_name(), g3_eds ? "DUT data block after EDS" : "DUT ordered set with no EDS before it")
-          g3_in_ds = g3_rx_data_blk;
-          g3_dut_ts = !g3_rx_data_blk && !g3_rx_skp_blk;
-          if (!g3_rx_data_blk) begin
-            parse_st    = 0;
-            g3_eds      = 1'b0;
+          g3_in_ds  = (g3_dec[0].kind == BLK_DATA);
+          g3_dut_ts = !g3_in_ds && (g3_dec[0].kind != BLK_SKP);
+          if (!g3_in_ds) begin
+            parse_st = 0;
+            g3_eds   = 1'b0;
           end
           g3_dw_n = 0;
         end
-        if (g3_rx_arm && !g3_rx_skp_blk) begin
-          for (s = 0; s < rx_ns; s++) begin
+        if (g3_in_ds) begin
+          for (s = 0; s < g3_ns; s++) begin
             for (l = 0; l < peer_lanes; l++) begin
-              automatic logic [30:0] step;
-              automatic logic [7:0]  raw, sym;
-              raw  = vif.txdata[l*PW + 8*s +: 8];
-              step = rivet_pkg::rivet_lfsr23_byte(g3_rx_lfsr[l]);
-              g3_rx_lfsr[l] = step[30:8];
-              sym  = g3_rx_data_blk ? (raw ^ step[7:0]) : raw;
-              g3_dw = {sym, g3_dw[31:8]};
+              g3_dw = {g3_dut[l][s], g3_dw[31:8]};
               g3_dw_n++;
-              if (g3_rx_data_blk && ((g3_dw_n % 4) == 0))
+              if ((g3_dw_n % 4) == 0)
                 dut_note_g3(g3_dw, parse_st, parse_n, g3_left, seq_b0, seq_b1,
                             ack_pending, ack_seq, tlp_ends);
             end
           end
+          // Payload can look like an EDS: the parser knows better.
+          for (l = 0; l < peer_lanes; l++) g3_dec[l].eds = g3_dec[l].eds && g3_eds;
         end
       end else if ((perf_rc || ack_enable) && peer_active && (vif.txelecidle != '1)) begin
         for (s = 0; s < 2; s++) begin
@@ -1564,7 +1574,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       // A performance RC answers TLPs before it spends the link on UpdateFC,
       // and it does not send UpdateFC after infinite InitFC.
       if ((perf_rc || ack_enable) && ack_pending && peer_active && (phase_q == P_IDLE) &&
-          !fc_sending && !tlp_sending && !g3_hold) begin
+          !fc_sending && !tlp_sending && !g3_hold && (!g3_wire || g3_tx_ds)) begin
         int unsigned drop_n;
         bit          nak_go;
         drop_n = 0;
@@ -1636,7 +1646,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           ack_n++;
         end
       end else if (dllp_fc_enable && peer_active && (phase_q == P_IDLE) &&
-                   !fc_sending && !g3_hold && !(perf_rc && (fc_idx >= 6))) begin
+                   !fc_sending && !g3_hold && (!g3_wire || g3_tx_ds) &&
+                   !(perf_rc && (fc_idx >= 6))) begin
         if (fc_gap_left != 0) begin
           fc_gap_left--;
         end else begin
@@ -1659,7 +1670,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       // TLP inject after InitFC2 (fc_idx >= 6), between FC gaps.
       // One-shot by default. perf tests set peer_*_rearm to allow another inject.
       if (peer_active && (phase_q == P_IDLE) && !fc_sending && !tlp_sending && !g3_hold &&
-          (fc_idx >= 6) && (fc_gap_left > 4)) begin
+          (!g3_wire || g3_tx_ds) && (fc_idx >= 6) && (fc_gap_left > 4)) begin
         bit rearm_m, rearm_c;
         bit memrd_go_now;
         bit cfgwr_go_now;
@@ -2095,15 +2106,14 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           // when the pipe is 64 bits wide.
           if (vif.txstart_block[0]) begin
             g3_tx_off   = 0;
-            g3_tx_is_ts = (vif.txsync_header[1:0] == 2'b10) &&
-                          ((vif.txdata[7:0] == 8'h1E) || (vif.txdata[7:0] == 8'h2D));
+            g3_tx_is_ts = g3_dut_v && (g3_dec[0].kind inside {BLK_TS1, BLK_TS2});
             if (g3_tx_is_ts)
               g3_dut_id = vif.txdata[7:0];
           end
           if (g3_tx_is_ts) begin
             for (s = 0; s < nsym; s++) begin
               if ((g3_tx_off + s) == 6)
-                g3_dut_eq = vif.txdata[8*s +: 8];
+                g3_dut_eq = g3_dut[0][s];
             end
           end
           g3_tx_off = g3_tx_off + nsym;
@@ -2164,8 +2174,19 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             train_b[1] = 1'b1;
           rate_b   = (vif.rate == 3'd3) ? 8'h1E : 8'h0E;
         end
+        // TSs wanted in the middle of a data stream: it ends first, with the
+        // packet in progress, an EDS and the EIEOS.
+        g3_stop = g3_tx_ds && !data_blk && !g3_rec;
+        if (g3_stop && (g3_off == 0) && g3_eds_sent) begin
+          g3_stop     = 1'b0;
+          g3_eds_sent = 1'b0;
+        end
         // SKP: hold packets back, close a data block with EDS, send one block.
-        if (g3_rec && g3_dir) begin
+        if (g3_stop) begin
+          data_blk = 1'b1;
+          g3_hold  = 1'b1;
+          if (g3_off == 0) g3_skp_now = 1'b0;
+        end else if (g3_rec && g3_dir) begin
           // Eight TS1, 32 TS2, then a new data stream.
           g3_hold     = 1'b1;
           g3_eds_sent = 1'b0;
@@ -2203,10 +2224,25 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             if ((g3_skp_blocks != 0) && (g3_skp_cnt >= g3_skp_blocks)) g3_hold = 1'b1;
           end
         end
+        // What this block is. EIEOS and SDS go in between, and the walk of
+        // TS counts and phases waits for them.
+        if (g3_off == 0) begin
+          if (!data_blk && g3_tx_ds) begin
+            g3_tx_ds    = 1'b0;
+            g3_eie_need = 1'b1;
+          end
+          if (data_blk && g3_skp_now)                               g3_kind = BLK_SKP;
+          else if (data_blk && !g3_tx_ds)                           g3_kind = BLK_SDS;
+          else if (data_blk)                                        g3_kind = BLK_DATA;
+          else if (g3_eie_need || (g3_ts_run >= 32))                g3_kind = BLK_EIEOS;
+          else                                                      g3_kind = ts2 ? BLK_TS2 : BLK_TS1;
+          if (g3_kind == BLK_EIEOS) begin g3_eie_need = 1'b0; g3_ts_run = 0; end
+          if (g3_kind inside {BLK_TS1, BLK_TS2}) g3_ts_run++;
+        end
         // The hold ends with the last beat of the SKP block.
-        if (g3_skp_now && ((g3_off + nsym) >= 16)) g3_hold = 1'b0;
+        if (g3_skp_now && !g3_stop && ((g3_off + nsym) >= 16)) g3_hold = 1'b0;
         // Hold is one cycle old here at least, so nothing new has started.
-        if (g3_hold && !tlp_sending && !fc_sending && !g3_frame_beat && !g3_skp_now &&
+        if (g3_hold && (g3_kind == BLK_DATA) && !tlp_sending && !fc_sending && !g3_frame_beat &&
             ((g3_off + nsym) >= 16)) begin
           for (int unsigned i = nsym * peer_lanes - 4; i < nsym * peer_lanes; i++) begin
             automatic int unsigned ln;
@@ -2222,40 +2258,30 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         vif.rxdatak       <= '0;
         vif.rxdata_valid  <= '1;
         for (l = 0; l < lanes; l++) begin
-          automatic logic [22:0] lfsr;
-          lfsr = g3_lfsr[l];
           vif.rxdata[l*PW +: PW] <= '0;
           vif.rxstart_block[2*l +: 2] <= (g3_off == 0) ? 2'b01 : 2'b00;
-          vif.rxsync_header[2*l +: 2] <= (data_blk && !g3_skp_now) ? 2'b01 : 2'b10;
+          vif.rxsync_header[2*l +: 2] <= (g3_kind == BLK_DATA) ? HDR_DATA : HDR_OS;
           for (s = 0; s < nsym; s++) begin
-            automatic logic [7:0]  plain;
-            automatic logic [30:0] step;
-            if (!data_blk)
-              plain = gen3_ts_byte(g3_off + s, ts2, 8'(l), eqc, eqd, rate_b, train_b);
+            automatic logic [7:0] plain;
+            if (g3_kind inside {BLK_TS1, BLK_TS2})
+              plain = gen3_ts_byte(g3_off + s, g3_kind == BLK_TS2, 8'(g3_enc[l].lane), eqc, eqd,
+                                   rate_b, train_b);
             else if (g3_frame_beat && (s < 8))
               plain = g3_plain[l][s];
             else
               plain = 8'h00;
-            // Same 23-bit step as the DUT descrambler. OS advances only, and
-            // SKP does not. Data is XORed so a logical idle is 00 after
-            // descramble.
-            if (g3_skp_now) begin
-              plain = ((g3_off + s) < 12) ? 8'hAA : (((g3_off + s) == 12) ? 8'hE1 : 8'h00);
-            end else begin
-              step = rivet_pkg::rivet_lfsr23_byte(lfsr);
-              lfsr = step[30:8];
-              if (data_blk)
-                plain = plain ^ step[7:0];
-            end
-            vif.rxdata[l*PW + 8*s +: 8] <= plain;
+            vif.rxdata[l*PW + 8*s +: 8] <= g3_enc[l].sym(g3_kind, g3_off + s, plain, vif.rate == 3'd3);
           end
-          g3_lfsr[l] = lfsr;
         end
         g3_frame_beat = 1'b0;
         g3_off = g3_off + nsym;
         if (g3_off >= 16) begin
-          g3_off = 0;
-          if (g3_dir)
+          g3_off     = 0;
+          g3_skp_now = 1'b0;
+          if (g3_kind == BLK_SDS) g3_tx_ds = 1'b1;
+          if ((g3_kind inside {BLK_EIEOS, BLK_SDS}) || g3_stop) begin
+            // The walk waits.
+          end else if (g3_dir)
             g3_dir_blk = g3_dir_blk + 1;
           else if (peer_upstream &&
               ((vif.rate == 3'd2) || (vif.rate == 3'd3))) begin
@@ -2293,7 +2319,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           end else
             g3_sets = g3_sets + 1;
         end
-        if (data_blk)
+        if (data_blk && g3_tx_ds)
           phase_q = P_IDLE;
       end else if (peer_gen3 || peer_gen4) begin
         g3_off   = 0;
@@ -2311,20 +2337,12 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         g3_tx_is_ts = 1'b0;
         g3_dut_eq = 8'h00;
         g3_dut_id = 8'h00;
-        if ((vif.rate != 3'd2) && (vif.rate != 3'd3)) begin
-          for (l = 0; l < lanes; l++)
-            g3_lfsr[l] = 23'h7FFFFF;
-        end
+        g3_kind = BLK_NONE; g3_tx_ds = 1'b0; g3_eie_need = 1'b1; g3_ts_run = 0; g3_stop = 1'b0;
+        for (l = 0; l < lanes; l++) g3_enc[l].restart();
         vif.rxdata_valid  <= '0;
         vif.rxstart_block <= '0;
         vif.rxsync_header <= '0;
       end
-      // The valid/elecidle guard above misses the rate-change cycle, and
-      // rate_d1 would then already be Gen4 so the arm would keep the Gen3
-      // LFSR for the rest of the link.
-      if (peer_gen4 && (vif.rate == 3'd3) && (rate_d1 != 3'd3))
-        g3_rx_arm = 1'b0;
-      rate_d1 = vif.rate;
     end
   endtask
 endclass : rivet_pipe_ltssm_peer

@@ -1,6 +1,6 @@
 // Copyright 2026 Rivet contributors
 // SPDX-License-Identifier: Apache-2.0
-// Four Gen3 TS1 blocks. No L0. The scoreboard checks the captured fields.
+// An EIEOS and four Gen3 TS1 blocks. No L0. The scoreboard checks the captured fields.
 
 class rivet_gen3_ts_seq extends uvm_sequence;
   `uvm_object_utils(rivet_gen3_ts_seq)
@@ -13,7 +13,6 @@ class rivet_gen3_ts_seq extends uvm_sequence;
     rivet_link_status_vif status_vif;
     rivet_pipe_ltssm_peer peer;
     uvm_component peer_c;
-    int unsigned i;
 
     if (!uvm_config_db#(rivet_link_status_vif)::get(null, "uvm_test_top", "status_vif", status_vif))
       `uvm_fatal(get_type_name(), "status_vif not set")
@@ -26,8 +25,7 @@ class rivet_gen3_ts_seq extends uvm_sequence;
     status_vif.pipe_rate_force = 1'b1;
     repeat (4) @(posedge status_vif.pclk);
 
-    for (i = 0; i < 4; i++)
-      peer.drive_gen3_ts1(8'h07, 8'h0E);
+    peer.drive_gen3_ts1(8'h07, 8'h0E, 4);
 
     repeat (8) @(posedge status_vif.pclk);
   endtask

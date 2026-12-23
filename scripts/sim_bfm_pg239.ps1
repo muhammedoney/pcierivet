@@ -284,7 +284,9 @@ function New-CompileDo {
     [void]$sb.AppendLine("")
     # Header sits next to rivet_pkg.sv. vlog's cwd is tb/bfm/pg239_phy/work, so the
     # package directory is on +incdir as well as the including-file directory.
-    [void]$sb.AppendLine(('vlog -work xil_defaultlib -sv -incr -mfcu "+incdir+{0}/rtl/pcie_ctrl" "+incdir+{0}/third_party/ref/common_cells/include" \' -f $repoUnix))
+    # With +acc=npr Questa keeps the default value of a connected net port as a
+    # second driver. Variable ports have no such driver.
+    [void]$sb.AppendLine(('vlog -work xil_defaultlib -sv -svinputport=var -incr -mfcu "+incdir+{0}/rtl/pcie_ctrl" "+incdir+{0}/third_party/ref/common_cells/include" \' -f $repoUnix))
     for ($i = 0; $i -lt $rivetSv.Count; $i++) {
       $suffix = if ($i -lt $rivetSv.Count - 1) { " \" } else { "" }
       [void]$sb.AppendLine("$($rivetSv[$i])$suffix")

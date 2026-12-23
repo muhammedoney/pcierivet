@@ -204,6 +204,24 @@ module rivet_mac_os_rx #(
   logic [LANES-1:0] det_eq;                 // EQ TS1 or EQ TS2 at 8b/10b
   logic [3:0]       dcap_preset   [LANES];
 
+  // Symbols 10 to 13 of a block, low byte first: the identifier in both TSs
+  // (4.2.4.1). Symbols 14 and 15 may hold DC balance values instead.
+  logic [31:0] blk_id [LANES];
+  for (genvar l = 0; l < LANES; l++) begin : g_blk_id
+    wire [31:0] id_g3 = {sym_data_i[PIPE_DATA_WIDTH*l +: 16], blk_q[l][11], blk_q[l][10]};
+    if (PIPE_DATA_WIDTH == 64) begin : g_64
+      assign blk_id[l] = (rate_i == RIVET_PIPE_RATE_GEN4)
+          ? sym_data_i[PIPE_DATA_WIDTH*l + 16 +: 32] : id_g3;
+    end else begin : g_32
+      assign blk_id[l] = id_g3;
+    end
+  end
+
+  function automatic logic ts_blk_id(input logic [7:0] s0, input logic [31:0] id);
+    return ((s0 == RIVET_SYM_TS1_BLK) && (id == {4{RIVET_SYM_TS1_ID}})) ||
+           ((s0 == RIVET_SYM_TS2_BLK) && (id == {4{RIVET_SYM_TS2_ID}}));
+  endfunction
+
   always_comb begin
     det_ts1_pad  = '0;
     det_ts2_pad  = '0;
@@ -231,15 +249,18 @@ module rivet_mac_os_rx #(
           !block_start_i[l] &&
           (((rate_i == RIVET_PIPE_RATE_GEN3) && (blk_n_q[l] == 5'd12)) ||
            ((rate_i == RIVET_PIPE_RATE_GEN4) && (blk_n_q[l] == 5'd8))) &&
-          ((blk_q[l][0] == RIVET_SYM_TS1_BLK) || (blk_q[l][0] == RIVET_SYM_TS2_BLK))) begin
+          ts_blk_id(blk_q[l][0], blk_id[l])) begin
         det_any_ts[l]   = 1'b1;
         dcap_link_num[l] = blk_q[l][1];
         dcap_lane_num[l] = blk_q[l][2];
         dcap_n_fts[l]    = blk_q[l][3];
         dcap_rate_id[l]  = blk_q[l][4];
         dcap_train[l]    = blk_q[l][5];
-        dcap_eq_ctrl[l]  = blk_q[l][6];
-        dcap_eq_data[l]  = blk_q[l][7];
+        // Equalization fields are in the TS1 only.
+        if (blk_q[l][0] == RIVET_SYM_TS1_BLK) begin
+          dcap_eq_ctrl[l] = blk_q[l][6];
+          dcap_eq_data[l] = blk_q[l][7];
+        end
         if (blk_q[l][0] == RIVET_SYM_TS1_BLK) begin
           if ((blk_q[l][1] == RIVET_SYM_PAD) && (blk_q[l][2] == RIVET_SYM_PAD))
             det_ts1_pad[l] = 1'b1;
@@ -254,13 +275,13 @@ module rivet_mac_os_rx #(
         end
       end
 
-      // A Gen3 data block (sync header 01) is logical idle for Recovery.Idle.
+      // A data block is logical idle for Recovery.Idle.
       if (rivet_pkg::rivet_pipe_block_rate(rate_i) && sym_valid_i[l] && !os_block_i[l])
         det_idle[l] = 1'b1;
 
       // Idle / K activity on the newest symbols of this lane.
       for (int unsigned s = 0; s < SYMS; s++) begin
-        if (s >= rivet_pkg::rivet_pipe_nsym(rate_i))
+        if (rivet_pkg::rivet_pipe_block_rate(rate_i) || (s >= 2))
           continue;
         if (sym_valid_i[l]) begin
           if ((s < 2) && sym_datak_i[2*l + s]) det_k[l] = 1'b1;

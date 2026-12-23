@@ -589,6 +589,34 @@ module board;
   // up runs for ever: either it only cycles through Detect and Polling, or the
   // RP gives up after the speed change while the EP still waits in Recovery.
   logic seen_link = 1'b0;
+  // Training at 8.0 GT/s: the TSs from the Root Port that Rivet accepts, out
+  // of those that begin on each lane, and the lane number in them.
+  int   blk_ts_seen [4] = '{default: 0};
+  int   blk_ts_ok   [4] = '{default: 0};
+  logic blk_ts_said = 1'b0;
+  for (genvar l = 0; l < LINK_WIDTH; l++) begin : g_blk_ts
+    always @(posedge EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.pclk_i) begin
+      if (rivet_pkg::rivet_pipe_block_rate(EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.rate_i)) begin
+        if (EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.sym_valid_i[l] &&
+            EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.block_start_i[l] &&
+            EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.os_block_i[l] &&
+            (EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.sym_data_i[
+                 EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.PIPE_DATA_WIDTH*l +: 8] inside {8'h1E, 8'h2D}))
+          blk_ts_seen[l] <= blk_ts_seen[l] + 1;
+        if (EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.det_ts1_link[l] ||
+            EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.det_ts1_lane[l])
+          blk_ts_ok[l] <= blk_ts_ok[l] + 1;
+      end
+    end
+  end
+  always @(posedge EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.pclk_i)
+    if (!blk_ts_said && rivet_pkg::rivet_pipe_block_rate(EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.rate_i) &&
+        EP.u_rivet_ep.u_ctrl.u_mac.ts1_lane_all) begin
+      blk_ts_said = 1'b1;
+      $display("[%t] : BLOCK LOCK - eight TS1s in a row from the RP on every lane at Gen%0d, lane numbers %h",
+               $realtime, EP.u_rivet_ep.phy_rate_mac + 1, EP.u_rivet_ep.u_ctrl.u_mac.u_os_rx.rx_lane_num_o);
+    end
+
   logic rp_seen_cfg = 1'b0;
   always @(posedge (ep_link_up && RP.user_lnk_up)) seen_link = 1'b1;
   always @(rp_ltssm) begin
@@ -597,6 +625,9 @@ module board;
     if (rp_seen_cfg && !seen_link && (rp_ltssm == 6'h0)) begin
       $display("[%t] : TIMEOUT - RP back to Detect (EP %s at rate %0d, target Gen%0d)", $realtime,
                ltssm_name(ep_ltssm), EP.u_rivet_ep.phy_rate_mac + 1, LINK_GEN);
+      $display("[%t] : TS1s at a block rate, accepted/begun per lane: %0d/%0d %0d/%0d %0d/%0d %0d/%0d", $realtime,
+               blk_ts_ok[0], blk_ts_seen[0], blk_ts_ok[1], blk_ts_seen[1],
+               blk_ts_ok[2], blk_ts_seen[2], blk_ts_ok[3], blk_ts_seen[3]);
       $finish;
     end
   end
