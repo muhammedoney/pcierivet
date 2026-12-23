@@ -298,7 +298,7 @@ module rivet_ltssm #(
 
   assign rxvalid_lost = ((rxvalid_i & lane_en_q) != lane_en_q);
 
-  // Desire Gen1→Gen2 change when both advertise 5.0 GT/s and we are still Gen1.
+  // Desire a change from Gen1 when both advertise 5.0 GT/s or more.
   wire remote_gen2_ok = remote_rate_q[2];
   wire remote_gen3_ok = remote_rate_q[3];
   wire remote_gen4_ok = remote_rate_q[4];
@@ -308,9 +308,10 @@ module rivet_ltssm #(
   // Recovery can change speed. A Gen2 downshift never sits at rate Gen3.
   wire want_speed_chg = SPEED_CHANGE_EN && (GEN >= 2) && !speed_chg_done_q &&
                         (rate_q == RIVET_PIPE_RATE_GEN1) && remote_gen2_ok;
-  // Gen2 → 8.0 GT/s when GEN supports it and the partner advertises bit 3.
+  // Gen1 or Gen2 → 8.0 GT/s, in one step, when GEN supports it and the partner
+  // advertises bit 3. It wins over 5.0 GT/s in Recovery.Speed.
   wire want_gen3 = SPEED_CHANGE_EN && (GEN >= 3) && !speed_chg_done_q &&
-                   (rate_q == RIVET_PIPE_RATE_GEN2) && remote_gen3_ok;
+                   !rivet_pipe_block_rate(rate_q) && remote_gen3_ok;
   // Gen3 → 16.0 GT/s when GEN supports it and the partner advertises bit 4.
   wire want_gen4 = SPEED_CHANGE_EN && (GEN >= 4) && !speed_chg_done_q &&
                    (rate_q == RIVET_PIPE_RATE_GEN3) && remote_gen4_ok;
@@ -855,8 +856,9 @@ module rivet_ltssm #(
       end
 
       // Recovery ladder: RcvrLock → RcvrCfg → (optional Speed) → Idle → L0.
-      // Speed change requires both sides to set TS rate-ID bit 7 (Gen1→Gen2, or
-      // Gen2→Gen1 downshift); at most one change per Recovery visit.
+      // Speed change requires both sides to set TS rate-ID bit 7; at most one
+      // change per Recovery visit, to the highest rate both advertise (16.0 GT/s
+      // only from 8.0 GT/s).
       RIVET_LTSSM_RECOVERY_RCVRLOCK: begin
         os_req_c    = RIVET_MAC_OS_TS1;
         link_pad_d  = 1'b0;
@@ -924,7 +926,7 @@ module rivet_ltssm #(
           os_req_c = RIVET_MAC_OS_EIOS;
           if (os_sent_cnt_i >= 12'd2) begin
             speed_ei_d = 1'b1;
-            // Gen3 → 16.0 GT/s, else Gen2 → 8.0 GT/s; at 8.0 or 16.0 GT/s
+            // Gen3 → 16.0 GT/s, else Gen1 or Gen2 → 8.0 GT/s; at 8.0 or 16.0 GT/s
             // otherwise the same rate; else the highest 8b/10b rate both
             // advertised in Recovery.RcvrCfg.
             if (spd_fail_q)

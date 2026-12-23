@@ -585,6 +585,9 @@ module rivet_mac #(
     .rx_train_ctrl_o       (rx_train_ctrl),
     .rx_eq_ctrl_o          (rx_eq_ctrl),
     .rx_eq_data_o          (rx_eq_data),
+    // Not used yet: equalization still works with the fixed preset 1.
+    .rx_eq_preset_vld_o    (),
+    .rx_eq_preset_o        (),
     .rx_lane_num_changed_o (rx_lane_num_changed),
     .polarity_inverted_o   (polarity_inverted),
     .deskew_done_o         (deskew_done),

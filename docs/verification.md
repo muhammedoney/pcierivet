@@ -77,7 +77,9 @@ Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per
 
 `scripts\sim_descramble_skp.ps1` (Verilator) sends SKP sets of 1 to 5 symbols through the 8b/10b descrambler, on either symbol of the word, with data right behind them.
 
-`scripts\sim_ltssm_rate.ps1` (Verilator) checks what the LTSSM does when a link does not hold at 5.0 GT/s: back to 2.5 GT/s, Detect only if that fails too, and a Detect.Quiet of at least 1 ms after a Hot Reset at 5.0 GT/s.
+`scripts\sim_os_rx_eq.ps1` (Verilator) sends standard TSs, EQ TS1s and EQ TS2s through the 8b/10b training-set receiver, on either symbol of the word, and checks the count and the preset of each lane.
+
+`scripts\sim_ltssm_rate.ps1` (Verilator) checks that a speed change goes to the highest common rate in one step (2.5 to 8.0 GT/s with `GEN=3`). It also checks what the LTSSM does when a link does not hold at 5.0 GT/s: back to 2.5 GT/s, Detect only if that fails too, and a Detect.Quiet of at least 1 ms after a Hot Reset at 5.0 GT/s.
 
 `scripts\sim_dll_retry_full.ps1` (Verilator) runs two DLLs against each other with Acks that come late or not at all, until the 16-TLP retry buffer is full, for the 64-, 128- and 256-bit transmitters. A TLP must never pause between its first and last beat, and lost Acks must end in a replay. It covers a fault that needed a slow link partner: the buffer reported full on the first word of its 16th TLP, which cut that TLP off on the wire, and with its Acks lost the transmitter never went idle to replay. A slot is now reserved when a TLP starts, and only new TLPs wait. `smoke_dl_retry_full_gen2_x4` checks the same at the full controller.
 
@@ -167,7 +169,7 @@ Latest result (2026-12-23): PASS, with no reset order error. The run matches the
 | RQ↔RC | `.\scripts\sim_questa.ps1 smoke_tlp_rq_rc_gen2_x4 4` | PASS |
 | PG213 BAR0 PIO | `.\scripts\sim_bfm_pg213.ps1 -Dut rivet`: Root Port test `rivet_pio_classes_test0` writes 1, 2 and 8 DW, reads every DW back and reads 8 DW in one request | PASS |
 | PG213 Class A to E | same run, on a link that has changed to 5.0 GT/s (`-Gen 1` stays at 2.5 GT/s): `Class A` to `Class E PASS`, then `PASS - Test Completed Successfully` | PASS |
-| PG213 at 8.0 GT/s | `.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Gen 3`: the same checks at 8.0 GT/s. Rivet stays in Recovery.RcvrCfg; see the [Gen3 link plan](design/2026-12-23-gen3-link-plan.md) | FAIL (expected until the plan is done) |
+| PG213 at 8.0 GT/s | `.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Gen 3`: the same checks at 8.0 GT/s. Both ends change to 8.0 GT/s, then Rivet stays in Recovery.Equalization; see the [Gen3 link plan](design/2026-12-23-gen3-link-plan.md) | FAIL (expected until the plan is done) |
 | PG239 Stage-2 | `.\scripts\sim_bfm_pg239.ps1 -Dut rivet` → `Test Completed Successfully (Rivet+PG239 link_up)` | PASS |
 
 ```powershell

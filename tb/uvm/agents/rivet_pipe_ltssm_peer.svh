@@ -385,6 +385,11 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       `uvm_fatal(get_type_name(), "rivet_pipe_vif not set for LTSSM peer")
   endfunction
 
+  // Symbol 6 of an EQ TS2: bit 7, Transmitter Preset 4, Receiver Preset Hint 0.
+  // A Downstream Port sends these in Recovery.RcvrCfg at 2.5 or 5.0 GT/s when
+  // the speed change is to 8.0 GT/s (4.2.6.4.4).
+  localparam logic [7:0] PEER_EQ_TS2 = 8'hA0;
+
   function automatic logic [8:0] peer_sym(
       input logic [3:0] idx,
       input bit         ts2,
@@ -392,7 +397,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       input bit         lane_pad,
       input logic [7:0] lane,
       input logic [7:0] rate_byte,
-      input logic [7:0] train_byte
+      input logic [7:0] train_byte,
+      input bit         eq_ts2
   );
     case (idx)
       4'd0:    return {1'b1, SYM_COM};
@@ -401,6 +407,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       4'd3:    return {1'b0, PEER_NFTS};
       4'd4:    return {1'b0, rate_byte};
       4'd5:    return {1'b0, train_byte};
+      4'd6:    return {1'b0, eq_ts2 ? PEER_EQ_TS2 : (ts2 ? SYM_TS2_ID : SYM_TS1_ID)};
       default: return ts2 ? {1'b0, SYM_TS2_ID} : {1'b0, SYM_TS1_ID};
     endcase
   endfunction
@@ -1981,7 +1988,9 @@ class rivet_pipe_ltssm_peer extends uvm_component;
               peer_tmp = send_os ? peer_sym(4'(peer_ptr + 5'(s)), send_ts2,
                                             send_link_pad || (l >= peer_lanes),
                                             send_lane_pad || (l >= peer_lanes), lane_n,
-                                            peer_rate_byte, peer_train_byte)
+                                            peer_rate_byte, peer_train_byte,
+                                            (peer_gen3 || peer_gen4) && !peer_upstream &&
+                                            send_ts2 && peer_rate_byte[7] && peer_rate_byte[3])
                                  : {1'b0, 8'h00};
               peer_out = peer_scramble(peer_tmp[7:0], peer_tmp[8],
                                        send_os && !peer_tmp[8], lfsr);

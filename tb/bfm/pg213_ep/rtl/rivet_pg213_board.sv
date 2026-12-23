@@ -585,10 +585,21 @@ module board;
     classes_done = 1'b1;   // the Root Port test program reports and finishes
   end
 
-  // Training takes about 105 us. Without this limit a link that only cycles
-  // through Detect and Polling runs for ever.
+  // Training takes about 105 us. Without these limits a link that never comes
+  // up runs for ever: either it only cycles through Detect and Polling, or the
+  // RP gives up after the speed change while the EP still waits in Recovery.
   logic seen_link = 1'b0;
-  always @(posedge ep_link_up) seen_link = 1'b1;
+  logic rp_seen_cfg = 1'b0;
+  always @(posedge (ep_link_up && RP.user_lnk_up)) seen_link = 1'b1;
+  always @(rp_ltssm) begin
+    if (rp_ltssm >= 6'h5 && rp_ltssm <= 6'h0A)
+      rp_seen_cfg = 1'b1;
+    if (rp_seen_cfg && !seen_link && (rp_ltssm == 6'h0)) begin
+      $display("[%t] : TIMEOUT - RP back to Detect (EP %s at rate %0d, target Gen%0d)", $realtime,
+               ltssm_name(ep_ltssm), EP.u_rivet_ep.phy_rate_mac + 1, LINK_GEN);
+      $finish;
+    end
+  end
   initial begin
     #(64'd400_000_000); // 400 us
     if (!seen_link) begin

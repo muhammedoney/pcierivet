@@ -90,10 +90,11 @@ entered Polling.Configuration.
 ### 2.1 Minimal ASPM and speed downshift
 
 **Recovery.Speed downshift.** `rivet_ltssm` enters `Recovery.Speed` from `Recovery.RcvrCfg` when
-both sides set TS rate-ID bit 7 and either `want_speed_chg` (rate Gen1, partner Gen2-capable) or
-`want_downshift` (`SPEED_CHANGE_EN`, rate Gen2, partner still Gen2-capable). `Recovery.Speed`
-sets PIPE `Rate` to Gen1 when running at Gen2, else Gen2. The TS speed-change bit is sent for both
-directions; at most one speed change per Recovery visit (`speed_chg_done`, cleared in L0 / Detect)
+both sides set TS rate-ID bit 7 and this side wants a change too: `want_speed_chg` (rate Gen1,
+partner Gen2-capable), `want_gen3` (rate Gen1 or Gen2, partner Gen3-capable), `want_gen4` (rate Gen3,
+partner Gen4-capable) or `want_downshift` (rate Gen2, the partner asks). `Recovery.Speed` sets PIPE
+`Rate` to the highest rate that both sides advertise, in one step; 16.0 GT/s is reached only from
+8.0 GT/s. The TS speed-change bit is sent for both directions; at most one speed change per Recovery visit (`speed_chg_done`, cleared in L0 / Detect)
 so a peer that always sets bit 7 cannot bounce the rate.
 
 **Minimal ASPM (directed).** Inputs `aspm_l0s_req_i` / `aspm_l1_req_i` are level requests, tied to 0
@@ -126,6 +127,11 @@ then blocks new TLPs and repeats PM_Enter_L1 or PM_Enter_L23 until the partner's
 PCLK keeps running and P2 is not used. LinkUp holds in `L2.Idle`. On LinkUp 0, `rivet_dllp_tx`
 and the MAC input buffer drop any DLLP held from the old link, so InitFC1 comes first on the next
 one (3.3.1).
+
+**EQ TS1 and EQ TS2.** At 2.5 and 5.0 GT/s a Downstream Port that wants 8.0 GT/s sends these, with
+bit 7 of symbol 6 set and a Transmitter Preset in bits 6:3. `rivet_mac_os_rx` counts them like the
+standard ones and keeps the preset of the last EQ TS2 for each lane (`rx_eq_preset`). Equalization does
+not use it yet. `scripts/sim_os_rx_eq.ps1` checks this.
 
 **When 5.0 GT/s does not hold.** A `Recovery.RcvrLock` timeout at 5.0 GT/s, just after the speed
 change or later, goes to `Recovery.Speed` and back to 2.5 GT/s. A timeout there goes to `Detect.Quiet`
@@ -273,11 +279,12 @@ the loop stays honest against a real Root Port.
 
 The token equations match AMD's PCIe block: every STP token its Gen3 Root Port model sent in a recorded run has the length parity and FCRC that `rivet_stp_token` computes.
 
-**No Gen3 or Gen4 link with other silicon yet.** Against AMD's Gen3 Root Port model, Rivet reaches L0 at 2.5 GT/s, then stays in Recovery.RcvrCfg when the Root Port changes to 8.0 GT/s. The recorded run also shows what else has to change:
+**No Gen3 or Gen4 link with other silicon yet.** Against AMD's Gen3 Root Port model, Rivet reaches L0 at 2.5 GT/s and both ends change to 8.0 GT/s. There Rivet stays in Recovery.Equalization, because neither side understands the other's ordered sets. A recorded run shows what still has to change:
 
 | Item | AMD Root Port at 8.0 GT/s | Rivet |
 |------|---------------------------|-------|
-| Speed change from 2.5 GT/s | Sends EQ TS2s, with a preset in symbol 6 (`A0`), then goes to Recovery.Speed | Takes only TS2s with `45` in symbols 6 to 15, so it drops these and stays in Recovery.RcvrCfg until it times out |
+| Presets for 8.0 GT/s | Sends EQ TS2s, with a preset in symbol 6 (`A0`), before the speed change | Receives them. As a Downstream Port it does not send them |
+| No link at 8.0 GT/s | Returns to 2.5 GT/s | Goes to Detect, after 24 ms in Recovery.Equalization |
 | Sync header | `01` ordered set, `10` data | Swapped |
 | EIEOS | `00 FF` × 8, first block after a speed change; restarts the scramblers | Not sent |
 | SDS | `E1`, `55` × 15 before the data stream | Not sent |

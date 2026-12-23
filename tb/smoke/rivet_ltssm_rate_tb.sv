@@ -11,13 +11,21 @@
 //      at least 1 ms (4.2.6.1.1), with the rate change finished before the
 //      power state changes, even though the partner is not electrically idle.
 //   5. Timeouts keep their length in time: PCLK is twice as fast at 5.0 GT/s.
+//   6. A partner that also advertises 8.0 GT/s changes nothing for a Gen2 port.
+// With GEN=3, the target of a speed change is the highest rate both sides
+// advertise, in one step (4.2.6.4.2):
+//   7. 2.5 GT/s to 8.0 GT/s, without 5.0 GT/s in between.
+//   8. A partner that advertises 5.0 GT/s only: 5.0 GT/s. Once it advertises
+//      8.0 GT/s too: 5.0 GT/s to 8.0 GT/s.
 //
 // The partner here is behavioral: it presents the receive flags each state
 // waits for, unless it is told to be silent at a rate.
 
 `timescale 1ns/1ps
 
-module rivet_ltssm_rate_tb;
+module rivet_ltssm_rate_tb #(
+  parameter int unsigned GEN = 2
+);
   import rivet_pkg::*;
 
   localparam int unsigned LANES   = 4;
@@ -44,6 +52,7 @@ module rivet_ltssm_rate_tb;
   logic rx_err = 1'b0;      // forces Recovery from L0
   logic hot_reset = 1'b0;   // the partner's TS1s carry Hot Reset
   logic spd_bit = 1'b1;     // the partner asks for a speed change
+  logic [6:0] adv = 7'h06;  // data rates the partner advertises
 
   wire heard = (rate == RIVET_PIPE_RATE_GEN1) ? !mute_g1 : !mute_g2;
   wire in_pol_a = (st == RIVET_LTSSM_POLLING_ACTIVE);
@@ -58,7 +67,7 @@ module rivet_ltssm_rate_tb;
   wire in_rec   = in_lock || in_rcfg;
 
   rivet_ltssm #(
-    .MODE (RIVET_MODE_EP), .GEN (2), .SPEED_CHANGE_EN (1'b1), .LANES (LANES),
+    .MODE (RIVET_MODE_EP), .GEN (GEN), .SPEED_CHANGE_EN (1'b1), .LANES (LANES),
     .T_DETECT_QUIET_CYC (5000), .T_DETECT_RETRY_CYC (5000),
     .T_DETECT_RATE_CYC (T_1MS),
     .T_POLL_ACTIVE_CYC (5000), .T_POLL_CFG_CYC (5000), .T_CONFIG_CYC (5000),
@@ -81,7 +90,7 @@ module rivet_ltssm_rate_tb;
     .ts_rx_any_i (1'b0),
     .ts1_link_lanes_i ('1), .ts1_lane_lanes_i ('1),
     .rx_link_num_i (8'h00), .rx_lane_num_i ({8'd3, 8'd2, 8'd1, 8'd0}),
-    .rx_rate_id_i (heard ? {spd_bit && in_rec, 7'h06} : 8'h06),
+    .rx_rate_id_i ({heard && spd_bit && in_rec, adv}),
     .rx_train_ctrl_i ({7'h00, hot_reset}), .rx_n_fts_i (8'h20),
     .rx_eq_ctrl_i ('0), .rx_eq_data_i ('0), .polarity_inverted_i ('0),
     .deskew_done_i (1'b1), .rx_err_i (rx_err), .nak_storm_i (1'b0),
@@ -115,7 +124,15 @@ module rivet_ltssm_rate_tb;
   int         n_detect = 0;       // entries into Detect.Quiet
   rivet_ltssm_state_e st_q = RIVET_LTSSM_DETECT_QUIET;
 
-  always @(posedge clk) if (rst_n) begin
+  always @(posedge clk) if (!rst_n) begin
+    phystatus   <= '0;
+    rx_detected <= '0;
+    phy_busy    <= 0;
+    rate_q      <= '0;
+    pd_q        <= 2'b10;
+    det_q       <= 1'b0;
+    st_q        <= RIVET_LTSSM_DETECT_QUIET;
+  end else begin
     phystatus   <= '0;
     rx_detected <= '0;
     if (phy_busy != 0) begin
@@ -174,9 +191,51 @@ module rivet_ltssm_rate_tb;
     if (rate != RIVET_PIPE_RATE_GEN2) fail("not at 5.0 GT/s");
   endtask
 
+  // From L0 through Recovery.Speed: the new rate, and no other on the way.
+  task automatic change_to(input logic [2:0] want, input string what);
+    logic [2:0] from;
+    int n = 0;
+    from = rate;
+    retrain();
+    wait_st(RIVET_LTSSM_RECOVERY_SPEED, 5000, "Recovery.Speed");
+    while ((st == RIVET_LTSSM_RECOVERY_SPEED) && (n < 5000)) begin
+      @(negedge clk);
+      n++;
+      if ((rate != from) && (rate != want)) begin
+        fail({what, ": wrong rate"});
+        return;
+      end
+    end
+    if (rate != want) fail({what, ": rate not changed"});
+  endtask
+
   int n0;
 
-  initial begin
+  if (GEN >= 3) initial begin
+    // 7. 2.5 GT/s to 8.0 GT/s.
+    adv = 7'h0E;
+    repeat (5) @(negedge clk);
+    rst_n = 1'b1;
+    wait_st(RIVET_LTSSM_L0, 60000, "L0");
+    change_to(RIVET_PIPE_RATE_GEN3, "2.5 to 8.0 GT/s");
+    if (st != RIVET_LTSSM_RCVRY_EQ0) fail("no equalization after the change to 8.0 GT/s");
+    if (errors == 0) $display("ok:   2.5 to 8.0 GT/s");
+
+    // 8. 5.0 GT/s first, because the partner advertises no more.
+    @(negedge clk) rst_n = 1'b0;
+    adv = 7'h06;
+    repeat (5) @(negedge clk);
+    rst_n = 1'b1;
+    wait_st(RIVET_LTSSM_L0, 60000, "L0");
+    change_to(RIVET_PIPE_RATE_GEN2, "2.5 to 5.0 GT/s");
+    wait_st(RIVET_LTSSM_L0, 20000, "L0 at 5.0 GT/s");
+    adv = 7'h0E;
+    change_to(RIVET_PIPE_RATE_GEN3, "5.0 to 8.0 GT/s");
+    if (errors != 0) $fatal(1, "FAIL: rivet_ltssm_rate_tb GEN=3 (%0d errors)", errors);
+    $display("ok:   2.5 to 5.0 to 8.0 GT/s");
+    $display("PASS: rivet_ltssm_rate_tb GEN=3");
+    $finish;
+  end else initial begin
     repeat (5) @(negedge clk);
     rst_n = 1'b1;
 
@@ -241,6 +300,15 @@ module rivet_ltssm_rate_tb;
     if (dq_cycles < T_1MS) fail($sformatf("Detect.Quiet lasted %0d PCLK, expected at least %0d", dq_cycles, T_1MS));
     wait_st(RIVET_LTSSM_L0, 60000, "L0 after Hot Reset");
     $display("ok:   Hot Reset at 5.0 GT/s");
+
+    // 6. A Gen2 port and a Gen3 partner.
+    @(negedge clk) rst_n = 1'b0;
+    adv = 7'h0E;
+    spd_bit = 1'b1;
+    repeat (5) @(negedge clk);
+    rst_n = 1'b1;
+    to_gen2();
+    $display("ok:   Gen3 partner");
 
     repeat (50) @(negedge clk);
     if (errors != 0) $fatal(1, "FAIL: rivet_ltssm_rate_tb (%0d errors)", errors);

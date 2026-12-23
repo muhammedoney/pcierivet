@@ -121,10 +121,10 @@ The link trains at 2.5 GT/s and Recovery.Speed takes it to 5.0 GT/s, the highest
 
 ### `-Gen 3`
 
-The EP is built with `GEN=3`, a 32-bit PIPE and a 128-bit user port; the test app stays 64 bits wide behind width adapters. The run makes the same checks as at Gen2, with both ends in L0 at 8.0 GT/s. **It fails today, and is expected to:** the RP asks for 8.0 GT/s with EQ TS2s, Rivet does not take them, and it stays in Recovery.RcvrCfg until it times out:
+The EP is built with `GEN=3`, a 32-bit PIPE and a 128-bit user port; the test app stays 64 bits wide behind width adapters. The run makes the same checks as at Gen2, with both ends in L0 at 8.0 GT/s. **It fails today, and is expected to:** both ends change to 8.0 GT/s, but Rivet does not use the standard ordered sets there yet. It stays in Recovery.Equalization, and the RP falls back and returns to Detect:
 
 ```text
-TIMEOUT in EP Recovery.RcvrCfg at rate 1, target Gen3 (RP Recovery.Equalization.1 at speed 3)
+TIMEOUT - RP back to Detect (EP Recovery.Equalization.0 at rate 3, target Gen3)
 ```
 
 The fixes are planned in [docs/design/2026-12-23-gen3-link-plan.md](../../../docs/design/2026-12-23-gen3-link-plan.md). The traffic part has not run at Gen3 yet.

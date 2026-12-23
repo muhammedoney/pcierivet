@@ -63,6 +63,10 @@ module rivet_mac_os_rx #(
   output logic [7:0]         rx_train_ctrl_o,
   output logic [7:0]         rx_eq_ctrl_o,
   output logic [7:0]         rx_eq_data_o,
+  // Transmitter Preset of the last EQ TS2 at 2.5 or 5.0 GT/s, per lane. Not
+  // valid once a standard TS2 follows. capture_clr_i keeps it.
+  output logic [LANES-1:0]   rx_eq_preset_vld_o,
+  output logic [4*LANES-1:0] rx_eq_preset_o,
   output logic               rx_lane_num_changed_o,
 
   output logic [LANES-1:0]   polarity_inverted_o,
@@ -197,6 +201,8 @@ module rivet_mac_os_rx #(
   logic [7:0]       dcap_train    [LANES];
   logic [7:0]       dcap_eq_ctrl  [LANES];
   logic [7:0]       dcap_eq_data  [LANES];
+  logic [LANES-1:0] det_eq;                 // EQ TS1 or EQ TS2 at 8b/10b
+  logic [3:0]       dcap_preset   [LANES];
 
   always_comb begin
     det_ts1_pad  = '0;
@@ -218,6 +224,8 @@ module rivet_mac_os_rx #(
       dcap_train[l]    = '0;
       dcap_eq_ctrl[l]  = '0;
       dcap_eq_data[l]  = '0;
+      det_eq[l]        = 1'b0;
+      dcap_preset[l]   = '0;
 
       if (rivet_pkg::rivet_pipe_block_rate(rate_i) && sym_valid_i[l] && os_block_i[l] &&
           !block_start_i[l] &&
@@ -267,6 +275,8 @@ module rivet_mac_os_rx #(
         logic com_ok, link_pad, lane_pad;
         logic is_ts1, is_ts2;
         logic id_cut;
+        logic [8:0] sym6;
+        logic sym6_eq;
 
         all_valid  = 1'b1;
         id_ts1     = 1'b1;
@@ -287,8 +297,15 @@ module rivet_mac_os_rx #(
         link_pad = win_q[l][a + 14][8] && (win_q[l][a + 14][7:0] == RIVET_SYM_PAD);
         lane_pad = win_q[l][a + 13][8] && (win_q[l][a + 13][7:0] == RIVET_SYM_PAD);
 
-        // Symbols 6..15 carry the TS identifier (or its complement).
-        for (int unsigned j = 6; j < RIVET_TS_LEN; j++) begin
+        // Symbols 6..15 carry the TS identifier (or its complement). Symbol 6 of
+        // an EQ TS1 or EQ TS2 holds {1, preset[3:0], hint[2:0]} instead.
+        sym6    = win_q[l][a + RIVET_TS_LEN - 1 - 6][8:0];
+        sym6_eq = !sym6[8] && sym6[7];
+        if (sym6 != {1'b0, RIVET_SYM_TS1_ID_INV})             id_ts1_inv = 1'b0;
+        if (sym6 != {1'b0, RIVET_SYM_TS2_ID_INV})             id_ts2_inv = 1'b0;
+        if ((sym6 != {1'b0, RIVET_SYM_TS1_ID}) && !sym6_eq)   id_ts1     = 1'b0;
+        if ((sym6 != {1'b0, RIVET_SYM_TS2_ID}) && !sym6_eq)   id_ts2     = 1'b0;
+        for (int unsigned j = 7; j < RIVET_TS_LEN; j++) begin
           if (win_q[l][a + RIVET_TS_LEN - 1 - j][8]) begin
             id_ts1     = 1'b0;
             id_ts2     = 1'b0;
@@ -305,7 +322,8 @@ module rivet_mac_os_rx #(
         // Symbols 6..14 a TS identifier and symbol 15 a K symbol: the TS was
         // cut short (15 symbols) by the next ordered set. It is no TS, and it
         // ends the run of consecutive TSs (4.2.4.1).
-        for (int unsigned j = 6; j < RIVET_TS_LEN - 1; j++) begin
+        id_cut = (sym6 == {1'b0, RIVET_SYM_TS1_ID}) || (sym6 == {1'b0, RIVET_SYM_TS2_ID}) || sym6_eq;
+        for (int unsigned j = 7; j < RIVET_TS_LEN - 1; j++) begin
           if (win_q[l][a + RIVET_TS_LEN - 1 - j][8] ||
               ((win_q[l][a + RIVET_TS_LEN - 1 - j][7:0] != RIVET_SYM_TS1_ID) &&
                (win_q[l][a + RIVET_TS_LEN - 1 - j][7:0] != RIVET_SYM_TS2_ID) &&
@@ -329,6 +347,8 @@ module rivet_mac_os_rx #(
             dcap_rate_id[l]  = win_q[l][a + 11][7:0];
             dcap_train[l]    = win_q[l][a + 10][7:0];
             if (id_ts1_inv || id_ts2_inv) det_inverted[l] = 1'b1;
+            det_eq[l]        = sym6_eq && !id_ts1_inv && !id_ts2_inv;
+            dcap_preset[l]   = sym6[6:3];
 
             if (is_ts1) begin
               if (link_pad && lane_pad)        det_ts1_pad[l]  = 1'b1;
@@ -360,6 +380,8 @@ module rivet_mac_os_rx #(
   logic [7:0]       cap_train    [LANES];
   logic [7:0]       cap_eq_ctrl  [LANES];
   logic [7:0]       cap_eq_data  [LANES];
+  logic [LANES-1:0] hit_eq;
+  logic [3:0]       cap_preset   [LANES];
 
   always_ff @(posedge pclk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -371,6 +393,7 @@ module rivet_mac_os_rx #(
       hit_any_ts   <= '0;
       hit_ts_cut   <= '0;
       hit_inverted <= '0;
+      hit_eq       <= '0;
       hit_idle     <= '0;
       hit_k        <= '0;
       sym_valid_q  <= '0;
@@ -382,6 +405,7 @@ module rivet_mac_os_rx #(
         cap_train[l]    <= '0;
         cap_eq_ctrl[l]  <= '0;
         cap_eq_data[l]  <= '0;
+        cap_preset[l]   <= '0;
       end
     end else begin
       hit_ts1_pad  <= capture_clr_i ? '0 : det_ts1_pad;
@@ -392,6 +416,7 @@ module rivet_mac_os_rx #(
       hit_any_ts   <= capture_clr_i ? '0 : det_any_ts;
       hit_ts_cut   <= capture_clr_i ? '0 : det_ts_cut;
       hit_inverted <= capture_clr_i ? '0 : det_inverted;
+      hit_eq       <= capture_clr_i ? '0 : det_eq;
       hit_idle     <= capture_clr_i ? '0 : det_idle;
       hit_k        <= capture_clr_i ? '0 : det_k;
       sym_valid_q  <= capture_clr_i ? '0 : sym_valid_i;
@@ -403,6 +428,7 @@ module rivet_mac_os_rx #(
         cap_train[l]    <= dcap_train[l];
         cap_eq_ctrl[l]  <= dcap_eq_ctrl[l];
         cap_eq_data[l]  <= dcap_eq_data[l];
+        cap_preset[l]   <= dcap_preset[l];
       end
     end
   end
@@ -596,6 +622,23 @@ module rivet_mac_os_rx #(
     end
   end
 
+  // Presets for 8.0 GT/s, from the TS2s of Recovery.RcvrCfg at 2.5 or 5.0 GT/s
+  // (4.2.6.4.4). The TS2s of Configuration are standard and clear them.
+  logic [LANES-1:0] preset_vld_q;
+  always_ff @(posedge pclk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      preset_vld_q   <= '0;
+      rx_eq_preset_o <= '0;
+    end else if (!rivet_pkg::rivet_pipe_block_rate(rate_i)) begin
+      for (int unsigned l = 0; l < LANES; l++) begin
+        if (hit_ts2_cfg[l]) begin
+          preset_vld_q[l] <= hit_eq[l];
+          if (hit_eq[l]) rx_eq_preset_o[4*l +: 4] <= cap_preset[l];
+        end
+      end
+    end
+  end
+
   // ---------------------------------------------------------------------------
   // Reductions over enabled lanes
   // ---------------------------------------------------------------------------
@@ -677,6 +720,7 @@ module rivet_mac_os_rx #(
   assign rx_train_ctrl_o     = train_q;
   assign rx_eq_ctrl_o        = eq_ctrl_q;
   assign rx_eq_data_o        = eq_data_q;
+  assign rx_eq_preset_vld_o  = preset_vld_q;
   assign polarity_inverted_o = inverted_q;
   assign deskew_done_o       = (LANES == 1) ? 1'b1 : deskew_q;
 

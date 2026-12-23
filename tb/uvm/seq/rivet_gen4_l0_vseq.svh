@@ -1,6 +1,6 @@
 // Copyright 2026 Rivet contributors
 // SPDX-License-Identifier: Apache-2.0
-// L0 @ Gen1 → L0 @ Gen2 → EQ → L0 @ 8 GT/s → EQ → L0 @ 16 GT/s.
+// L0 @ Gen1 → Recovery.Speed → EQ → L0 @ 8 GT/s → EQ → L0 @ 16 GT/s.
 
 class rivet_gen4_l0_vseq extends uvm_sequence;
   `uvm_object_utils(rivet_gen4_l0_vseq)
@@ -15,30 +15,6 @@ class rivet_gen4_l0_vseq extends uvm_sequence;
   function new(string name = "rivet_gen4_l0_vseq");
     super.new(name);
   endfunction
-
-  task automatic wait_l0(input logic [2:0] exp_rate, input string tag, output bit ok);
-    int unsigned cyc;
-    logic [5:0]  prev;
-    ok   = 1'b0;
-    prev = status_vif.cfg_ltssm_state;
-    for (cyc = 0; cyc < recovery_watch; cyc++) begin
-      @(posedge status_vif.pclk);
-      if (status_vif.cfg_ltssm_state !== prev) begin
-        `uvm_info(get_type_name(),
-                  $sformatf("%s LTSSM 0x%02h -> 0x%02h rate=%0d @%0d",
-                            tag, prev, status_vif.cfg_ltssm_state,
-                            status_vif.pipe_rate, cyc), UVM_LOW)
-        prev = status_vif.cfg_ltssm_state;
-      end
-      if ((status_vif.cfg_ltssm_state == 6'h10) && status_vif.link_up &&
-          (status_vif.pipe_rate == exp_rate)) begin
-        ok = 1'b1;
-        return;
-      end
-      if (status_vif.cfg_ltssm_state == 6'h00 && (cyc > 20))
-        `uvm_fatal(get_type_name(), $sformatf("%s returned to Detect.Quiet", tag))
-    end
-  endtask
 
   task automatic wait_eq_l0(
       input logic [2:0] exp_rate,
@@ -60,6 +36,9 @@ class rivet_gen4_l0_vseq extends uvm_sequence;
                             status_vif.pipe_rate, cyc), UVM_LOW)
         prev = status_vif.cfg_ltssm_state;
       end
+      // The change goes to the highest common rate, without a stop at 5.0 GT/s.
+      if (status_vif.pipe_rate == 3'd1)
+        `uvm_fatal(get_type_name(), "Rate went through 5.0 GT/s")
       if ((status_vif.cfg_ltssm_state >= 6'h28) &&
           (status_vif.cfg_ltssm_state <= 6'h2B))
         saw_eq = 1'b1;
@@ -105,13 +84,6 @@ class rivet_gen4_l0_vseq extends uvm_sequence;
       `uvm_fatal(get_type_name(),
                  $sformatf("Expected Gen1 train rate at first L0, got %0d",
                            status_vif.pipe_rate))
-
-    repeat (hold_l0_cycles) @(posedge status_vif.pclk);
-    uvm_config_db#(bit)::set(null, "*", "peer_recovery_fired", 1'b0);
-    uvm_config_db#(bit)::set(null, "*", "peer_recovery_go", 1'b1);
-    wait_l0(3'd1, "gen2", back);
-    if (!back)
-      `uvm_fatal(get_type_name(), "Did not return to L0 at Gen2 rate")
 
     repeat (hold_l0_cycles) @(posedge status_vif.pclk);
     uvm_config_db#(bit)::set(null, "*", "peer_recovery_fired", 1'b0);

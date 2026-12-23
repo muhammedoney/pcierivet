@@ -22,7 +22,7 @@
 - It checks L0 at 8.0 GT/s on both ends, that the link stays there, and then traffic.
 - **Done when** it runs and fails for the known reason: Rivet stays in Recovery.RcvrCfg.
 
-### Task 2: speed change from 2.5 GT/s
+### Task 2: speed change from 2.5 GT/s (done)
 
 - Cause: a Root Port that wants 8.0 GT/s sends EQ TS2s, with a preset in symbol 6 (AMD sends `A0`). `rivet_mac_os_rx` accepts a TS only if symbols 6 to 15 all hold the identifier, so it drops them.
 - Accept EQ TS1 and EQ TS2 at 2.5 and 5.0 GT/s and keep the preset.
@@ -49,6 +49,8 @@
 
 - Standard fields in TS1 symbols 6 to 9: phase, preset, FS and LF or coefficients, parity. The present format is not the standard one.
 - Endpoint side of phases 0 to 3. Phase 2 asks for no change, phase 3 applies what the Root Port asks for through the PHY's equalization ports.
+- Start from the presets of the EQ TS2s (`rx_eq_preset` of `rivet_mac_os_rx`).
+- If equalization or Recovery.RcvrLock at 8.0 GT/s times out, go back to 2.5 GT/s through Recovery.Speed, not to Detect. The equalization timeouts are 24 ms for every phase and are not scaled in simulation today.
 - **Done when** AMD's model goes through equalization to L0 at 8.0 GT/s.
 
 ### Task 6: data stream at x1 and x2
