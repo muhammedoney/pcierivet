@@ -271,14 +271,22 @@ the loop stays honest against a real Root Port.
 
 `rivet_mac_os_tx` sends EDS before each SKP set and before it leaves L0. `rivet_mac_rx_blk` checks each token. On a framing error it drops what follows up to the next ordered set and the LTSSM goes to Recovery.
 
-**Not verified against a real partner.** The packet framing follows the standard, but Gen3 and Gen4 still differ from it in these ways, so do not expect a link with other silicon yet:
+The token equations match AMD's PCIe block: every STP token its Gen3 Root Port model sent in a recorded run has the length parity and FCRC that `rivet_stp_token` computes.
 
-- The SKP set has no SKP_END symbol and is not sent every 370 to 375 blocks.
-- No SDS ordered set starts a data stream.
-- Symbols 8 to 15 of the training sets are zero, and every lane scrambles from the same seed.
-- `TxDataValid` does not pace 130 bits onto the PIPE.
-- At x1 and x2 a token must start on a DW boundary of the PIPE word.
-- The FCRC and parity equations were derived from public sources and checked against the known EDS value. Check them against the Base Specification.
+**No Gen3 or Gen4 link with other silicon yet.** Against AMD's Gen3 Root Port model, Rivet reaches L0 at 2.5 GT/s, then stays in Recovery.RcvrCfg when the Root Port changes to 8.0 GT/s. The recorded run also shows what else has to change:
+
+| Item | AMD Root Port at 8.0 GT/s | Rivet |
+|------|---------------------------|-------|
+| Speed change from 2.5 GT/s | Goes to Recovery.Speed | Stays in Recovery.RcvrCfg until it times out |
+| Sync header | `01` ordered set, `10` data | Swapped |
+| EIEOS | `00 FF` × 8, first block after a speed change; restarts the scramblers | Not sent |
+| SDS | `E1`, `55` × 15 before the data stream | Not sent |
+| TS symbols 10 to 15 | `4A` (TS1), 14 and 15 also balance DC | Zero |
+| SKP | `AA` × 12, `E1`, three bytes of LFSR state, every 364 or 365 blocks | No `E1`, different interval |
+| Scrambler seed | One per lane | The same on every lane |
+| `TxDataValid` | Paces 130 bits onto the PIPE | Not paced |
+
+At x1 and x2 a token must also start on a DW boundary of the PIPE word. The UVM partner has the same gaps as Rivet, so the Gen3 and Gen4 tests do not show them.
 
 ---
 

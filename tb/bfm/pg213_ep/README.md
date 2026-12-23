@@ -4,6 +4,8 @@ Vivado **UltraScale+ PCIe Integrated Block (PG213)** example with stock **Root P
 
 Local copy (gitignored): `third_party/xilinx_ip/pcie4_uscale_plus_0_ex/` — refresh via `.\scripts\sync_xilinx_examples.ps1`.
 
+`scripts/gen_pg213_speed.tcl` generates the same example at 8.0 GT/s (`gen3`) and 16.0 GT/s (`gen4`), x4, with Questa scripts, under `$HOME/vivado` or `RIVET_VIVADO_OUT`. Both stock examples train and pass their link checks. They are not connected to the Rivet bench below, which runs at Gen1; see [docs/mac.md](../../../docs/mac.md#data-stream-at-80-and-160-gts) for what Rivet needs first.
+
 ## Topology
 
 ### Stock (`-Dut stock`)
