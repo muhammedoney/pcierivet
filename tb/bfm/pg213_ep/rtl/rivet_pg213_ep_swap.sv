@@ -3,8 +3,7 @@
 //
 // Pin-compatible swap for xilinx_pcie4_uscale_ep: serial EP = rivet_pcie_ctrl + PG239.
 // Used by rivet_pg213_board (PG213 RP + usrapp Class A/C/D).
-// GEN=2 soft ctrl; Speed Change off so TS advertises Gen1 toward Gen1-capped RP
-// (negotiated Gen2 Speed = UVM smoke_recovery_speed_gen2_x4).
+// GEN=2 soft ctrl. SPEED_CHANGE_EN=0 keeps the link at 2.5 GT/s (board Gen1 run).
 
 `timescale 1ps/1ps
 
@@ -12,7 +11,8 @@ module rivet_pg213_ep_swap #(
   // Soft-port max width (PIPE/ctrl). PG239 pcie_phy_0 is fixed ×4 — keep 4 here.
   // Narrower negotiated width comes from the RP partner (board LINK_WIDTH).
   parameter [4:0] PL_LINK_CAP_MAX_LINK_WIDTH = 4,
-  parameter       C_DATA_WIDTH               = 64
+  parameter       C_DATA_WIDTH               = 64,
+  parameter bit   SPEED_CHANGE_EN            = 1'b1
 ) (
   output [(PL_LINK_CAP_MAX_LINK_WIDTH-1):0] pci_exp_txp,
   output [(PL_LINK_CAP_MAX_LINK_WIDTH-1):0] pci_exp_txn,
@@ -49,11 +49,10 @@ module rivet_pg213_ep_swap #(
   logic        link_up;
   logic [5:0]  cfg_ltssm_state;
 
-  // Gen2 soft ctrl; Speed Change disabled for PG213 RP Gen1-negotiated BFM.
   rivet_pg239_ep #(
     .MODE            (0),
     .GEN             (2),
-    .SPEED_CHANGE_EN (1'b0),
+    .SPEED_CHANGE_EN (SPEED_CHANGE_EN),
     .LANES           (PL_LINK_CAP_MAX_LINK_WIDTH)
   ) u_rivet_ep (
     .sys_clk_p       (sys_clk_p),

@@ -15,7 +15,7 @@
 else if (testname == "rivet_board_test0")
 begin
   // Enumerate, write and read back one DW of BAR0 memory (32-bit, 64 KiB),
-  // then read the debug page ID at BAR0 + 0x8000.
+  // then read the debug page ID and LINK registers at BAR0 + 0x8000, 0x800C.
   board.RP.tx_usrapp.TSK_SIMULATION_TIMEOUT(10050);
   board.RP.tx_usrapp.TSK_SYSTEM_INITIALIZATION;
   board.RP.tx_usrapp.TSK_BAR_INIT;
@@ -71,6 +71,25 @@ begin
                $realtime, board.RP.tx_usrapp.P_READ_DATA);
     end else
       $display("[%t] : Rivet PASS --- debug ID %x", $realtime,
+               board.RP.tx_usrapp.P_READ_DATA);
+    board.RP.tx_usrapp.TSK_TX_CLK_EAT(10);
+    board.RP.tx_usrapp.DEFAULT_TAG = board.RP.tx_usrapp.DEFAULT_TAG + 1;
+
+    board.RP.tx_usrapp.P_READ_DATA = 32'hffff_ffff;
+    fork
+      board.RP.tx_usrapp.TSK_TX_MEMORY_READ_32(board.RP.tx_usrapp.DEFAULT_TAG,
+          board.RP.tx_usrapp.DEFAULT_TC, 11'd1,
+          board.RP.tx_usrapp.BAR_INIT_P_BAR[0][31:0] + 32'h800C,
+          4'h0, 4'hF);
+      board.RP.tx_usrapp.TSK_WAIT_FOR_READ_DATA;
+    join
+    // [11:9] PIPE rate 1 (5.0 GT/s), [8] link up, [5:0] LTSSM L0
+    if (board.RP.tx_usrapp.P_READ_DATA != 32'h0000_0310) begin
+      testError = 1'b1;
+      $display("[%t] : Rivet FAIL --- LINK %x, expected 00000310 (L0 at 5.0 GT/s)",
+               $realtime, board.RP.tx_usrapp.P_READ_DATA);
+    end else
+      $display("[%t] : Rivet PASS --- LINK %x (L0 at 5.0 GT/s)", $realtime,
                board.RP.tx_usrapp.P_READ_DATA);
   end
 

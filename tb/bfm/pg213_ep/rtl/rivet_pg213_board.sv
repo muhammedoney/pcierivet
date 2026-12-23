@@ -9,7 +9,9 @@
 // LINK_WIDTH are driven to Electrical Idle on both RX sides so Detect
 // narrows to LINK_WIDTH (×4 is the full cross-connect; ×2/×1 are a subset).
 // RIVET_BFM_LANE_REVERSE swaps the live pairs (×4: 0↔3,1↔2; ×2: 0↔1).
-// Negotiated Gen1 (RP speed cap 1); EP ctrl GEN=2 with SPEED_CHANGE_EN=0.
+// The link trains at 2.5 GT/s and changes to 5.0 GT/s; the tests start after
+// that. RIVET_BFM_GEN1 caps the RP at 2.5 GT/s and turns the EP's Speed Change
+// off.
 
 `timescale 1ps/1ps
 
@@ -26,6 +28,11 @@ module board;
 `else
   localparam bit LANE_REVERSE = 1'b0;
 `endif
+`ifdef RIVET_BFM_GEN1
+  localparam int unsigned LINK_GEN = 1;
+`else
+  localparam int unsigned LINK_GEN = 2;
+`endif
   localparam int unsigned PHY_WIDTH          = 4; // PG239 pcie_phy_0 fixed ×4
   localparam int unsigned REF_CLK_HALF_CYCLE = 5000; // ps → 100 MHz (sys_clk_gen is 1ps)
 
@@ -36,8 +43,8 @@ module board;
       $fatal(1, "board LINK_WIDTH (%0d) > PHY_WIDTH (%0d)", LINK_WIDTH, PHY_WIDTH);
     if (LANE_REVERSE && (LINK_WIDTH < 2))
       $fatal(1, "lane reverse needs LINK_WIDTH 2 or 4");
-    $display("[%t] : BFM LINK_WIDTH=x%0d reverse=%0b (EP PHY=x%0d Gen1-negotiated)",
-             $realtime, LINK_WIDTH, LANE_REVERSE, PHY_WIDTH);
+    $display("[%t] : BFM LINK_WIDTH=x%0d reverse=%0b Gen%0d (EP PHY=x%0d)",
+             $realtime, LINK_WIDTH, LANE_REVERSE, LINK_GEN, PHY_WIDTH);
   end
 
   logic sys_rst_n;
@@ -91,6 +98,8 @@ module board;
   logic        classes_done  = 1'b0;
   logic        classes_ok    = 1'b0;
   logic        class_b_pass;
+  // L0 at the target speed. From here on the link must stay in L0.
+  logic        speed_settled = 1'b0;
   int unsigned tlp_n, cpl_n;
   int unsigned perf_rq_accept, perf_rq_stall, perf_rc_accept;
   int unsigned perf_cq_accept, perf_cc_accept;
@@ -189,7 +198,8 @@ module board;
   // Rivet EP+PG239 — always ×4 soft/PHY port
   rivet_pg213_ep_swap #(
     .PL_LINK_CAP_MAX_LINK_WIDTH (5'(PHY_WIDTH)),
-    .C_DATA_WIDTH               (64)
+    .C_DATA_WIDTH               (64),
+    .SPEED_CHANGE_EN            (LINK_GEN >= 2)
   ) EP (
     .pci_exp_txp   (ep_pci_exp_txp),
     .pci_exp_txn   (ep_pci_exp_txn),
@@ -216,7 +226,7 @@ module board;
   // Stock PG213 Root Port model. Serial shell stays ×4 (same as the
   // passing full-width run). LINK_WIDTH is the number of live pairs above.
   xilinx_pcie4_uscale_rp #(
-    .PL_LINK_CAP_MAX_LINK_SPEED (1), // Gen1 negotiated; EP ctrl is GEN=2 (Speed change = UVM)
+    .PL_LINK_CAP_MAX_LINK_SPEED (LINK_GEN), // 1: 2.5 GT/s, 2: 5.0 GT/s
     .PL_LINK_CAP_MAX_LINK_WIDTH (5'(PHY_WIDTH)),
     .PF0_DEV_CAP_MAX_PAYLOAD_SIZE (3'b011)
   ) RP (
@@ -237,6 +247,16 @@ module board;
 
     wait (ep_link_up === 1'b1);
     wait (RP.user_lnk_up === 1'b1);
+    fork
+      wait (speed_settled === 1'b1);
+      #(64'd500_000_000); // 500 us
+    join_any
+    disable fork;
+    if (speed_settled !== 1'b1) begin
+      $display("[%t] : SPEED FAIL — no L0 at Gen%0d (EP rate=%0d RP speed=%0d)", $realtime,
+               LINK_GEN, EP.u_rivet_ep.phy_rate_mac, RP.cfg_current_speed);
+      $finish;
+    end
     #10000;
     $display("[%t] : EP ltssm=%0h link_up=%0b | RP user_lnk_up=%0b",
              $realtime, ep_ltssm, ep_link_up, RP.user_lnk_up);
@@ -268,6 +288,12 @@ module board;
       end
       $display("[%t] : NLW PASS — Link Status NLW=%0d CLS=%0d",
                $realtime, nlw, link_dw[19:16]);
+      if (link_dw[19:16] != 4'(LINK_GEN)) begin
+        $display("[%t] : SPEED FAIL — Link Status CLS=%0d expect=%0d", $realtime,
+                 link_dw[19:16], LINK_GEN);
+        $finish;
+      end
+      $display("[%t] : SPEED PASS — both ends in L0 at Gen%0d", $realtime, LINK_GEN);
     end
     if (!width_ok) begin
       $display("[%t] : width MISMATCH — abort before Cfg/PIO", $realtime);
@@ -513,8 +539,8 @@ module board;
                $realtime, ok_wr, ok_rd, rd1);
       if (ok_wr && ok_rd && !EP.u_rivet_ep.bm_err) begin
         class_e_pass = 1'b1;
-        $display("[%t] : Class E PASS — EP MemWr+MemRd app over Gen1 link",
-                 $realtime);
+        $display("[%t] : Class E PASS — EP MemWr+MemRd app over Gen%0d link",
+                 $realtime, LINK_GEN);
       end else begin
         $display("[%t] : Class E FAIL — MemWr/MemRd app score", $realtime);
         class_e_pass = 1'b0;
@@ -542,9 +568,9 @@ module board;
   end
 
   // PG213 usrapp (LINK_CAP_MAX_LINK_SPEED>1 hardcoded) waits Recovery then L0
-  // before Type0 Cfg. Negotiated link is Gen1 (RP speed cap 1) so no natural
-  // Speed Recovery — synthesise 0x0B→0x10 without leaving RP stuck in Recovery.
-  initial begin
+  // before Type0 Cfg. At Gen2 the speed change does that. A Gen1 link has no
+  // Recovery, so show the program 0x0B→0x10 there.
+  if (LINK_GEN == 1) initial begin
     wait (RP.user_lnk_up === 1'b1);
     #10000;
     if (rp_ltssm == 6'h10) begin
@@ -594,7 +620,10 @@ module board;
       perf_cc_accept <= perf_cc_accept + 1;
   end
   always @(posedge EP.u_rivet_ep.pipe_clk_o) begin
-    if (RP.user_lnk_up && ep_link_up && (ep_ltssm != 6'h10))
+    if (RP.user_lnk_up && ep_link_up && (ep_ltssm == 6'h10) && (rp_ltssm == 6'h10) &&
+        (EP.u_rivet_ep.phy_rate_mac == LINK_GEN - 1) && (RP.cfg_current_speed == LINK_GEN - 1))
+      speed_settled <= 1'b1;
+    if (speed_settled && (ep_ltssm != 6'h10))
       stay_l0 <= 1'b0;
   end
   always @(posedge EP.u_rivet_ep.u_ctrl.dll_rx_valid) begin

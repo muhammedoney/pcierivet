@@ -409,8 +409,9 @@ if ($Step -eq "all" -or $Step -eq "simulate") {
     # An assertion or a simulator error, even if the test itself completed.
     $status = "FAIL"; $reason = "vsim error - see $log"
   } elseif (($text -match "Class A PASS") -and ($text -match "Rivet PASS --- debug ID") -and
+            ($text -match "Rivet PASS --- LINK") -and
             ($text -match "PASS - Test Completed Successfully")) {
-    $status = "PASS"; $reason = "Class A, BAR0 readback, debug ID"
+    $status = "PASS"; $reason = "Gen2 link, Class A, BAR0 readback, debug ID"
   } elseif ($text -match "Class A FAIL|Cfg Vendor/Device incomplete") {
     $status = "FAIL"; $reason = "Class A / Cfg incomplete"
   } elseif ($text -match "link training timeout|Config reached then back to Detect|TIMEOUT") {

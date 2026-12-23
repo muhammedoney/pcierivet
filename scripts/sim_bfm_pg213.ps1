@@ -12,6 +12,11 @@
 .PARAMETER Lanes
   Rivet DUT only: RP advertised / negotiated link width 1|2|4 (EP PHY stays x4).
 
+.PARAMETER Gen
+  Rivet DUT only: link speed. 2 (default) trains at 2.5 GT/s and changes to
+  5.0 GT/s before the tests; 1 stays at 2.5 GT/s. Each has its own work
+  directory, so the two can run side by side.
+
 .PARAMETER Reverse
   Rivet DUT only: swap the live serial pairs (x4: 0-3 and 1-2; x2: 0-1).
 #>
@@ -22,6 +27,8 @@ param(
   [string]$Dut = "stock",
   [ValidateSet(1, 2, 4)]
   [int]$Lanes = 4,
+  [ValidateSet(1, 2)]
+  [int]$Gen = 2,
   [switch]$Reverse,
   [switch]$Gui,
   [switch]$ResetRun
@@ -58,7 +65,7 @@ $Ex239   = $env:RIVET_PG239_EX
 $SimLib  = $env:RIVET_QUESTA_SIMLIB
 $Questa213 = Join-Path $Ex213 "questa"
 $BfmRoot = Join-Path $RepoRoot "tb\bfm\pg213_ep"
-$WorkDir = Join-Path $BfmRoot "work"
+$WorkDir = Join-Path $BfmRoot $(if ($Gen -eq 1) { "work_gen1" } else { "work" })
 
 function Fail([string]$Msg) { Write-Error $Msg; exit 1 }
 function Require-Path([string]$Path, [string]$Hint) {
@@ -197,7 +204,7 @@ Write-Host "Simlib   : $SimLib"
 Write-Host "Work     : $WorkDir"
 Write-Host "DUT      : rivet (PG213 RP + Rivet EP)"
 $RevTag = $(if ($Reverse) { "reversed" } else { "forward" })
-Write-Host "Lanes    : x$Lanes $RevTag (EP PHY fixed x4; Gen1-negotiated)"
+Write-Host "Lanes    : x$Lanes $RevTag Gen$Gen (EP PHY fixed x4)"
 
 function New-RivetCompileDo {
   $gtStatic = @(
@@ -369,7 +376,8 @@ function New-RivetCompileDo {
   [void]$sb.AppendLine("vlog -work xil_defaultlib \")
   [void]$sb.AppendLine(('"{0}/glbl.v"' -f $WorkUnix))
   [void]$sb.AppendLine("")
-  $revDef = $(if ($Reverse) { " +define+RIVET_BFM_LANE_REVERSE" } else { "" })
+  $revDef = $(if ($Reverse) { "+RIVET_BFM_LANE_REVERSE" } else { "" })
+  if ($Gen -eq 1) { $revDef += "+RIVET_BFM_GEN1" }
   # Header sits next to rivet_pkg.sv. vlog's cwd is tb/bfm/pg213_ep/work, so the
   # package directory is on +incdir as well as the including-file directory.
   [void]$sb.AppendLine(('vlog -work xil_defaultlib -sv -incr -mfcu "+incdir+{0}" "+incdir+{1}/rtl/pcie_ctrl" "+incdir+{1}/third_party/ref/common_cells/include" "+define+RIVET_BFM_LANES={2}{3}" \' -f $Imp213, $RepoUnix, $Lanes, $revDef))
@@ -435,7 +443,7 @@ if ($Step -eq "all" -or $Step -eq "simulate") {
     $text = Get-Content $log -Raw
     # A Xilinx test-app timeout or any failed class fails the run, even when
     # earlier classes passed.
-    if ($text -match "TIMEOUT ERROR|Class [A-E] FAIL") {
+    if ($text -match "TIMEOUT ERROR|SPEED FAIL|Class [A-E] FAIL") {
       Write-Host ""
       Write-Host "FAIL: PG213 RP + Rivet EP - timeout or failed class, see $log"
       exit 1
@@ -460,11 +468,11 @@ if ($Step -eq "all" -or $Step -eq "simulate") {
         exit 1
       }
       if ($text -match "Class E PASS") {
-        Write-Host "PASS: PG213 RP + Rivet EP Class A+C+E (Gen1 x$Lanes $RevTag)"
+        Write-Host "PASS: PG213 RP + Rivet EP Class A+C+E (Gen$Gen x$Lanes $RevTag)"
       } elseif ($text -match "Class C PASS") {
-        Write-Host "PASS: PG213 RP + Rivet EP Class A+C (Gen1 x$Lanes)"
+        Write-Host "PASS: PG213 RP + Rivet EP Class A+C (Gen$Gen x$Lanes)"
       } else {
-        Write-Host "PASS: PG213 RP + Rivet EP PIO 1DW (Gen1 x$Lanes)"
+        Write-Host "PASS: PG213 RP + Rivet EP PIO 1DW (Gen$Gen x$Lanes)"
       }
       exit 0
     }

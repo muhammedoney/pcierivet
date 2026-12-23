@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // VCU118 Endpoint top for post-impl functional BFM. Same pins as
-// rivet_vcu118_ep. Scaled LTSSM timers and Speed Change off so Questa can
-// finish against a Gen1-capped PG213 Root Port. No ILA. Lab bitstream defaults stay
-// on rivet_vcu118_ep (SCALE=1, SPEED_CHANGE_EN=1).
+// rivet_vcu118_ep. Scaled LTSSM timers, so Questa can finish. No ILA. Lab
+// bitstream defaults stay on rivet_vcu118_ep (SCALE=1).
 //
 // Mapped fabric is FPGA-like. GTY stays on the PG239 behavioral IP model.
 
@@ -28,7 +27,7 @@ module rivet_vcu118_ep_bfm (
   rivet_vcu118_ep #(
     .GEN               (2),
     .PHY_RATE_W        (2),
-    .SPEED_CHANGE_EN   (1'b0),
+    .SPEED_CHANGE_EN   (1'b1),
     .LTSSM_TIMER_SCALE (500),
     .N_TS1_POLLING     (32),
     .ILA_EN            (1'b0)   // no ila_link IP in the funcsim project

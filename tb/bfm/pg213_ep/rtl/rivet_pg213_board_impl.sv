@@ -5,10 +5,11 @@
 // Module name MUST be `board` and RP instance `RP` — usrapp uses board.RP.*.
 //
 // EP is the post-route functional netlist of rivet_vcu118_ep_bfm (scaled
-// LTSSM, SPEED_CHANGE_EN=0). PHY/GTY come from the PG239 sim model, not SDF.
+// LTSSM). The link trains at 2.5 GT/s and changes to 5.0 GT/s before the test
+// starts, as on a Gen2 host. PHY/GTY come from the PG239 sim model, not SDF.
 // Class C/D/E WAIVE: the FPGA shell ties RQ idle. Class A is RP Cfg + BAR0 PIO.
 // The Root Port runs rivet_board_test0 from tests.vh in this directory: BAR0
-// write and readback, then the debug page ID at BAR0 + 0x8000.
+// write and readback, then the debug page ID and LINK registers (0x8000, 0x800C).
 
 `timescale 1ps/1ps
 
@@ -42,6 +43,8 @@ module board;
   wire  [5:0] rp_ltssm     = RP.pcie_4_0_rport.cfg_ltssm_state;
 
   logic saw_tlp, saw_cpl, stay_l0, saw_memwr, saw_pio;
+  // L0 at 5.0 GT/s. From here on the link must stay in L0.
+  logic speed_settled = 1'b0;
 
   function automatic string ltssm_name(input logic [5:0] s);
     case (s)
@@ -105,7 +108,7 @@ module board;
   );
 
   xilinx_pcie4_uscale_rp #(
-    .PL_LINK_CAP_MAX_LINK_SPEED (1),
+    .PL_LINK_CAP_MAX_LINK_SPEED (2), // 5.0 GT/s
     .PL_LINK_CAP_MAX_LINK_WIDTH (5'(PHY_WIDTH)),
     .PF0_DEV_CAP_MAX_PAYLOAD_SIZE (3'b011)
   ) RP (
@@ -137,6 +140,16 @@ module board;
 
     wait (ep_link_up === 1'b1);
     wait (RP.user_lnk_up === 1'b1);
+    fork
+      wait (speed_settled === 1'b1);
+      #(64'd500_000_000); // 500 us
+    join_any
+    disable fork;
+    if (speed_settled !== 1'b1) begin
+      $display("[%t] : Rivet FAIL --- no L0 at 5.0 GT/s (RP speed=%0d)", $realtime,
+               RP.cfg_current_speed);
+      $finish;
+    end
     #10000;
     $display("[%t] : EP ltssm=%0h(%s) link_up=%0b | RP user_lnk_up=%0b",
              $realtime, ep_ltssm, ltssm_name(ep_ltssm), ep_link_up, RP.user_lnk_up);
@@ -188,20 +201,6 @@ module board;
   end
 
   initial begin
-    wait (RP.user_lnk_up === 1'b1);
-    #10000;
-    if (rp_ltssm == 6'h10) begin
-      $display("[%t] : unblock usrapp — force RP cfg_ltssm 0x0B then 0x10",
-               $realtime);
-      force RP.pcie_4_0_rport.cfg_ltssm_state = 6'h0B;
-      #2000;
-      force RP.pcie_4_0_rport.cfg_ltssm_state = 6'h10;
-      #2000;
-      release RP.pcie_4_0_rport.cfg_ltssm_state;
-    end
-  end
-
-  initial begin
     saw_tlp   = 1'b0;
     saw_cpl   = 1'b0;
     stay_l0   = 1'b1;
@@ -210,7 +209,10 @@ module board;
   end
 
   always @(posedge rp_sys_clk_p) begin
-    if (RP.user_lnk_up && ep_link_up && (ep_ltssm != 6'h10) && (ep_ltssm != 6'h00))
+    if (RP.user_lnk_up && ep_link_up && (ep_ltssm == 6'h10) && (rp_ltssm == 6'h10) &&
+        (RP.cfg_current_speed == 2'd1))
+      speed_settled <= 1'b1;
+    if (speed_settled && (ep_ltssm != 6'h10))
       stay_l0 <= 1'b0;
   end
 

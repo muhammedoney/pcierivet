@@ -70,6 +70,7 @@ third_party/xilinx_ip/**
 # PG239 / PG213 BFM local work (logs, questa_lib, generated compile.do)
 tb/bfm/pg239_phy/work/
 tb/bfm/pg213_ep/work/
+tb/bfm/pg213_ep/work_gen1/
 # Local reference: ignore top-level clones by default; allow tracked submodules
 third_party/ref/*
 !third_party/ref/README.md

@@ -4,7 +4,7 @@ Vivado **UltraScale+ PCIe Integrated Block (PG213)** example with stock **Root P
 
 Local copy (gitignored): `third_party/xilinx_ip/pcie4_uscale_plus_0_ex/` — refresh via `.\scripts\sync_xilinx_examples.ps1`.
 
-`scripts/gen_pg213_speed.tcl` generates the same example at 8.0 GT/s (`gen3`) and 16.0 GT/s (`gen4`), x4, with Questa scripts, under `$HOME/vivado` or `RIVET_VIVADO_OUT`. Both stock examples train and pass their link checks. They are not connected to the Rivet bench below, which runs at Gen1; see [docs/mac.md](../../../docs/mac.md#data-stream-at-80-and-160-gts) for what Rivet needs first.
+`scripts/gen_pg213_speed.tcl` generates the same example at 8.0 GT/s (`gen3`) and 16.0 GT/s (`gen4`), x4, with Questa scripts, under `$HOME/vivado` or `RIVET_VIVADO_OUT`. Both stock examples train and pass their link checks. They are not connected to the Rivet bench below, which runs at Gen2; see [docs/mac.md](../../../docs/mac.md#data-stream-at-80-and-160-gts) for what Rivet needs first.
 
 ## Topology
 
@@ -57,22 +57,23 @@ $env:RIVET_QUESTA_SIMLIB = "...\compile_simlib\questa"
 
 ```powershell
 .\scripts\sim_bfm_pg213.ps1 -Dut rivet
-.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Lanes 1   # Gen1 x1
-.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Lanes 2   # Gen1 x2
-.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Lanes 4   # Gen1 x4 (default)
+.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Lanes 1   # x1
+.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Lanes 2   # x2
+.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Lanes 4   # x4 (default)
 .\scripts\sim_bfm_pg213.ps1 -Dut rivet -Lanes 4 -Reverse   # pairs 0-3 and 1-2
 .\scripts\sim_bfm_pg213.ps1 -Dut rivet -Lanes 2 -Reverse   # pairs 0-1 swapped
+.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Gen 1     # stay at 2.5 GT/s (default: change to 5.0 GT/s)
 # stepwise:
 .\scripts\sim_bfm_pg213.ps1 -Dut rivet -Step compile
 .\scripts\sim_bfm_pg213.ps1 -Dut rivet -Step elaborate
 .\scripts\sim_bfm_pg213.ps1 -Dut rivet -Step simulate
 ```
 
-Work dir: `tb/bfm/pg213_ep/work/`.
+Work dir: `tb/bfm/pg213_ep/work/`, or `work_gen1/` with `-Gen 1`.
 
 | Token in `simulate.log` | Script result |
 |-------------------------|---------------|
-| `Class A+C+E` / `Class E PASS` | PASS (Gen1 ×N + MemWr/MemRd app) |
+| `Class A+C+E` / `Class E PASS` | PASS (Gen2 or Gen1 ×N + MemWr/MemRd app) |
 | `Test FAIL ---` / `Rivet FAIL` / `FAIL - Test FAILED` | FAIL (Root Port read-back check) |
 | `Class A PASS` / `Class A+C` / `PIO 1DW` | PASS (BAR0 Mem32; Class C = EP RQ MemWr) |
 | `Class A FAIL` / `PIO 1DW incomplete` | FAIL |
@@ -81,7 +82,7 @@ Work dir: `tb/bfm/pg213_ep/work/`.
 
 A PASS also needs `PASS - Test Completed Successfully` from the Root Port test
 program. `TEST FAIL` in capitals is the example's system check against its own
-endpoint's Max Link Speed and Device ID; Rivet differs, so it is expected.
+endpoint's Device ID, and at `-Gen 1` its Max Link Speed; Rivet differs, so it is expected.
 
 ## Traffic classes (Questa RC↔EP apps)
 
@@ -97,23 +98,23 @@ Lane matrix (`-Lanes 1|2|4`): both the PG213 RP shell and the EP PG239 PHY stay 
 `LINK_WIDTH` is how many serial pairs are cross-connected. Pairs above that are
 driven idle on both RX sides so Detect narrows. Packet bytes are striped across
 the enabled lanes only. After L0 the board checks `negotiated_width` and cfg
-Link Status **NLW**. Gen1-only (`RP` speed cap 1, EP `SPEED_CHANGE_EN=0`).
+Link Status **NLW**. It also checks the speed (`CLS`).
 
 `-Reverse` swaps the live pairs (×4: 0↔3 and 1↔2; ×2: 0↔1). The board requires `lane_reversed` before Cfg.
 
-| Lanes | Gen1 link + Class A+B+C+E (Questa BFM) |
-|-------|--------------------------------------|
-| ×4    | **PASS** — NLW + Class A+B+C+E |
-| ×4 reversed | **PASS** — `lane_reversed` + NLW=4 + Class A+B+C+E |
-| ×2    | **PASS** — NLW=2 + Class A+B+C+E |
-| ×2 reversed | **PASS** — `lane_reversed` + NLW=2 + Class A+B+C+E |
-| ×1    | **PASS** — NLW=1 + Class A+B+C+E |
+| Run (Class A+B+C+E) | Gen2 | Gen1 |
+|---|---|---|
+| ×4 | PASS | PASS |
+| ×4 reversed | not run | PASS |
+| ×2 | not run | PASS |
+| ×2 reversed | PASS | PASS |
+| ×1 | PASS | PASS |
 
 EP dual-role app: `rtl/rivet_ep_dual_app.sv` (CQ/CC completer + RQ/RC bus-master).
 
 ## Observed bring-up (Rivet DUT)
 
-L0 + InitFC + `dl_up` already proven. EP is **GEN=2** with `SPEED_CHANGE_EN=0` (TS rate ID Gen1) so the Gen1-capped RP stays stable; negotiated Gen2 / Recovery.Speed remains a UVM gate (`smoke_recovery_speed_gen2_x4`). After `user_lnk_up` the board forces RP `cfg_ltssm_state` **0x0B → 0x10** once so the PG213 usrapp Gen2 `wait(Recovery)` does not hang. Type 0 Cfg and BAR scan close. The Root Port runs `rivet_pio_classes_test0` (`rtl/tests.vh`): BAR0 writes of 1, 2 and 8 DW, every DW read back, and one 8-DW read. Class A passes on its first PIO Completion. Classes B to E (multi-DW CQ inject, EP RQ MemWr, EP MemRd) share the Root Port's `DATA_STORE` and read-data register, so the board starts them only after the test program's checks, and the program reports its verdict after them.
+The link trains at 2.5 GT/s, both ends advertise 5.0 GT/s, and Recovery.Speed takes it there. The board starts the tests once both ends are in L0 at 5.0 GT/s and checks that the link then stays in L0. With `-Gen 1` the RP is capped at 2.5 GT/s and the EP has `SPEED_CHANGE_EN=0`; the board then forces RP `cfg_ltssm_state` **0x0B → 0x10** once, because the test program waits for a Recovery that a Gen1 link does not have. Type 0 Cfg and BAR scan close. The Root Port runs `rivet_pio_classes_test0` (`rtl/tests.vh`): BAR0 writes of 1, 2 and 8 DW, every DW read back, and one 8-DW read. Class A passes on its first PIO Completion. Classes B to E (multi-DW CQ inject, EP RQ MemWr, EP MemRd) share the Root Port's `DATA_STORE` and read-data register, so the board starts them only after the test program's checks, and the program reports its verdict after them.
 
 ## Known gaps
 
@@ -121,7 +122,6 @@ L0 + InitFC + `dl_up` already proven. EP is **GEN=2** with `SPEED_CHANGE_EN=0` (
 |-----|--------|
 | Multi-DW write data | The RP model sends `DATA_STORE[3:0]` in every DW of a multi-DW write. The test checks burst length (the DW after each burst stays 0); distinct data per DW comes from the Class B CQ inject |
 | AXI width | RP usrapp expects wide AXI-ST; do not force 64-bit on RP |
-| Negotiated Gen2 on serial | EP GEN=2 but `SPEED_CHANGE_EN=0` + RP max Gen1; enable Speed Change after PG239 rate-change bring-up |
 | ×1 lane reverse | N/A (single pair). |
 
 ## Layout

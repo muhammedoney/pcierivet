@@ -95,7 +95,7 @@ Latest gate-level result (2026-12-23): 115 of 115 pass, the same tests as the RT
 
 `scripts\regr\run_gate.ps1` runs the routed VCU118 image as built by `fpga\vcu118\create_project.cmd bfm_funcsim` and `fpga\vcu118\export_funcsim.cmd` (Gen2 x4, 250 MHz PIPE clock). The PG239 PHY stays a black box in that netlist and the flow drops in its behavioral model. The funcsim XDC sets `DONT_TOUCH` on the PHY cell so its pins keep their RTL meaning. Without it, `opt_design` pushes inverters into the PHY netlist and the model sits in reset. The script refuses a netlist whose PHY has gained a synthesized `lopt` pin.
 
-The test, `rivet_board_test0` in `tb/bfm/pg213_ep/rtl/tests.vh`, runs after the bench's Class A check. It enumerates the endpoint, writes and reads back one DW of BAR0 (32-bit, 64 KiB), and reads the debug page ID at BAR0 + `0x8000`. The bench presses CPU_RESET (SW5) once at power-up, while PERST# is low. The debug page resets only from that button. In the RTL run its registers would otherwise stay X, while FPGA flops, and so the netlist, start at 0.
+The test, `rivet_board_test0` in `tb/bfm/pg213_ep/rtl/tests.vh`, runs after the bench's Class A check. It enumerates the endpoint, writes and reads back one DW of BAR0 (32-bit, 64 KiB), and reads the debug page ID at BAR0 + `0x8000` and the link register at `0x800C`. It starts once the link has changed from 2.5 to 5.0 GT/s, and the link register must show L0 at 5.0 GT/s. The bench presses CPU_RESET (SW5) once at power-up, while PERST# is low. The debug page resets only from that button. In the RTL run its registers would otherwise stay X, while FPGA flops, and so the netlist, start at 0.
 
 Latest result (2026-12-23, on the RTL of the strategy sweep below): post-route WNS +0.166 ns, WHS +0.011 ns. Link up to L0, Class A PASS, BAR0 readback `0f96c35a`, debug ID `52495654`, `PASS - Test Completed Successfully`. The Root Port's stock system check also prints two `TEST FAIL` lines: Max Link Speed and Device/Vendor ID. Both compare against the AMD sample endpoint's values, not Rivet's, so they are expected. Class C and D (endpoint-initiated requests) are waived because the lab shell has no bus-master application. UVM and the RTL PG213 flow cover them.
 
@@ -105,8 +105,6 @@ Differences between the simulated board top (`rivet_vcu118_ep_bfm`) and the lab 
 |---|---|---|---|
 | `LTSSM_TIMER_SCALE` | 500 | 1 | LTSSM timeouts run 500 times faster in simulation. The state sequence is the same, but a timer that is too short or too long in real time shows up only in the lab or in the UVM timer tests |
 | `N_TS1_POLLING` | 32 | 1024 | Polling.Active sends fewer TS1s before moving on. A link partner that needs the full 1024 is not exercised here |
-| `SPEED_CHANGE_EN` | 0 | 1 | No Gen1-to-Gen2 speed change on the board netlist. The speed change is covered at RTL (UVM Gen2 tests) but not on the routed image |
-| PG213 Root Port speed | Gen1 only | Gen2 host | The routed image is exercised at 2.5 GT/s only. Gen2 data rate on the real GT is first seen in the lab |
 | PHY | PG239 behavioral model | PG239 netlist and GTY | GT analog behavior, CDR lock, and the real reset sequence are not simulated |
 | `DONT_TOUCH` on the PHY cell | set | not set | The lab build may optimize across the PHY boundary. Function is the same; placement and timing differ slightly from the simulated build |
 | No SDF | functional only | real delays | Timing is covered by the post-route timing report, not by this simulation |
@@ -166,7 +164,7 @@ Latest result (2026-12-22): PASS. The controller leaves reset at 53.3 µs, more 
 | CQ↔CC | `.\scripts\sim_questa.ps1 smoke_tlp_cq_cc_gen2_x4 4` | PASS |
 | RQ↔RC | `.\scripts\sim_questa.ps1 smoke_tlp_rq_rc_gen2_x4 4` | PASS |
 | PG213 BAR0 PIO | `.\scripts\sim_bfm_pg213.ps1 -Dut rivet`: Root Port test `rivet_pio_classes_test0` writes 1, 2 and 8 DW, reads every DW back and reads 8 DW in one request | PASS |
-| PG213 Class A to E | same run: `Class A` to `Class E PASS`, then `PASS - Test Completed Successfully` | PASS |
+| PG213 Class A to E | same run, on a link that has changed to 5.0 GT/s (`-Gen 1` stays at 2.5 GT/s): `Class A` to `Class E PASS`, then `PASS - Test Completed Successfully` | PASS |
 | PG239 Stage-2 | `.\scripts\sim_bfm_pg239.ps1 -Dut rivet` → `Test Completed Successfully (Rivet+PG239 link_up)` | PASS |
 
 ```powershell
