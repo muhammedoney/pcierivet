@@ -3,6 +3,28 @@
 // Gen2 x4 performance sequences. Numbers come from rivet_perf_mon on the
 // AXI-ST and pcie_tfc_* ports. The window starts after L0 and FC settle.
 
+// Writes Max_Payload_Size in Device Control (DW 0x1E, bits 7:5).
+class rivet_cfg_mps_seq extends rivet_cfg_mgmt_rw_seq;
+  `uvm_object_utils(rivet_cfg_mps_seq)
+
+  bit [2:0] mps;
+
+  function new(string name = "rivet_cfg_mps_seq");
+    super.new(name);
+  endfunction
+
+  task body();
+    bit [31:0] dc;
+    do_read(10'h01E, dc);
+    do_write(10'h01E, {24'h0, mps, dc[4:0]}, 4'b0001);
+    do_read(10'h01E, dc);
+    if (dc[7:5] !== mps)
+      `uvm_error(get_type_name(),
+        $sformatf("Device Control Max_Payload_Size = %0d, wrote %0d", dc[7:5], mps))
+  endtask
+endclass : rivet_cfg_mps_seq
+
+
 class rivet_perf_vseq extends uvm_sequence;
   `uvm_object_utils(rivet_perf_vseq)
   `uvm_declare_p_sequencer(rivet_virtual_sequencer)
@@ -58,6 +80,19 @@ class rivet_perf_vseq extends uvm_sequence;
           $sformatf("Left L0 during FC settle (state=0x%02h)",
                     status_vif.cfg_ltssm_state))
     end
+  endtask
+
+  // Sets Max_Payload_Size to the smallest value that holds a dw payload. The
+  // replay timer limit follows it: with a TLP larger than Max_Payload_Size the
+  // timer can expire while that TLP is still being sent, and the replays that
+  // follow would be measured as lost throughput.
+  task set_mps(int unsigned dw);
+    rivet_cfg_mps_seq m;
+    m = rivet_cfg_mps_seq::type_id::create("cfg_mps");
+    m.mps = 3'd0;
+    while ((32 << m.mps) < dw)
+      m.mps++;
+    m.start(p_sequencer.cfg_sqr);
   endtask
 
   task start_sidebands(int unsigned cycles, bit drive_rq, bit drive_cc);
@@ -220,6 +255,7 @@ class rivet_perf_cq_cc_vseq extends rivet_perf_vseq;
       peer_done = 1'b1;
       for (cyc = 0; cyc < 4_000; cyc++) begin
         @(posedge status_vif.pclk);
+        peer_done = 1'b0;  // never set before the first read
         void'(uvm_config_db#(bit)::get(null, "*", "peer_tlp_memrd_done", peer_done));
         if (!peer_done)
           break;
@@ -328,12 +364,13 @@ class rivet_perf_rq_sweep_vseq extends rivet_perf_vseq;
     // end at 1024 DW (4096 B). Length 1024 is the PCIe wire encoding 0.
     sizes = {1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024};
     wait_l0();
-    start_sidebands(2_000_000, 1'b0, 1'b1);
+    start_sidebands(400_000, 1'b0, 1'b1);
     cfg_rw = rivet_cfg_mgmt_rw_seq::type_id::create("cfg_rw");
     cfg_rw.start(p_sequencer.cfg_sqr);
     for (s = 0; s < sizes.size(); s++) begin
       int unsigned dw, i;
       dw = sizes[s];
+      set_mps(dw);
       // Let the previous size's replay and ACKs finish so this PERF
       // line is the payload size, not leftover backpressure.
       repeat (8_000) @(posedge status_vif.pclk);
@@ -380,7 +417,7 @@ class rivet_perf_rq_memwr64_vseq extends rivet_perf_vseq;
     int unsigned s;
     sizes = {1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024};
     wait_l0();
-    start_sidebands(2_000_000, 1'b0, 1'b1);
+    start_sidebands(400_000, 1'b0, 1'b1);
     cfg_rw = rivet_cfg_mgmt_rw_seq::type_id::create("cfg_rw");
     cfg_rw.start(p_sequencer.cfg_sqr);
     for (s = 0; s < sizes.size(); s++) begin
@@ -388,6 +425,7 @@ class rivet_perf_rq_memwr64_vseq extends rivet_perf_vseq;
       dw = sizes[s];
       if (dw > max_dw)
         continue;
+      set_mps(dw);
       repeat (8_000) @(posedge status_vif.pclk);
       perf.arm(dw * 4, 0);
       begin
@@ -451,6 +489,7 @@ class rivet_perf_rq_memrd_vseq extends rivet_perf_vseq;
     bytes_per = (dw >= 1024) ? 4096 : (dw * 4);
     tag = addr64 ? $sformatf("rd64_dw%0d", dw) : $sformatf("rd_dw%0d", dw);
     uvm_config_db#(int unsigned)::set(null, "*", "peer_cpld_dw", dw);
+    set_mps(dw);
     repeat (8_000) @(posedge status_vif.pclk);
     perf.arm(0, 0, bytes_per);
     begin
@@ -497,7 +536,7 @@ class rivet_perf_rq_memrd_vseq extends rivet_perf_vseq;
     int unsigned s;
     sizes = {1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024};
     wait_l0();
-    start_sidebands(2_000_000, 1'b0, 1'b1);
+    start_sidebands(400_000, 1'b0, 1'b1);
     cfg_rw = rivet_cfg_mgmt_rw_seq::type_id::create("cfg_rw");
     cfg_rw.start(p_sequencer.cfg_sqr);
     for (s = 0; s < sizes.size(); s++)
