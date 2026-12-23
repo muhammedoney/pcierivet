@@ -97,6 +97,7 @@ module rivet_mac #(
   logic [2*LANES-1:0]               sym_tx_os_d;
   logic                             sym_tx_valid;
   logic                             sym_tx_blk_start;
+  logic                             sym_tx_pause;
   logic [PIPE_DATA_WIDTH*LANES-1:0] scr_tx_data;
   logic [2*LANES-1:0]               scr_tx_datak;
   logic                             scr_tx_valid;
@@ -392,6 +393,7 @@ module rivet_mac #(
     .sym_os_d_o      (sym_tx_os_d),
     .sym_valid_o     (sym_tx_valid),
     .sym_blk_start_o (sym_tx_blk_start),
+    .sym_pause_o     (sym_tx_pause),
     .os_sent_cnt_o   (os_sent_cnt)
   );
 
@@ -407,6 +409,7 @@ module rivet_mac #(
     .rate_i      (rate_d1),
     .valid_i     (sym_tx_valid),
     .blk_start_i (sym_tx_blk_start),
+    .pause_i     (sym_tx_pause),
     .lane_en_i   (lane_en_d),
     .data_o      (scr_tx_data),
     .datak_o     (scr_tx_datak),

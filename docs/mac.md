@@ -290,17 +290,17 @@ Ordered sets and scrambling at 8.0 and 16.0 GT/s follow Base 4.0, 4.2.2 to 4.2.7
 | TS symbols 10 to 13 | `4A` (TS1), `45` (TS2). The receiver needs all four to accept a TS |
 | TS symbols 14 and 15 | The identifier, or `20 08` / `DF F7` when a lane has sent too many ones or zeros |
 | SKP | `AA` × 12, `E1`, data parity and the LFSR value; every 372 blocks. The receiver accepts any length the PHY's elastic buffer produces |
+| `TxDataValid` | Low for one cycle after every 64 PIPE words, counted from the first word after Electrical Idle. The PHY uses it to add the sync headers. The transmitter stops for that cycle, always between two blocks |
 
 Not implemented: the Control SKP set that alternates with the standard one at 16.0 GT/s, and lane-to-lane deskew at the block rates.
 
-**No Gen3 or Gen4 link with other silicon yet.** Against AMD's Gen3 Root Port model, Rivet reaches L0 at 2.5 GT/s and both ends change to 8.0 GT/s. There Rivet stays in Recovery.Equalization, because the equalization fields and the pacing are not standard yet. Rivet does lock on the blocks and accepts every TS1 the Root Port sends. A recorded run shows what still has to change:
+**No Gen3 or Gen4 link with other silicon yet.** Against AMD's Gen3 Root Port model, Rivet reaches L0 at 2.5 GT/s and both ends change to 8.0 GT/s. There Rivet stays in Recovery.Equalization, because the equalization fields are not standard yet. Rivet does lock on the blocks and accepts every TS1 the Root Port sends, and the Root Port receives every block Rivet sends without a lost or repeated word. A recorded run shows what still has to change:
 
 | Item | AMD Root Port at 8.0 GT/s | Rivet |
 |------|---------------------------|-------|
 | Presets for 8.0 GT/s | Sends EQ TS2s, with a preset in symbol 6 (`A0`), before the speed change | Receives them. As a Downstream Port it does not send them |
 | No link at 8.0 GT/s | Returns to 2.5 GT/s | Goes to Detect, after 24 ms in Recovery.Equalization |
 | Equalization, TS1 symbols 6 to 9 | Phase `01`, FS `28`, LF `0C`, parity `80` | Its own format in symbols 6 and 7 |
-| `TxDataValid` | Paces 130 bits onto the PIPE | Not paced |
 
 At x1 and x2 a token must also start on a DW boundary of the PIPE word. The UVM partner has these gaps too, so the Gen3 and Gen4 tests do not show them. The order of the fixes is in the [Gen3 link plan](design/2026-12-23-gen3-link-plan.md).
 

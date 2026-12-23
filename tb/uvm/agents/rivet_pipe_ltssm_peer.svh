@@ -983,6 +983,9 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     bit          g3_stop;            // the data stream must end before the TSs
     logic [7:0]  g3_plain[0:3][0:7];
     bit          g3_frame_beat;
+    rivet_blk_pace g3_pace;       // the PHY's side of the DUT transmitter
+    int unsigned g3_rx_words;     // sent since the last pause, 64 at most
+    bit          g3_pause;        // RxDataValid low in this cycle
     bit          g3_wire;
     int unsigned g3_ns;
     int unsigned g3_tx_off;
@@ -1037,6 +1040,9 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       g3_enc[l] = new(num);
       g3_dec[l] = new(num);
     end
+    g3_pace = new();
+    g3_rx_words = 0;
+    g3_pause    = 1'b0;
     wait (vif.preset_n === 1'b1);
 
     phase_q      = P_TS1_PAD;
@@ -1139,6 +1145,12 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       g3_wire = (peer_gen3 && (vif.rate == 3'd2)) ||
                 (peer_gen4 && ((vif.rate == 3'd2) || (vif.rate == 3'd3)));
       g3_ns   = (vif.rate == 3'd3) ? 8 : (g3_wire ? 4 : 2);
+      // The PHY has no word for the MAC in one of 65 cycles, as it takes none.
+      g3_pause = g3_wire && (g3_rx_words == 64);
+      if (!g3_wire || (vif.txelecidle == '1)) g3_pace.restart();
+      else void'(g3_pace.cycle(vif.txdata_valid != '0));
+      while (g3_pace.errs.size() != 0)
+        `uvm_error(get_type_name(), {"DUT pacing: ", g3_pace.errs.pop_front()})
       for (l = 0; l < 4; l++)
         for (s = 0; s < 8; s++)
           g3_plain[l][s] = 8'h00;
@@ -1504,10 +1516,6 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       begin
         automatic int unsigned ends_before;
         ends_before = tlp_ends;
-      // The PHY sends without a break: a packet may not pause for its next bytes.
-      if (perf_rc && peer_active && (phase_q == P_IDLE) && (vif.rate >= 3'd2) &&
-          (vif.txelecidle == '0) && (vif.txdata_valid == '0) && (parse_st == 3))
-        `uvm_error(get_type_name(), $sformatf("TxDataValid low inside a DUT TLP, %0d of %0d bytes sent", parse_n, g3_left))
       if (perf_rc && peer_active && (vif.txelecidle == '0) &&
           (vif.txdata_valid != '0) &&
           (((peer_gen3 || peer_gen4) && (vif.rate == 3'd2)) ||
@@ -1827,7 +1835,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
 
       vif.rxdata  <= '0;
       vif.rxdatak <= '0;
-      if (peer_active) begin
+      if (peer_active && !g3_pause) begin
         // Gen1/Gen2 clock compensation: COM + three SKP on every lane, only
         // between packets in L0 (two symbols per lane per pclk).
         if (phase_q == P_IDLE) skp_cnt += 2;
@@ -2174,6 +2182,13 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             train_b[1] = 1'b1;
           rate_b   = (vif.rate == 3'd3) ? 8'h1E : 8'h0E;
         end
+        if (g3_pause) begin
+          vif.rxdata_valid  <= '0;
+          vif.rxstart_block <= '0;
+          g3_rx_words = 0;
+          continue;
+        end
+        g3_rx_words++;
         // TSs wanted in the middle of a data stream: it ends first, with the
         // packet in progress, an EDS and the EIEOS.
         g3_stop = g3_tx_ds && !data_blk && !g3_rec;
@@ -2323,6 +2338,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           phase_q = P_IDLE;
       end else if (peer_gen3 || peer_gen4) begin
         g3_off   = 0;
+        g3_rx_words = 0;
         g3_sets  = 0;
         g3_speed = 1'b0;
         g3_tx_off = 0;

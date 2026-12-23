@@ -10,7 +10,8 @@
 //
 // The checker is tb/common/rivet_blk_model_pkg.sv, written from the standard.
 // The buffer model changes the length of SKP sets (8 to 24 symbols) and drops
-// every block until its first EIEOS, as a PHY does before it has block lock.
+// every block until its first EIEOS, as a PHY does before it has block lock. It
+// takes 64 words in 65 cycles on transmit and gives 64 in 65 on receive.
 
 `timescale 1ns/1ps
 
@@ -47,10 +48,10 @@ module rivet_mac_blk_tb #(
   logic [8*LANES-1:0]     lane_num;
   logic [PW*LANES-1:0]    s_d, c_d, p_d, r_raw, r_d;
   logic [2*LANES-1:0]     s_k, c_k, s_osd, p_hdr, r_k, r_rk;
-  logic                   s_v, s_st, c_v, c_os, c_st;
+  logic                   s_v, s_st, s_ps, c_v, c_os, c_st;
   logic [LANES-1:0]       p_v, p_st, r_rv, r_ros, r_rst, r_v, r_os, r_st;
   logic [11:0]            sent;
-  logic [LANES-1:0]       ei = '1;
+  logic [LANES-1:0]       ei = '1, p_ei;
 
   logic [PW*LANES-1:0]    q_d = '0;     // PIPE receive side
   logic [LANES-1:0]       q_v = '0;
@@ -67,11 +68,11 @@ module rivet_mac_blk_tb #(
     .tx_eq_ctrl_i(8'h02), .tx_eq_data_i(8'h01),
     .dll_tx_beat_i(beat), .dll_tx_valid_i(beat_v), .dll_tx_ready_o(beat_r),
     .sym_data_o(s_d), .sym_datak_o(s_k), .sym_os_d_o(s_osd), .sym_valid_o(s_v),
-    .sym_blk_start_o(s_st), .os_sent_cnt_o(sent));
+    .sym_blk_start_o(s_st), .sym_pause_o(s_ps), .os_sent_cnt_o(sent));
 
   rivet_mac_scrambler #(.LANES(LANES), .PIPE_DATA_WIDTH(PW)) u_scr (
     .pclk_i(clk), .rst_ni(rst_n), .rate_i(rate),
-    .data_i(s_d), .datak_i(s_k), .os_d_i(s_osd), .valid_i(s_v), .blk_start_i(s_st),
+    .data_i(s_d), .datak_i(s_k), .os_d_i(s_osd), .valid_i(s_v), .blk_start_i(s_st), .pause_i(s_ps),
     .lane_en_i('1), .data_o(c_d), .datak_o(c_k), .valid_o(c_v), .os_o(c_os), .blk_start_o(c_st));
 
   rivet_mac_pipe_adapter #(.LANES(LANES), .PIPE_DATA_WIDTH(PW)) u_pipe (
@@ -83,7 +84,7 @@ module rivet_mac_blk_tb #(
     .sym_rx_data_o(r_raw), .sym_rx_datak_o(r_rk), .sym_rx_valid_o(r_rv), .sym_rx_os_o(r_ros),
     .sym_rx_start_o(r_rst),
     .pipe_txdata_o(p_d), .pipe_txdata_valid_o(p_v), .pipe_txstart_block_o(p_st),
-    .pipe_txsync_header_o(p_hdr),
+    .pipe_txsync_header_o(p_hdr), .pipe_txelecidle_o(p_ei),
     .pipe_rxdata_i(q_d), .pipe_rxdatak_i('0), .pipe_rxdata_valid_i(q_v),
     .pipe_rxstart_block_i(q_st), .pipe_rxsync_header_i(q_hdr),
     .pipe_rxvalid_i('1), .pipe_phystatus_i('0), .pipe_phystatus_rst_i('0),
@@ -114,11 +115,16 @@ module rivet_mac_blk_tb #(
 
   // ---- transmit checker ---------------------------------------------------
   rivet_blk_dec dec [LANES];
+  rivet_blk_pace pace = new();
+  bit   taken;                 // the PHY takes this word
   logic [PW*LANES-1:0] plain;
   int   n_dllp_tx = 0;
 
   always @(posedge clk) if (rst_n && (rate == RATE)) begin
-    if (p_v[0]) begin
+    taken = 1'b0;
+    if (&p_ei) pace.restart();
+    else       taken = pace.cycle(p_v[0]);
+    if (taken) begin
       logic [31:0] dw;
       for (int s = 0; s < NS; s++)
         for (int l = 0; l < LANES; l++)
@@ -128,7 +134,7 @@ module rivet_mac_blk_tb #(
         dw[8*i +: 8] = plain[PW*((4 - LANES + i) % LANES) + 8*(NS - (4/LANES) + i/LANES) +: 8];
       for (int l = 0; l < LANES; l++)
         dec[l].eds = (dec[l].kind == BLK_DATA) && (dec[l].idx == 16) && (dw == 32'h0090_801F);
-    end else if (&ei)
+    end else if (&p_ei)
       for (int l = 0; l < LANES; l++) dec[l].restart();
   end
 
@@ -143,6 +149,9 @@ module rivet_mac_blk_tb #(
         $display("     %s", dec[l].errs[i]);
     check(n_errs() == 0, {what, ": every symbol as in the standard"});
     for (int l = 0; l < LANES; l++) dec[l].errs.delete();
+    for (int i = 0; (i < pace.errs.size()) && (i < 3); i++) $display("     %s", pace.errs[i]);
+    check(pace.errs.size() == 0, {what, ": no word lost or missing at the PHY"});
+    pace.errs.delete();
   endtask
 
   // ---- PHY: elastic buffer ------------------------------------------------
@@ -156,6 +165,7 @@ module rivet_mac_blk_tb #(
   bit    phy_lock = 1'b0;
   bit    phy_hold = 1'b1;      // fill level before the first word goes out
   int    n_skp = 0;
+  int    rx_slot = 0;          // in the middle of a block, not where TX pauses
 
   // A SKP set of n words of AAh, E1h, and its three last symbols.
   task automatic push_block();
@@ -197,7 +207,8 @@ module rivet_mac_blk_tb #(
         blk.delete(); phy_lock = 1'b0;
       end
       if (phy_hold && (buf_q.size() >= 12)) phy_hold = 1'b0;
-      if (!phy_hold && (buf_q.size() != 0)) begin
+      if (!phy_hold) rx_slot = (rx_slot == 64) ? 0 : (rx_slot + 1);
+      if (!phy_hold && (rx_slot != 7) && (buf_q.size() != 0)) begin
         word_t w;
         w = buf_q.pop_front();
         q_v <= '1;
@@ -308,6 +319,7 @@ module rivet_mac_blk_tb #(
     check((dec[0].gap_min >= 368) && (dec[0].gap_max <= 377),
           $sformatf("SKP every 370 to 375 blocks (%0d to %0d)", dec[0].gap_min, dec[0].gap_max));
     check(dec[0].n_blk[BLK_SKP] >= 16, "SKP sets in the data stream");
+    check(pace.n_pause >= 360 * (16 / NS) / 4, $sformatf("%0d pauses for the sync headers", pace.n_pause));
     tx_clean("data");
     check((n_dllp == n_dllp_tx) && (n_bad == 0), $sformatf("receiver: %0d of %0d DLLPs, %0d wrong", n_dllp, n_dllp_tx, n_bad));
     check(n_rxerr == 0, "receiver: no error");

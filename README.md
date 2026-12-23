@@ -88,7 +88,7 @@ Simulated throughput of the Endpoint at x4, eight back-to-back TLPs per payload 
 
 ![Rivet x4 throughput versus payload size for Gen2, Gen3, and Gen4](docs/perf-rq-sweep.svg)
 
-At 1024-byte payloads, the largest the Endpoint advertises, posted writes reach about 1950 MB/s (Gen2), 3880 MB/s (Gen3), and 7850 MB/s (Gen4), and reads about 1630, 3410, and 5920 MB/s. Last measured on 23 December 2026. These numbers are measured at the user AXI4-Stream port, not on the wire; see [docs/performance.md](docs/performance.md) for the method and the full tables.
+At 1024-byte payloads, the largest the Endpoint advertises, posted writes reach about 1950 MB/s (Gen2), 3880 MB/s (Gen3), and 7850 MB/s (Gen4), and reads about 1630, 3400, and 5920 MB/s. Last measured on 24 December 2026. These numbers are measured at the user AXI4-Stream port, not on the wire; see [docs/performance.md](docs/performance.md) for the method and the full tables.
 
 ## Documentation
 

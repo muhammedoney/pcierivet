@@ -45,9 +45,10 @@
 - Left out: the Control SKP set of 16.0 GT/s.
 - **Done when** a unit test matches the ordered sets of the standard, and Rivet reports block lock and TS1s from AMD's model.
 
-### Task 4: `TxDataValid` pacing
+### Task 4: `TxDataValid` pacing (done)
 
 - 128 bits of each block fit the PIPE, the two header bits do not. The transmitter must pause at the interval the PHY expects.
+- AMD's Root Port pauses for one cycle after every 64 words, counted from the first word after Electrical Idle. Rivet does the same.
 - **Done when** the PHY model passes a long data stream without a lost or repeated block.
 
 ### Task 5: equalization

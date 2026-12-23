@@ -21,6 +21,7 @@ module rivet_mac_scrambler #(
   input  logic [2*LANES-1:0]               os_d_i,
   input  logic                             valid_i,
   input  logic                             blk_start_i = 1'b0,
+  input  logic                             pause_i = 1'b0,   // valid_i is low, the stream goes on
   input  logic [LANES-1:0]                 lane_en_i,
 
   output logic [PIPE_DATA_WIDTH*LANES-1:0] data_o,
@@ -167,7 +168,7 @@ module rivet_mac_scrambler #(
   // ---------------------------------------------------------------------------
   if (PIPE_DATA_WIDTH > 16) begin : g_blk
     localparam int unsigned PW = PIPE_DATA_WIDTH;
-    logic              g4_q, last_q;
+    logic              g4_q, last_q, pause_q;
     logic [3:0]        ones_q [LANES][SYMS];   // ones in each Symbol of data_q
     // Ones minus zeros of the TS sets sent (4.2.4.1). Symbols 14 and 15 pull it
     // back at 16 and at 32, so it stays far inside 10 bits.
@@ -218,6 +219,7 @@ module rivet_mac_scrambler #(
       if (!rst_ni) begin
         g4_q        <= 1'b0;
         last_q      <= 1'b0;
+        pause_q     <= 1'b0;
         widx_q      <= '0;
         prev_data_q <= 1'b0;
         eie_data_q  <= 1'b0;
@@ -231,6 +233,7 @@ module rivet_mac_scrambler #(
       end else begin
         g4_q   <= g4;
         last_q <= last_word;
+        pause_q <= pause_i;
         if (valid_i) begin
           widx_q <= widx;
           if (blk_start_i) begin
@@ -241,7 +244,8 @@ module rivet_mac_scrambler #(
           eie_data_q <= 1'b0;
         end
         for (int unsigned l = 0; l < LANES; l++) begin
-          kind_q[l] <= (valid_i && blk_rate) ? kind[l] : K_OTHER;
+          if (!pause_i)
+            kind_q[l] <= (valid_i && blk_rate) ? kind[l] : K_OTHER;
           for (int unsigned s = 0; s < SYMS; s++)
             ones_q[l][s] <= 4'($countones(data_scr[PW*l + 8*s +: 8]));
 
@@ -255,11 +259,11 @@ module rivet_mac_scrambler #(
 
           // Electrical Idle and an EIEOS after a data block set it to 0.
           tail_q[l] <= (valid_q && last_q && (kind_q[l] == K_TS)) ? tail[l] : '0;
-          if (!valid_q || eie_data_q)
+          if ((!valid_q && !pause_q) || eie_data_q)
             dc_q[l] <= '0;
           else
             dc_q[l] <= dc_q[l] + tail_q[l] +
-                       (((kind_q[l] == K_TS) && !last_q) ? body[l] : 10'sd0);
+                       ((valid_q && (kind_q[l] == K_TS) && !last_q) ? body[l] : 10'sd0);
         end
       end
     end

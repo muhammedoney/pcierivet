@@ -58,6 +58,8 @@ module rivet_mac_os_tx #(
   output logic [2*LANES-1:0]               sym_os_d_o, // 1 = Ordered-Set D (scramble bypass)
   output logic                             sym_valid_o,
   output logic                             sym_blk_start_o,
+  // sym_valid_o is low for the PHY's pause, not because the stream ended.
+  output logic                             sym_pause_o,
 
   // Ordered sets completed (Idle counts symbols) since os_cnt_clr_i
   output logic [11:0]                      os_sent_cnt_o
@@ -265,6 +267,12 @@ module rivet_mac_os_tx #(
   logic                   req_run;     // TS or FTS asked for
   logic                   want_eie, want_sds;
   logic [8:0]             skp_blk_q;   // blocks since a SKP was scheduled
+  // The PIPE has no room for the two sync header bits of a block, so the PHY
+  // takes no word in one of 65 cycles. The transmitter stands still for it.
+  // 64 words are whole blocks: the pause never falls inside one.
+  logic [5:0]             pace_q;      // words since the last pause
+  logic                   pause_q;     // stand still in this cycle
+  logic                   sym_pause_q;
 
   // Four write ports and a same-cycle read. One array becomes registers
   // and misses 250 MHz, so the words sit in four distributed banks.
@@ -450,8 +458,8 @@ module rivet_mac_os_tx #(
   assign pkt_busy_o     = (mode_q != ST_OS) || take_dllp || take_tlp_start;
   assign in_drop        = (mode_q == ST_OS) && in_v_q[0] && !in_sop_q[0];
   assign in_pop         = take_dllp || take_tlp_start || take_tlp_col || in_drop;
-  assign dll_tx_ready_o = !in_v_q[1];
-  assign in_push        = dll_tx_valid_i && !in_v_q[1];
+  assign dll_tx_ready_o = !in_v_q[1] && !pause_q;
+  assign in_push        = dll_tx_valid_i && dll_tx_ready_o;
 
   always_comb begin
     int unsigned step_i;
@@ -977,6 +985,17 @@ module rivet_mac_os_tx #(
       sym_os_d_q      <= '0;
       sym_valid_q     <= 1'b0;
       sym_blk_start_q <= 1'b0;
+      pace_q          <= '0;
+      pause_q         <= 1'b0;
+      sym_pause_q     <= 1'b0;
+    end else if (pause_q) begin
+      // Every other register holds. A clear or a flush is a pulse.
+      pause_q         <= 1'b0;
+      sym_pause_q     <= 1'b1;
+      sym_valid_q     <= 1'b0;
+      sym_blk_start_q <= 1'b0;
+      if (os_cnt_clr_i) sent_q <= '0;
+      if (flush_i)      in_v_q <= 2'b00;
     end else begin
       automatic logic [5:0] slot_b_next =
           (tlp_pos_d == 16'd0)
@@ -1128,6 +1147,15 @@ module rivet_mac_os_tx #(
       sym_os_d_q      <= sym_os_d_d;
       sym_valid_q     <= sym_valid_d;
       sym_blk_start_q <= sym_blk_start_d;
+      sym_pause_q     <= 1'b0;
+      // Counted from the first word after Electrical Idle, as the PHY does.
+      if ((PIPE_DATA_WIDTH > 16) && gen3_pkt && sym_valid_d) begin
+        pace_q  <= pace_q + 6'd1;
+        pause_q <= (pace_q == 6'(RIVET_PACE_WORDS - 1));
+      end else begin
+        pace_q  <= '0;
+        pause_q <= 1'b0;
+      end
 
       if (in_pkt_emit) begin
         // Freeze OS pointer while framing a packet.
@@ -1268,6 +1296,7 @@ module rivet_mac_os_tx #(
   assign sym_os_d_o      = sym_os_d_q;
   assign sym_valid_o     = sym_valid_q;
   assign sym_blk_start_o = sym_blk_start_q;
+  assign sym_pause_o     = sym_pause_q;
   assign os_sent_cnt_o   = sent_q;
 
 endmodule : rivet_mac_os_tx

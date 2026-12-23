@@ -6,8 +6,9 @@
 //
 //   rivet_blk_enc  plain symbols -> symbols on the lane
 //   rivet_blk_dec  symbols on the lane -> plain symbols, checks every rule
+//   rivet_blk_pace the PHY's transmit side: when it takes a word
 //
-// Both work one symbol at a time. The decoder keeps its findings in errs.
+// The first two work one symbol at a time. The checkers keep their findings in errs.
 
 package rivet_blk_model_pkg;
 
@@ -274,6 +275,47 @@ package rivet_blk_model_pkg;
       endcase
       idx++;
       return w;
+    endfunction
+  endclass
+
+  // A block has 130 bits on the lane and 128 on the PIPE. The PHY makes up the
+  // two bits by not taking a word once per 64 words, which is 16 blocks at
+  // 8.0 GT/s and 32 blocks at 16.0 GT/s. It counts from the first word after
+  // Electrical Idle. The MAC must hold TxDataValid low in exactly that cycle.
+  class rivet_blk_pace;
+    string errs [$];
+    int    slot;       // words taken since the last pause
+    int    gap;        // cycles in which the PHY found no word
+    int    n_pause;
+
+    function new();
+      restart();
+    endfunction
+
+    // Lanes in Electrical Idle.
+    function void restart();
+      slot = 0;
+      gap  = 0;
+    endfunction
+
+    // Call once per PCLK outside Electrical Idle. Returns 1 when the PHY takes
+    // the word. The words may end before Electrical Idle, so a gap is an error
+    // only when more words follow it.
+    function bit cycle(bit valid);
+      if (slot == 64) begin
+        slot = 0;
+        if (valid) errs.push_back("TxDataValid high in the PHY's pause, the word is lost");
+        else if (gap == 0) n_pause++;
+        return 1'b0;
+      end
+      slot++;
+      if (!valid) begin
+        gap++;
+        return 1'b0;
+      end
+      if (gap != 0) errs.push_back($sformatf("TxDataValid low for %0d cycles in which the PHY takes a word", gap));
+      gap = 0;
+      return 1'b1;
     endfunction
   endclass
 

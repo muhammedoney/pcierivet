@@ -164,6 +164,7 @@ package rivet_pkg;
   // 375 (4.2.7.3).
   localparam int unsigned RIVET_EIEOS_TS       = 32;
   localparam int unsigned RIVET_SKP_BLOCKS     = 372;
+  localparam int unsigned RIVET_PACE_WORDS     = 64;  // PIPE words between two pauses of the PHY
   localparam logic [7:0] RIVET_TS_RATE_GEN3  = 8'h0E;
   // Bit 4 advertises 16 GT/s. Bits 1–3 stay set, same pattern as Gen3.
   localparam logic [7:0] RIVET_TS_RATE_GEN4  = 8'h1E;

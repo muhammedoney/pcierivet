@@ -87,11 +87,11 @@ Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per
 
 The same two tests then send a bad framing token. The link must go through Recovery and carry traffic again.
 
-`scripts\sim_mac_blk.ps1` (Verilator) compares every symbol the MAC sends at 8.0 GT/s (x1, x2, x4) and 16.0 GT/s (x4) with an independent model of the standard (`tb/common/rivet_blk_model_pkg.sv`): sync headers, EIEOS, SDS, SKP content and interval, scrambling, and DC balance. It then sends the stream back through a model of the PHY's elastic buffer, which changes the length of the SKP sets, and checks the receiver. The UVM link partner uses the same model, so every Gen3 and Gen4 UVM test checks Rivet's blocks too.
+`scripts\sim_mac_blk.ps1` (Verilator) compares every symbol the MAC sends at 8.0 GT/s (x1, x2, x4) and 16.0 GT/s (x4) with an independent model of the standard (`tb/common/rivet_blk_model_pkg.sv`): sync headers, EIEOS, SDS, SKP content and interval, scrambling, and DC balance. It then sends the stream back through a model of the PHY's elastic buffer, which changes the length of the SKP sets, and checks the receiver. A model of the PHY's transmit side takes 64 words in 65 cycles and fails on a word that is lost or missing. The UVM link partner uses the same model, so every Gen3 and Gen4 UVM test checks Rivet's blocks too.
 
 `scripts\sim_rx_blk.ps1` (Verilator) sends random packed streams to the 128b/130b receiver at every beat width: payload that looks like a token, nullified TLPs, bit errors in STP tokens, bad lengths, stray EDB tokens, a missing EDS, an ordered set inside a TLP, and a DLL that stalls until the receive RAM overflows.
 
-Latest RTL result (2026-12-23): 115 of 115 pass, the two replay tests above included.
+Latest RTL result (2026-12-24): 115 of 115 pass, the two replay tests above included.
 
 Latest gate-level result (2026-12-23): 115 of 115 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set. It is older than the standard ordered sets at 8.0 and 16.0 GT/s.
 
@@ -219,7 +219,7 @@ Annotated tag: **`mvp-gen2-ep-x4`**.
 | Perf inbound read | `.\scripts\sim_questa.ps1 perf_cq_cc_gen2_x4 4` | 8× peer MemRd32 → CC CplD; 4 payload bytes per completion |
 | Perf credit stall | `.\scripts\sim_questa.ps1 perf_credit_stall_gen2_x4 4` | RQ MemRd while sampling `pcie_tfc_nph_av` |
 
-The performance tests print one `PERF tag=...` line. `user_clk` in `rivet_tb_top` is 4 ns, so a full 64-bit beat is 2000 MB/s. The Gen2 x4 symbol data rate used as `pct_gen2x4` is 2000 MB/s. Read latency includes the PIPE peer. All 12 were run on 23 Dec 2026 with Questa 2024.1 and `vsim -suppress 7061`, and each printed `UVM_ERROR : 0` and `UVM_FATAL : 0`. `rq_stall` and `credit_stall` were 0 in every line. Read results can shift by a few cycles between runs. The sweeps set Device Control `Max_Payload_Size` to fit each payload: left at 128 bytes, the replay timer expires while a much larger TLP is still being sent, and the replays show up as lost throughput.
+The performance tests print one `PERF tag=...` line. `user_clk` in `rivet_tb_top` is 4 ns, so a full 64-bit beat is 2000 MB/s. The Gen2 x4 symbol data rate used as `pct_gen2x4` is 2000 MB/s. Read latency includes the PIPE peer. All 12 were run on 24 Dec 2026 with Questa 2024.1 and `vsim -suppress 7061`, and each printed `UVM_ERROR : 0` and `UVM_FATAL : 0`. `rq_stall` and `credit_stall` were 0 in every line. Read results can shift by a few cycles between runs. The sweeps set Device Control `Max_Payload_Size` to fit each payload: left at 128 bytes, the replay timer expires while a much larger TLP is still being sent, and the replays show up as lost throughput.
 
 - `rq_memwr`: 64 bytes, 96 cycles, `mb_s=166.667` (finite-credit peer, not the payload curve)
 - `rq_dw1` .. `rq_dw1024` (`perf_rq_sweep_gen2_x4`): `mb_s` 250.000, 500.000, 800.000, 1142.857, 1454.545, 1684.211, 1828.571, 1910.448, 1954.198, 1976.834, 1988.350. `cycles` 32, 32, 40, 56, 88, 152, 280, 536, 1048, 2072, 4120
@@ -264,7 +264,7 @@ Packets use the 128b/130b framing tokens listed in [mac.md](mac.md#data-stream-a
 | RQ MemWr32 | `.\scripts\sim_questa.ps1 smoke_gen3_memwr_x4 4 0` | PASS |
 | RQ MemRd + CplD | `.\scripts\sim_questa.ps1 smoke_gen3_cpld_x4 4 0` | PASS |
 
-`perf_rq_memwr64_gen3_x4` and `perf_rq_memrd_gen3_x4` were run on 23 Dec 2026, from 4 bytes through 4096 bytes. MemWr64 `mb_s`: 333.333, 666.667, 1333.333, 2000.000, 2666.667, 3200.000, 3555.556, 3764.706, 3878.788, 3938.462, 3968.992. `cycles` 24, 24, 24, 32, 48, 80, 144, 272, 528, 1040, 2064. MemRd64 `mb_s`: 86.957, 172.043, 307.692, 556.522, 1007.874, 1590.062, 2197.425, 2701.847, 3084.337, 3303.226, 3424.749. `cycles` 92, 93, 104, 115, 127, 161, 233, 379, 664, 1240, 2392. `rq_stall=0`, `UVM_ERROR : 0`, `UVM_FATAL : 0`.
+`perf_rq_memwr64_gen3_x4` and `perf_rq_memrd_gen3_x4` were run on 24 Dec 2026, from 4 bytes through 4096 bytes. MemWr64 `mb_s`: 333.333, 666.667, 1333.333, 2000.000, 2666.667, 3200.000, 3555.556, 3764.706, 3878.788, 3938.462, 3968.992. `cycles` 24, 24, 24, 32, 48, 80, 144, 272, 528, 1040, 2064. MemRd64 `mb_s`: 86.022, 170.213, 323.232, 556.522, 1032.258, 1651.613, 2327.273, 2951.009, 3401.993, 3663.685, 3796.108. `cycles` 93, 94, 99, 115, 124, 155, 220, 347, 602, 1118, 2158. `rq_stall=0`, `UVM_ERROR : 0`, `UVM_FATAL : 0`.
 
 ## Phase 5 EP Gen4 (closed 2026-11-25)
 
@@ -280,7 +280,7 @@ A Gen4 block is eight symbols. Gen3 on that elaboration still uses the low four 
 | Perf MemWr64 sweep | `.\scripts\sim_questa.ps1 perf_rq_memwr64_gen4_x4 4 0` | PASS through 4096 B |
 | Perf MemRd64 sweep | `.\scripts\sim_questa.ps1 perf_rq_memrd_gen4_x4 4 0` | PASS through 4096 B |
 
-The user port and the DLL beat are 32 bytes at Gen4. From 32 bytes up the burst packs the next descriptor into the last 16 bytes of each TLP. On 23 Dec 2026 `perf_rq_memwr64_gen4_x4` (8 TLPs after Gen4 L0, 4 ns user clock) printed `mb_s` 888.889, 1777.778, 3555.556, 4923.077, 6095.238, 6918.919, 7420.290, 7699.248, 7846.743, 7922.631, 7961.127. `cycles` 9, 9, 9, 13, 21, 37, 69, 133, 261, 517, 1029. `perf_rq_memrd_gen4_x4` printed MemRd64 `mb_s` 100.000, 200.000, 347.826, 688.172, 1230.769, 2031.746, 3240.506, 4675.799, 5919.075, 6803.987, 7353.680. `cycles` 80, 80, 92, 93, 104, 126, 158, 219, 346, 602, 1114. `rq_stall=0`, `UVM_ERROR : 0`, `UVM_FATAL : 0`.
+The user port and the DLL beat are 32 bytes at Gen4. From 32 bytes up the burst packs the next descriptor into the last 16 bytes of each TLP. On 24 Dec 2026 `perf_rq_memwr64_gen4_x4` (8 TLPs after Gen4 L0, 4 ns user clock) printed `mb_s` 888.889, 1777.778, 3555.556, 4923.077, 6095.238, 6918.919, 7420.290, 7699.248, 7846.743, 7922.631, 7961.127. `cycles` 9, 9, 9, 13, 21, 37, 69, 133, 261, 517, 1029. `perf_rq_memrd_gen4_x4` printed MemRd64 `mb_s` 98.765, 202.532, 355.556, 695.652, 1267.327, 2048.000, 3282.051, 4718.894, 5919.075, 6781.457, 7333.930. `cycles` 81, 79, 90, 92, 101, 125, 156, 217, 346, 604, 1117. `rq_stall=0`, `UVM_ERROR : 0`, `UVM_FATAL : 0`.
 
 ## Phase 6 Gen3 port roles (closed 2026-11-25)
 
