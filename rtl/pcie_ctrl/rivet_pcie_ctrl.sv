@@ -1214,24 +1214,76 @@ module rivet_pcie_ctrl #(
     .src_i(rq_tag_av_p), .dst_o(pcie_rq_tag_av)
   );
 
+  // These sources send 64-bit beats. The link layer needs full ones.
+  logic [TL_W-1:0] cfg_txp_d, msi_txp_d, cc_txp_d;
+  logic [TL_K-1:0] cfg_txp_k, msi_txp_k, cc_txp_k;
+  logic            cfg_txp_l, msi_txp_l, cc_txp_l;
+  logic            cfg_txp_v, msi_txp_v, cc_txp_v;
+  logic            cfg_txp_r, msi_txp_r, cc_txp_r;
+
+  rivet_tl_tx_pack #(.DATA_W(TL_W)) u_cfg_tx_pack (
+    .clk_i      (pclk),
+    .rst_ni     (pclk_rst_sync_n),
+    .s_tdata_i  (cfg_tx_d),
+    .s_tkeep_i  (cfg_tx_k),
+    .s_tlast_i  (cfg_tx_l),
+    .s_tvalid_i (cfg_tx_v),
+    .s_tready_o (cfg_tx_r),
+    .m_tdata_o  (cfg_txp_d),
+    .m_tkeep_o  (cfg_txp_k),
+    .m_tlast_o  (cfg_txp_l),
+    .m_tvalid_o (cfg_txp_v),
+    .m_tready_i (cfg_txp_r)
+  );
+
+  rivet_tl_tx_pack #(.DATA_W(TL_W)) u_msi_tx_pack (
+    .clk_i      (pclk),
+    .rst_ni     (pclk_rst_sync_n),
+    .s_tdata_i  (msi_tx_d),
+    .s_tkeep_i  (msi_tx_k),
+    .s_tlast_i  (msi_tx_l),
+    .s_tvalid_i (msi_tx_v),
+    .s_tready_o (msi_tx_r),
+    .m_tdata_o  (msi_txp_d),
+    .m_tkeep_o  (msi_txp_k),
+    .m_tlast_o  (msi_txp_l),
+    .m_tvalid_o (msi_txp_v),
+    .m_tready_i (msi_txp_r)
+  );
+
+  rivet_tl_tx_pack #(.DATA_W(TL_W)) u_cc_tx_pack (
+    .clk_i      (pclk),
+    .rst_ni     (pclk_rst_sync_n),
+    .s_tdata_i  (cc_tx_d),
+    .s_tkeep_i  (cc_tx_k),
+    .s_tlast_i  (cc_tx_l),
+    .s_tvalid_i (cc_tx_v),
+    .s_tready_o (cc_tx_r),
+    .m_tdata_o  (cc_txp_d),
+    .m_tkeep_o  (cc_txp_k),
+    .m_tlast_o  (cc_txp_l),
+    .m_tvalid_o (cc_txp_v),
+    .m_tready_i (cc_txp_r)
+  );
+
   rivet_tl_tx_mux #(.DATA_W(TL_W)) u_tx_mux (
     .clk_i        (pclk),
     .rst_ni       (pclk_rst_sync_n),
-    .cfg_tdata_i  (TL_W'(cfg_tx_d)),
-    .cfg_tkeep_i  (TL_K'(cfg_tx_k)),
-    .cfg_tlast_i  (cfg_tx_l),
-    .cfg_tvalid_i (cfg_tx_v),
-    .cfg_tready_o (cfg_tx_r),
-    .msi_tdata_i  (TL_W'(msi_tx_d)),
-    .msi_tkeep_i  (TL_K'(msi_tx_k)),
-    .msi_tlast_i  (msi_tx_l),
-    .msi_tvalid_i (msi_tx_v),
-    .msi_tready_o (msi_tx_r),
-    .cc_tdata_i   (TL_W'(cc_tx_d)),
-    .cc_tkeep_i   (TL_K'(cc_tx_k)),
-    .cc_tlast_i   (cc_tx_l),
-    .cc_tvalid_i  (cc_tx_v),
-    .cc_tready_o  (cc_tx_r),
+    .cfg_tdata_i  (cfg_txp_d),
+    .cfg_tkeep_i  (cfg_txp_k),
+    .cfg_tlast_i  (cfg_txp_l),
+    .cfg_tvalid_i (cfg_txp_v),
+    .cfg_tready_o (cfg_txp_r),
+    .msi_tdata_i  (msi_txp_d),
+    .msi_tkeep_i  (msi_txp_k),
+    .msi_tlast_i  (msi_txp_l),
+    .msi_tvalid_i (msi_txp_v),
+    .msi_tready_o (msi_txp_r),
+    .cc_tdata_i   (cc_txp_d),
+    .cc_tkeep_i   (cc_txp_k),
+    .cc_tlast_i   (cc_txp_l),
+    .cc_tvalid_i  (cc_txp_v),
+    .cc_tready_o  (cc_txp_r),
     .rq_tdata_i   (rq_tx_d),
     .rq_tkeep_i   (rq_tx_k),
     .rq_tlast_i   (rq_tx_l),
