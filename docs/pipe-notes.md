@@ -175,7 +175,7 @@ Canonical combinations (MAC must not request illegal ones):
 | P2 | 0 | 1 | Electrical idle |
 | P2 | 1 | 1 | Receiver detect |
 
-`PhyStatus` pulses complete power/rate/detect operations. Detect example: while in P1/P2 with detect+idle, `RxStatus` reports present/not-present with `PhyStatus`.
+`PhyStatus` pulses complete power/rate/detect operations. One operation at a time: after a change to P0, the MAC keeps `TxElecIdle` high until `PhyStatus`. Detect example: while in P1/P2 with detect+idle, `RxStatus` reports present/not-present with `PhyStatus`.
 
 PCIe PowerDown encodings used by Rivet (`powerdown[1:0]` on PG239 path):
 

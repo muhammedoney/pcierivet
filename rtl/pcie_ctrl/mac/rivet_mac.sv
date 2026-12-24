@@ -257,6 +257,10 @@ module rivet_mac #(
   assign txdetectrx_pipe = txdetectrx_d2 & txdetectrx_d3;
   logic [LANES-1:0]                 rxpolarity_d1, rxpolarity_d2;
   logic [1:0]                       powerdown_d1,  powerdown_d2;
+  // A low-power state starts together with Electrical Idle, not a cycle before.
+  logic [1:0]                       powerdown_d3,  powerdown_pipe;
+  assign powerdown_pipe = (ei_late && (powerdown_d3 == RIVET_PIPE_P0)) ? RIVET_PIPE_P0
+                                                                       : powerdown_d2;
   logic [2:0]                       rate_d1,       rate_d2;
   logic                             as_detect_d1,  as_detect_d2;
   logic                             as_cdr_d1,     as_cdr_d2;
@@ -486,6 +490,7 @@ module rivet_mac #(
       rxpolarity_d2  <= '0;
       powerdown_d1   <= RIVET_PIPE_P1;
       powerdown_d2   <= RIVET_PIPE_P1;
+      powerdown_d3   <= RIVET_PIPE_P1;
       rate_d1        <= RIVET_PIPE_RATE_GEN1;
       rate_d2        <= RIVET_PIPE_RATE_GEN1;
       as_detect_d1   <= 1'b1;
@@ -516,6 +521,7 @@ module rivet_mac #(
       rxpolarity_d2  <= rxpolarity_d1;
       powerdown_d1   <= powerdown;
       powerdown_d2   <= powerdown_d1;
+      powerdown_d3   <= powerdown_d2;
       rate_d1        <= rate;
       rate_d2        <= rate_d1;
       as_detect_d1   <= as_mac_in_detect;
@@ -667,7 +673,7 @@ module rivet_mac #(
     .txdetectrx_i            (txdetectrx_pipe),
     .txelecidle_i            (txelecidle_pipe),
     .rxpolarity_i            (rxpolarity_d2),
-    .powerdown_i             (powerdown_d2),
+    .powerdown_i             (powerdown_pipe),
     .rate_i                  (rate_d2),
     .as_mac_in_detect_i      (as_detect_d2),
     .as_cdr_hold_req_i       (as_cdr_d2),

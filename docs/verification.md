@@ -79,7 +79,9 @@ Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per
 
 `scripts\sim_os_rx_eq.ps1` (Verilator) sends standard TSs, EQ TS1s and EQ TS2s through the 8b/10b training-set receiver, on either symbol of the word, and checks the count and the preset of each lane.
 
-`scripts\sim_ltssm_rate.ps1` (Verilator) checks that a speed change goes to the highest common rate in one step (2.5 to 8.0 GT/s with `GEN=3`). It also checks what the LTSSM does when a link does not hold at 5.0 GT/s: back to 2.5 GT/s, Detect only if that fails too, and a Detect.Quiet of at least 1 ms after a Hot Reset at 5.0 GT/s.
+`scripts\sim_ltssm_rate.ps1` (Verilator) checks that a speed change goes to the highest common rate in one step (2.5 to 8.0 GT/s with `GEN=3`). It also checks what the LTSSM does when a link does not hold at 5.0 GT/s: back to 2.5 GT/s, Detect only if that fails too, and a Detect.Quiet of at least 1 ms after a Hot Reset at 5.0 GT/s. Its PHY model takes one request at a time and rejects a transmitter that starts before P0 is reported, out of Detect, L1 and L0s. A PHY that never reports a power change must not stop the link.
+
+Every UVM test has the same PHY rules at the PIPE pins (`tb/uvm/agents/rivet_pipe_power.sv`).
 
 `scripts\sim_dll_retry_full.ps1` (Verilator) runs two DLLs against each other with Acks that come late or not at all, until the 16-TLP retry buffer is full, for the 64-, 128- and 256-bit transmitters. A TLP must never pause between its first and last beat, and lost Acks must end in a replay. It covers a fault that needed a slow link partner: the buffer reported full on the first word of its 16th TLP, which cut that TLP off on the wire, and with its Acks lost the transmitter never went idle to replay. A slot is now reserved when a TLP starts, and only new TLPs wait. `smoke_dl_retry_full_gen2_x4` checks the same at the full controller.
 
@@ -156,6 +158,8 @@ The last miss was a routing detour rather than logic. A reset register placed cl
 
 The lab bitstream from `impl.cmd`, built from the same RTL, closes with WNS +0.365 ns and WHS +0.011 ns. `fpga/vcu118/debug/check_ltx.tcl` finds every trigger probe in its `.ltx` file, and `write_cfgmem` makes both flash files from it.
 
+The VCU118 images and their timing were made before the change in [Waking the PHY](mac.md). They need a rebuild to include it.
+
 ### Gen3 controller at 250 MHz
 
 `scripts/timing_ooc.tcl` synthesizes and places the controller alone and estimates its setup slack:
@@ -164,7 +168,7 @@ The lab bitstream from `impl.cmd`, built from the same RTL, closes with WNS +0.3
 vivado -mode batch -source scripts/timing_ooc.tcl -tclargs build\timing_gen3 3 4.000 0
 ```
 
-Latest result (2026-12-24, Gen3 x4 Endpoint, VU9P -2L): WNS +0.206 ns, no failing path. This is an estimate before routing, without the PHY and the board logic. There is no Gen3 board build yet.
+Latest result (2026-12-24, Gen3 x4 Endpoint, VU9P -2L): WNS +0.352 ns, no failing path. This is an estimate before routing, without the PHY and the board logic. There is no Gen3 board build yet.
 
 The standard equalization had brought it to -0.353 ns. These changes fixed it:
 

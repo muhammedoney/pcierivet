@@ -12,4 +12,5 @@ tb/common/rivet_blk_model_pkg.sv
 tb/common/rivet_eq_model_pkg.sv
 tb/uvm/rivet_uvm_pkg.sv
 tb/uvm/agents/rivet_pipe_channel.sv
+tb/uvm/agents/rivet_pipe_power.sv
 tb/uvm/rivet_tb_top.sv

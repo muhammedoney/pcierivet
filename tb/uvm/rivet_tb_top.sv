@@ -122,6 +122,17 @@ module rivet_tb_top;
   rivet_companion_if comp_if (.aclk(user_clk), .aresetn(dut_user_resetn));
   rivet_interrupt_if intr_if (.aclk(user_clk), .aresetn(dut_user_resetn));
 
+  // The PHY reports every PowerDown change, and checks how it is made.
+  logic [LANES-1:0] pd_phystatus;
+  rivet_pipe_power #(.LANES(LANES)) u_power (
+    .pclk       (pclk),
+    .rst_n      (dut_preset_n),
+    .powerdown  (pipe_if.powerdown),
+    .txdetectrx (pipe_if.txdetectrx),
+    .txelecidle (pipe_if.txelecidle),
+    .phystatus  (pd_phystatus)
+  );
+
   // cq_np_req driven by companion_agent (defaults to 2'b01 in driver).
 
   initial begin
@@ -229,7 +240,7 @@ module rivet_tb_top;
     .pipe_powerdown(pipe_if.powerdown),
     .pipe_rate(pipe_if.rate),
     .pipe_rxvalid(pipe_if.rxvalid),
-    .pipe_phystatus(pipe_if.phystatus),
+    .pipe_phystatus(pipe_if.phystatus | pd_phystatus),
     .pipe_phystatus_rst(pipe_if.phystatus_rst),
     .pipe_rxelecidle(pipe_if.rxelecidle),
     .pipe_rxstatus(ch_rxstatus),

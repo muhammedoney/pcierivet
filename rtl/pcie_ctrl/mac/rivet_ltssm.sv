@@ -216,6 +216,7 @@ module rivet_ltssm #(
   logic             dq_hold_q, dq_hold_d;    // Detect.Quiet: 1 ms for the PHY to settle
   logic             dq_p0_q, dq_p0_d;        // ... stay in P0 until the PHY reports the change
   logic [LANES-1:0] dq_ack_q, dq_ack_d;      // ... PhyStatus seen per lane
+  logic             wake_q, wake_d;          // leaving P1 or P0s, still in Electrical Idle
   logic             spd_same_q, spd_same_d;  // Recovery.Speed kept the rate: no PhyStatus
   logic             dis_rx_ei_q, dis_rx_ei_d;  // Disabled: the receiver went electrically idle
   logic             dis_ts_q, dis_ts_d;        // Disabled: the TS1s with Disable Link are sent
@@ -367,6 +368,37 @@ module rivet_ltssm #(
     end
   end
 
+  // Out of P1 or P0s: let PhyStatus of the operation before it pass, ask for
+  // P0, and stay in Electrical Idle until the PHY reports P0 with PhyStatus.
+  // T_WAKE_QUIET_CYC clocks without PhyStatus also cover the registers between
+  // here and the PIPE pins. A PHY that reports nothing costs 1 ms.
+  localparam int unsigned T_WAKE_QUIET_CYC = 8;
+  logic [2:0]       wake_cnt_q;
+  logic             wake_p0_q;               // P0 requested
+  logic [LANES-1:0] wake_ack_q;              // PhyStatus seen per lane since
+  wire wake_done    = wake_p0_q &&
+                      (((wake_ack_q & lane_en_q) == lane_en_q) || timer_expired);
+  // The PHY has reported the low-power state itself (L1, L0s).
+  wire low_pwr_done = ((phy_ack_q & lane_en_q) == lane_en_q) || timer_expired;
+
+  always_ff @(posedge pclk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      wake_cnt_q <= '0;
+      wake_p0_q  <= 1'b0;
+      wake_ack_q <= '0;
+    end else if (!wake_q) begin
+      wake_cnt_q <= '0;
+      wake_p0_q  <= 1'b0;
+      wake_ack_q <= '0;
+    end else if (!wake_p0_q) begin
+      wake_cnt_q <= (phystatus_i != '0) ? 3'd0 : (wake_cnt_q + 3'd1);
+      wake_p0_q  <= timer_expired ||
+                    ((phystatus_i == '0) && (wake_cnt_q == 3'(T_WAKE_QUIET_CYC - 1)));
+    end else begin
+      wake_ack_q <= wake_ack_q | phystatus_i;
+    end
+  end
+
   wire saw_any_ts = ts1_pad_any_i || ts2_pad_any_i || ts1_link_any_i ||
                     ts1_lane_any_i || ts2_cfg_any_i;
   wire rx_hot_reset = saw_any_ts && rx_train_ctrl_i[RIVET_TS_TC_HOT_RESET];
@@ -469,6 +501,7 @@ module rivet_ltssm #(
     dq_hold_d        = dq_hold_q;
     dq_p0_d          = dq_p0_q;
     dq_ack_d         = dq_ack_q;
+    wake_d           = wake_q;
     dis_rx_ei_d      = (state_q == RIVET_LTSSM_DISABLED) && dis_rx_ei_q;
     dis_ts_d         = (state_q == RIVET_LTSSM_DISABLED) && dis_ts_q;
     // Two TS1s in a row with the Loopback bit make this side the slave.
@@ -537,11 +570,15 @@ module rivet_ltssm #(
       end
 
       RIVET_LTSSM_DETECT_ACTIVE: begin
-        powerdown_o        = RIVET_PIPE_P1;
+        powerdown_o        = wake_p0_q ? RIVET_PIPE_P0 : RIVET_PIPE_P1;
         as_mac_in_detect_o = 1'b1;
-        txdetectrx_o       = !detect_wait_q;
+        txdetectrx_o       = !detect_wait_q && !wake_q;
 
-        if (detect_wait_q) begin
+        if (wake_q) begin
+          // Receivers found: P0 before the first TS1.
+          if (wake_done)
+            state_d = RIVET_LTSSM_POLLING_ACTIVE;
+        end else if (detect_wait_q) begin
           // Partial detect: wait 12 ms, then repeat the detection sequence.
           if (timer_expired) begin
             detect_wait_d = 1'b0;
@@ -556,7 +593,7 @@ module rivet_ltssm #(
           if (detect_done) begin
             if (detect_all) begin
               lane_en_d = {LANES{1'b1}};
-              state_d   = RIVET_LTSSM_POLLING_ACTIVE;
+              wake_d    = 1'b1;
             end else if (detect_none) begin
               state_d = RIVET_LTSSM_DETECT_QUIET;
             end else if (!detect_pass_q) begin
@@ -564,7 +601,7 @@ module rivet_ltssm #(
               detect_wait_d = 1'b1;
             end else if (detect_map_q == detect_prev_q) begin
               lane_en_d = detect_map_q;
-              state_d   = RIVET_LTSSM_POLLING_ACTIVE;
+              wake_d    = 1'b1;
             end else begin
               state_d = RIVET_LTSSM_DETECT_QUIET;
             end
@@ -813,16 +850,21 @@ module rivet_ltssm #(
       RIVET_LTSSM_TX_L0S: begin
         if (!speed_ei_q && !l0s_exit_q) begin
           // Enter: EIOS, then Electrical Idle.
-          os_req_c = RIVET_MAC_OS_EIOS;
+          os_req_c  = RIVET_MAC_OS_EIOS;
+          phy_ack_d = '0;
           if (os_sent_cnt_i >= 12'd2)
             speed_ei_d = 1'b1;
         end else if (speed_ei_q) begin
           // Idle: TX in EI until the request drops.
           os_req_c    = RIVET_MAC_OS_NONE;
-          powerdown_o = RIVET_PIPE_P0S;
-          if (!aspm_l0s_req_i) begin
+          powerdown_o = wake_p0_q ? RIVET_PIPE_P0 : RIVET_PIPE_P0S;
+          phy_ack_d   = phy_ack_q | phystatus_i;
+          if (wake_done) begin
+            wake_d     = 1'b0;
             speed_ei_d = 1'b0;
             l0s_exit_d = 1'b1;
+          end else if (!aspm_l0s_req_i && low_pwr_done) begin
+            wake_d     = 1'b1;
           end
         end else begin
           // Exit: FTS, then L0.
@@ -839,6 +881,7 @@ module rivet_ltssm #(
       RIVET_LTSSM_L1_ENTRY: begin
         os_req_c   = RIVET_MAC_OS_EIOS;
         l1_rx_ei_d = 1'b0;
+        phy_ack_d  = '0;
         if (os_sent_cnt_i >= 12'd2) begin
           speed_ei_d = 1'b1;
           state_d    = l23_q ? RIVET_LTSSM_L2_IDLE : RIVET_LTSSM_L1_IDLE;
@@ -847,18 +890,25 @@ module rivet_ltssm #(
 
       RIVET_LTSSM_L1_IDLE, RIVET_LTSSM_L2_IDLE: begin
         os_req_c    = RIVET_MAC_OS_NONE;
-        powerdown_o = RIVET_PIPE_P1;
+        powerdown_o = wake_p0_q ? RIVET_PIPE_P0 : RIVET_PIPE_P1;
+        phy_ack_d   = phy_ack_q | phystatus_i;
+        if (wake_q) begin
+          if (wake_done)
+            state_d = RIVET_LTSSM_RECOVERY_RCVRLOCK;
+        end
         // ASPM L1 (bench only: the request is tied off in the MAC) ends when
         // the request drops, retraining through Detect.
-        if (!l1_pm_q && !aspm_l1_req_i)
+        else if (!l1_pm_q && !aspm_l1_req_i)
           state_d = RIVET_LTSSM_DETECT_QUIET;
         else if ((rxelecidle_i & lane_en_q) == lane_en_q)
           l1_rx_ei_d = 1'b1;
-        else if (l1_rx_ei_q) begin
+        else if (l1_rx_ei_q && ((state_q == RIVET_LTSSM_L2_IDLE) || low_pwr_done)) begin
           l23_d   = 1'b0;
           l1_pm_d = 1'b0;
-          state_d = (state_q == RIVET_LTSSM_L2_IDLE) ? RIVET_LTSSM_DETECT_QUIET
-                                                     : RIVET_LTSSM_RECOVERY_RCVRLOCK;
+          if (state_q == RIVET_LTSSM_L2_IDLE)
+            state_d = RIVET_LTSSM_DETECT_QUIET;
+          else
+            wake_d  = 1'b1;
         end
       end
 
@@ -1159,6 +1209,7 @@ module rivet_ltssm #(
     if (state_d != state_q) begin
       rx_seen_d    = 1'b0;
       idle_rx_ok_d = 1'b0;
+      wake_d       = 1'b0;
     end
     // Electrical Idle ends with the first TS1 of the next state, not a cycle
     // later: at a block rate that cycle holds the start of the EIEOS.
@@ -1206,7 +1257,10 @@ module rivet_ltssm #(
     unique case (state_d)
       RIVET_LTSSM_DETECT_QUIET:          timer_limit = dq_hold_d ? T_DETECT_RATE_CYC
                                                                  : T_DETECT_QUIET_CYC;
-      RIVET_LTSSM_DETECT_ACTIVE:         timer_limit = T_DETECT_RETRY_CYC;
+      RIVET_LTSSM_DETECT_ACTIVE:         timer_limit = wake_d ? T_DETECT_RATE_CYC
+                                                              : T_DETECT_RETRY_CYC;
+      RIVET_LTSSM_L1_IDLE,
+      RIVET_LTSSM_TX_L0S:                timer_limit = T_DETECT_RATE_CYC;
       RIVET_LTSSM_POLLING_ACTIVE:        timer_limit = T_POLL_ACTIVE_CYC;
       RIVET_LTSSM_POLLING_CONFIGURATION: timer_limit = T_POLL_CFG_CYC;
       RIVET_LTSSM_CFG_LINKWIDTH_START,
@@ -1238,8 +1292,8 @@ module rivet_ltssm #(
   end
 
   // Reload on entry, on the first cycle after reset (Detect.Quiet is entered by
-  // reset, not by a transition), when Detect.Active starts its retry wait, and
-  // when the 1 ms for the PHY ends in Detect.Quiet.
+  // reset, not by a transition), when Detect.Active starts its retry wait,
+  // when the 1 ms for the PHY ends in Detect.Quiet, and when the PHY is woken.
   logic timer_init_q;
 
   always_ff @(posedge pclk_i or negedge rst_ni) begin
@@ -1248,7 +1302,8 @@ module rivet_ltssm #(
   end
 
   assign timer_load = state_change || timer_init_q ||
-                      (!detect_wait_q && detect_wait_d) || (dq_hold_q && !dq_hold_d);
+                      (!detect_wait_q && detect_wait_d) || (dq_hold_q && !dq_hold_d) ||
+                      (!wake_q && wake_d);
 
   rivet_mac_timer #(
     .WIDTH (RIVET_LTSSM_TIMER_W)
@@ -1294,6 +1349,7 @@ module rivet_ltssm #(
       dq_hold_q        <= 1'b0;
       dq_p0_q          <= 1'b0;
       dq_ack_q         <= '0;
+      wake_q           <= 1'b0;
       dis_rx_ei_q      <= 1'b0;
       dis_ts_q         <= 1'b0;
       lb_rx_q          <= 2'd0;
@@ -1342,6 +1398,7 @@ module rivet_ltssm #(
       dq_hold_q        <= dq_hold_d;
       dq_p0_q          <= dq_p0_d;
       dq_ack_q         <= dq_ack_d;
+      wake_q           <= wake_d;
       dis_rx_ei_q      <= dis_rx_ei_d;
       dis_ts_q         <= dis_ts_d;
       lb_rx_q          <= lb_rx_d;

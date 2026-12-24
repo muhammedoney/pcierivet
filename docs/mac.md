@@ -140,6 +140,14 @@ the rate change comes first, then P1, then receiver detection. The Recovery, Hot
 timeouts count twice as many PCLK cycles above 2.5 GT/s, where PCLK is twice as fast.
 `scripts/sim_ltssm_rate.ps1` checks this.
 
+**Waking the PHY.** Out of Detect, L1 and L0s the LTSSM takes one step at a time: TxDetectRx low
+for 8 clocks without a PhyStatus, then P0, then Electrical Idle until every used lane has reported P0
+with PhyStatus. Only then does it send its first ordered set. From L1 and L0s it also waits until the
+PHY has reported the low-power state. The LTSSM shows Detect.Active, L1.Idle or Tx_L0s until the PHY
+is ready. If the PHY reports nothing, the LTSSM goes on after 1 ms. On the way down, P1 or P0s starts
+in the same clock as Electrical Idle, after the last EIOS symbol. `scripts/sim_ltssm_rate.ps1` checks
+the steps, and `rivet_pipe_power` checks them at the PIPE pins in every UVM test.
+
 **Leaving L0 between packets.** A Recovery trigger or an L1 request in L0 is held (`rec_pend`).
 `tx_pkt_hold` stops new packet starts, and the LTSSM leaves L0 once the MAC is no longer inside a
 packet (`tx_pkt_busy`), so every TLP ends with END (4.2.2).
