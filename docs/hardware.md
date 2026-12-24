@@ -31,10 +31,6 @@ VPK180 is the later Premium / GTYP / Gen5 kit. The no-argument project is still 
 
 Full rationale, PG239 device list, and PHY mapping: [boards.md](boards.md). The project for this kit is `fpga/vcu118/`.
 
-`fpga/agi027/` is a Quartus compile check of the soft controller on a DK-DEV-AGI027-RA-B (AGIB027R29A1E1VB). It is not a board PHY: the kit edge is R-tile PIPE SerDes.
-
-`fpga/s10gx/` is the Gen2 ×4 Endpoint for the Stratix 10 GX H-tile kit DK-DEV-1SGX-H-A (1SG280HU2F50E2VG): soft controller plus H-tile Native PHY in PIPE mode.
-
 ## Lab status
 
 No board is available yet, so bring-up has not started. The kit we need first is a **VCU118** (EK-U1-VCU118-G, **XCVU9P**, Rev 2.0 or later), on loan or as a donation. When it arrives, follow [bring-up.md](bring-up.md).

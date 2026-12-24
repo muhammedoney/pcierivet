@@ -13,7 +13,7 @@ Rivet is pre-silicon: everything below is verified in simulation. It has not yet
 | Port roles | Endpoint, Root Port, switch Upstream Port, switch Downstream Port |
 | Link speeds | Gen2 (5 GT/s), Gen3 (8 GT/s), Gen4 (16 GT/s) |
 | Link widths | x1, x2, x4 |
-| FPGA builds | Timing-clean bitstreams for AMD VCU118 (Gen2 and Gen4 x4 Endpoint) and VMK180 (Gen2 x4 Endpoint). Intel Stratix 10 GX project in progress |
+| FPGA builds | Timing-clean bitstreams for AMD VCU118 (Gen2 and Gen4 x4 Endpoint) and VMK180 (Gen2 x4 Endpoint) |
 | Not started | Gen5, x8/x16, DMA engine, SR-IOV |
 
 ## Features
@@ -43,7 +43,6 @@ To set up the full verification environment (lint, unit benches, UVM regression 
 | Lint | [Verilator](https://verilator.org) |
 | Simulation | Siemens Questa with UVM (the testbench uses UVM; open-source simulators are not supported yet) |
 | AMD builds | Vivado 2024.2, with a license for the target device |
-| Intel builds | Quartus Prime Pro 25.3 |
 
 Clone with submodules (the CDC FIFOs come from them):
 
@@ -79,8 +78,6 @@ The FPGA projects under [fpga/](fpga) are the reference integrations: each one i
 |-------|------|---------|-------|
 | AMD Virtex UltraScale+ VCU118 | XCVU9P | [fpga/vcu118](fpga/vcu118) | Gen2 and Gen4 x4 Endpoint bitstreams. First bring-up target |
 | AMD Versal Prime VMK180 | XCVM1802 | [fpga/vmk180](fpga/vmk180) | Gen2 x4 Endpoint bitstream; Gen4 project scripted |
-| Intel Stratix 10 GX dev kit | 1SG280HU2F50E2VG | [fpga/s10gx](fpga/s10gx) | Gen2 x4 Endpoint project (H-tile PHY), compile in progress |
-| Intel Agilex 7 I-Series dev kit | AGIB027R29A1E1VB | [fpga/agi027](fpga/agi027) | Controller compile check only (no PHY) |
 
 ## Performance
 

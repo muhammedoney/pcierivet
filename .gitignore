@@ -40,12 +40,6 @@ synth/yosys/*.dot
 # Xilinx / Vivado (local only)
 fpga/vcu118/build/
 fpga/vmk180/build/
-fpga/agi027/build/
-fpga/s10gx/build/
-fpga/s10gx/ip/*.qpf
-fpga/s10gx/ip/*.qsf
-fpga/s10gx/ip/dni/
-fpga/s10gx/ip/qdb/
 *.xpr
 *.cache/
 *.hw/

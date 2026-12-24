@@ -141,7 +141,7 @@
   <!-- PHY -->
   <rect class="hdr" x="60" y="686" width="760" height="56"/>
   <text class="th" x="440" y="708">Vendor PIPE PHY</text>
-  <text class="ts" x="440" y="728">AMD PG239 (UltraScale+) · AMD PG345 (Versal) · Intel H-tile Native PHY</text>
+  <text class="ts" x="440" y="728">AMD PG239 (UltraScale+) · AMD PG345 (Versal)</text>
 
   <!-- Serial band -->
   <line class="arr" x1="250" y1="743" x2="250" y2="791"/>
