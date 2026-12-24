@@ -72,6 +72,7 @@ tb/bfm/pg239_phy/work/
 tb/bfm/pg213_ep/work/
 tb/bfm/pg213_ep/work_gen1/
 tb/bfm/pg213_ep/work_gen3/
+tb/bfm/pg213_ep/work_gen3_fulleq/
 # Local reference: ignore top-level clones by default; allow tracked submodules
 third_party/ref/*
 !third_party/ref/README.md

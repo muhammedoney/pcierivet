@@ -20,6 +20,10 @@
   make: RIVET_PG213_GEN3_EX and RIVET_PG239_GEN3_EX, by default under
   $HOME\vivado.
 
+.PARAMETER FullEq
+  Gen 3 only: AMD's Root Port model leaves out phases 2 and 3 of the link
+  equalization. This switch makes it do all phases.
+
 .PARAMETER Reverse
   Rivet DUT only: swap the live serial pairs (x4: 0-3 and 1-2; x2: 0-1).
 #>
@@ -32,6 +36,7 @@ param(
   [int]$Lanes = 4,
   [ValidateSet(1, 2, 3)]
   [int]$Gen = 2,
+  [switch]$FullEq,
   [switch]$Reverse,
   [switch]$Gui,
   [switch]$ResetRun
@@ -79,6 +84,10 @@ $SimLib  = $env:RIVET_QUESTA_SIMLIB
 $Questa213 = Join-Path $Ex213 "questa"
 $BfmRoot = Join-Path $RepoRoot "tb\bfm\pg213_ep"
 $WorkDir = Join-Path $BfmRoot $(if ($Gen -eq 2) { "work" } else { "work_gen$Gen" })
+if ($FullEq) {
+  if ($Gen -ne 3) { Write-Error "-FullEq needs -Gen 3" }
+  $WorkDir += "_fulleq"
+}
 
 function Fail([string]$Msg) { Write-Error $Msg; exit 1 }
 function Require-Path([string]$Path, [string]$Hint) {
@@ -344,6 +353,7 @@ function New-RivetCompileDo {
     "rtl/pcie_ctrl/mac/rivet_mac_scrambler.sv",
     "rtl/pcie_ctrl/mac/rivet_mac_descrambler.sv",
     "rtl/pcie_ctrl/mac/rivet_mac_lane_map.sv",
+    "rtl/pcie_ctrl/mac/rivet_mac_eq.sv",
     "rtl/pcie_ctrl/mac/rivet_mac_rx_deskew.sv",
     "rtl/pcie_ctrl/mac/rivet_mac_pipe_adapter.sv",
     "rtl/pcie_ctrl/mac/rivet_mac.sv",
@@ -411,6 +421,11 @@ function New-RivetCompileDo {
 }
 
 Copy-Item -Force (Join-Path $BfmRoot "questa\elaborate_rivet.do") (Join-Path $WorkDir "elaborate.do")
+if ($FullEq) {
+  $el = Join-Path $WorkDir "elaborate.do"
+  $g  = "vopt -G/board/RP/pcie_4_0_rport/pcie_4_0_int_inst/PL_EQ_BYPASS_PHASE23=2'b00 "
+  (Get-Content $el -Raw).Replace("vopt ", $g) | Set-Content -Path $el -Encoding ASCII
+}
 Copy-Item -Force (Join-Path $BfmRoot "questa\simulate_rivet.do") (Join-Path $WorkDir "simulate.do")
 
 if ($Step -eq "all" -or $Step -eq "compile") {

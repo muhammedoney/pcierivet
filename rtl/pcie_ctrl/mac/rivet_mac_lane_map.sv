@@ -29,7 +29,9 @@ module rivet_mac_lane_map #(
   output logic [2*LANES-1:0]               rx_datak_o,
   output logic [LANES-1:0]                 rx_valid_o,
   output logic [LANES-1:0]                 rx_os_o,
-  output logic [LANES-1:0]                 rx_start_o
+  output logic [LANES-1:0]                 rx_start_o,
+  // Physical Lane of each logical Lane
+  output logic [LANES-1:0][4:0]            map_phys_o
 );
 
   localparam int unsigned SYMS = PIPE_DATA_WIDTH / 8;
@@ -101,6 +103,7 @@ module rivet_mac_lane_map #(
     end
   end
   assign tx_valid_o = tx_valid_i;
+  assign map_phys_o = map_phys;
 
   always_comb begin
     rx_data_o  = '0;

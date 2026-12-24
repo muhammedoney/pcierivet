@@ -43,9 +43,8 @@ module rivet_mac_os_tx #(
   input  logic [7:0]                    tx_n_fts_i,
   input  logic [7:0]                    tx_rate_id_i,
   input  logic [7:0]                    tx_train_ctrl_i,
-  // Gen3 TS bytes 6 and 7. Zero outside equalization.
-  input  logic [7:0]                    tx_eq_ctrl_i = 8'h00,
-  input  logic [7:0]                    tx_eq_data_i = 8'h00,
+  // Symbols 6 to 9 of a TS1 at 8.0 and 16.0 GT/s, per lane, Symbol 6 lowest.
+  input  logic [32*LANES-1:0]           tx_ts1_eq_i = '0,
 
   // DLL payload
   input  rivet_pkg::rivet_dll_mac_tx_beat_t dll_tx_beat_i,
@@ -101,6 +100,7 @@ module rivet_mac_os_tx #(
   function automatic logic [8:0] os_symbol(input rivet_mac_os_type_e os_type,
                                            input logic [3:0]         idx,
                                            input logic [7:0]         lane_num,
+                                           input logic [31:0]        eq,
                                            input logic               is_block_rate,
                                            input logic               is_gen4);
     logic [8:0] sym;
@@ -118,10 +118,10 @@ module rivet_mac_os_tx #(
             4'd3:    sym = {1'b0, tx_n_fts_i};
             4'd4:    sym = {1'b0, tx_rate_id_i};
             4'd5:    sym = {1'b0, tx_train_ctrl_i};
-            4'd6:    sym = {1'b0, tx_eq_ctrl_i};
-            4'd7:    sym = {1'b0, (os_type == RIVET_MAC_OS_TS1) ? tx_eq_data_i : RIVET_SYM_TS2_ID};
-            4'd8, 4'd9:
-                     sym = {1'b0, (os_type == RIVET_MAC_OS_TS1) ? 8'h00 : RIVET_SYM_TS2_ID};
+            4'd6:    sym = {1'b0, (os_type == RIVET_MAC_OS_TS1) ? eq[7:0]   : 8'h00};
+            4'd7:    sym = {1'b0, (os_type == RIVET_MAC_OS_TS1) ? eq[15:8]  : RIVET_SYM_TS2_ID};
+            4'd8:    sym = {1'b0, (os_type == RIVET_MAC_OS_TS1) ? eq[23:16] : RIVET_SYM_TS2_ID};
+            4'd9:    sym = {1'b0, (os_type == RIVET_MAC_OS_TS1) ? eq[31:24] : RIVET_SYM_TS2_ID};
             default: sym = {1'b0, (os_type == RIVET_MAC_OS_TS1) ? RIVET_SYM_TS1_ID : RIVET_SYM_TS2_ID};
           endcase
         end
@@ -882,7 +882,8 @@ module rivet_mac_os_tx #(
         for (int unsigned s = 0; s < SYMS; s++) begin
           if (s >= int'(os_step))
             continue;
-          sym_tmp = os_symbol(cur, 4'(ptr_q + 5'(s)), tx_lane_num_i[8*l +: 8], gen3_pkt,
+          sym_tmp = os_symbol(cur, 4'(ptr_q + 5'(s)), tx_lane_num_i[8*l +: 8],
+                              eq_ts[32*l +: 32], gen3_pkt,
                               rate_loc_q == RIVET_PIPE_RATE_GEN4);
           if (lane_en_loc_q[l]) begin
             sym_data_d[PIPE_DATA_WIDTH*l + 8*s +: 8] = sym_tmp[7:0];
@@ -913,6 +914,14 @@ module rivet_mac_os_tx #(
         end
       end
     end
+  end
+
+  // One set of equalization fields for a whole TS1: the parity covers them all.
+  logic [32*LANES-1:0] eq_ts, eq_ts_q;
+  assign eq_ts = (ptr_q == 5'd0) ? tx_ts1_eq_i : eq_ts_q;
+  always_ff @(posedge pclk_i or negedge rst_ni) begin
+    if (!rst_ni) eq_ts_q <= '0;
+    else         eq_ts_q <= eq_ts;
   end
 
   assign sym_valid_d = take_dllp ||

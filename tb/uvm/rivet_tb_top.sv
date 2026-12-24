@@ -279,10 +279,7 @@ module rivet_tb_top;
     status_if.rq_watch_arm     = 1'b0;
     status_if.rq_watch_b0      = 8'h00;
     status_if.rq_watch_hit     = 1'b0;
-    status_if.eq_search        = 1'b0;
     status_if.margin_msg       = 8'h00;
-    status_if.coeff_go         = 1'b0;
-    status_if.coeff_value      = 6'h00;
     status_if.pipe_rate_force = 1'b0;
     status_if.pipe_rate_value = 3'd0;
     status_if.block_tx_go     = 1'b0;
@@ -431,43 +428,35 @@ module rivet_tb_top;
     else                                     release dut.u_mac.link_disable_req;
   end
 
-  always @(status_if.eq_search) begin
-    if (status_if.eq_search === 1'b1) force dut.u_mac.eq_search = 1'b1;
-    else                              release dut.u_mac.eq_search;
-  end
-
   always @(status_if.margin_msg) begin
     if (status_if.margin_msg !== 8'h00) force dut.u_mac.margin_msg = status_if.margin_msg;
     else                                release dut.u_mac.margin_msg;
   end
 
+  // The PHY side of the equalization ports.
+  int phy_eq_errors, phy_eq_errors_q;
+  rivet_phy_eq_model #(.LANES (LANES)) u_phy_eq (
+    .clk            (pclk),
+    .rst_n          (preset_n),
+    .txeq_ctrl      (pipe_if.txeq_ctrl),
+    .txeq_preset    (pipe_if.txeq_preset),
+    .txeq_coeff     (pipe_if.txeq_coeff),
+    .txeq_fs        (pipe_if.txeq_fs),
+    .txeq_lf        (pipe_if.txeq_lf),
+    .txeq_new_coeff (pipe_if.txeq_new_coeff),
+    .txeq_done      (pipe_if.txeq_done),
+    .rxeq_ctrl      (pipe_if.rxeq_ctrl),
+    .rxeq_done      (pipe_if.rxeq_done),
+    .errors         (phy_eq_errors)
+  );
   always @(posedge pclk) begin
-    if (!preset_n) begin
-      status_if.eq_saw_preset0 <= 1'b0;
-      status_if.eq_saw_preset1 <= 1'b0;
-    end else begin
-      if (status_if.eq_search && (status_if.cfg_ltssm_state == 6'h28) &&
-          (pipe_if.txeq_preset[3:0] == 4'h0))
-        status_if.eq_saw_preset0 <= 1'b1;
-      if (status_if.eq_search &&
-          ((status_if.cfg_ltssm_state == 6'h29) ||
-           (status_if.cfg_ltssm_state == 6'h2A) ||
-           (status_if.cfg_ltssm_state == 6'h2B)) &&
-          (pipe_if.txeq_preset[3:0] == 4'h1))
-        status_if.eq_saw_preset1 <= 1'b1;
-    end
-    if (status_if.coeff_go === 1'b1) begin
-      force dut.pipe_rxeq_adapt_done = {LANES{1'b1}};
-      force dut.pipe_rxeq_new_txcoeff = {{(18*LANES-6){1'b0}}, status_if.coeff_value};
-    end else begin
-      release dut.pipe_rxeq_adapt_done;
-      release dut.pipe_rxeq_new_txcoeff;
-    end
+    phy_eq_errors_q <= phy_eq_errors;
+    if (preset_n && (phy_eq_errors != 0) && (phy_eq_errors != phy_eq_errors_q))
+      `uvm_error("PHY_EQ", $sformatf("%0d wrong commands on the equalization ports", phy_eq_errors))
   end
 
-  assign status_if.txmargin    = pipe_if.txmargin;
-  assign status_if.txeq_coeff0 = pipe_if.txeq_coeff[5:0];
-  assign status_if.txeq_ctrl0  = pipe_if.txeq_ctrl[1:0];
+  assign status_if.txmargin = pipe_if.txmargin;
+  assign status_if.tx_coeff = 72'(pipe_if.txeq_new_coeff);
 
   // Directed Gen3 block test. Class code must not hierarchical-reference this module.
   always @(status_if.pipe_rate_force or status_if.pipe_rate_value) begin

@@ -41,14 +41,9 @@ class rivet_pipe_driver extends uvm_driver #(rivet_pipe_item);
     vif.rxstatus        <= '0;
     vif.phystatus       <= '0;
     vif.phystatus_rst   <= '0;
-    vif.txeq_fs         <= '0;
-    vif.txeq_lf         <= '0;
-    vif.txeq_new_coeff  <= '0;
-    vif.txeq_done       <= '0;
     vif.rxeq_preset_sel <= '0;
     vif.rxeq_new_txcoeff<= '0;
     vif.rxeq_adapt_done <= '0;
-    vif.rxeq_done       <= '0;
   endtask
 
   task drive_item(rivet_pipe_item req);

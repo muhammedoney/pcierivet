@@ -1,7 +1,7 @@
 # Rivet roadmap
 
 **Default elaboration: Gen2** (`MODE=EP`, `GEN=2`, lanes ×1/×2/×4, 16-bit PIPE).  
-**In simulation:** Gen3 and Gen4 x4 for EP, RC, USP, and DSP, including RC config, CplD, directed reset, a posted switch hop, and opt-in equalization. **Primary verified width: ×4.** Gen5 is not started. See [gen-evolution.md](gen-evolution.md).
+**In simulation:** Gen3 and Gen4 x4 for EP, RC, USP, and DSP, including RC config, CplD, directed reset, a posted switch hop, and equalization. **Primary verified width: ×4.** Gen5 is not started. See [gen-evolution.md](gen-evolution.md).
 
 ## Phase 0 — Bootstrap (done)
 
@@ -66,14 +66,14 @@ Every current Gen2 EP smoke stays green after each slice.
 - Endpoint x4 reaches L0 at 16 GT/s through a second equalization, then one MemWr32 and one CplD.
 - Gates: `smoke_gen4_l0_x4`, `smoke_gen4_memwr_x4`, `smoke_gen4_cpld_x4` (see [verification.md](verification.md)).
 - Procedure: [2026-11-23-gen3-gen4-ep](design/2026-11-23-gen3-gen4-ep.md) Tasks 7–11.
-- 64-bit US+ datapath. Opt-in preset search, one coefficient, and a margin nibble landed in Phase 8. Gen5 is not started.
+- 64-bit US+ datapath. A margin nibble landed in Phase 8. Gen5 is not started.
 - Details: [gen-evolution.md](gen-evolution.md)
 
 ## Phase 6 — Gen3 port roles (closed 2026-11-25)
 
 Design: [2026-11-25-gen3-usp-dsp-rc](design/2026-11-25-gen3-usp-dsp-rc.md).
 
-USP is the same upstream equalization slave as EP. RC and DSP are the downstream master: EQ byte `8'h0A` and preset `8'h01`. The UVM peer's `peer_upstream` mode is the slave for RC and DSP. Each mode reaches L0 at 8 GT/s and posts one RQ MemWr32. Config TLPs at 8 GT/s and switch forwarding are not in this phase. Gen4 port roles are Phase 7.
+USP is the same upstream equalization slave as EP. RC and DSP are the downstream master. The UVM peer's `peer_upstream` mode is the slave for RC and DSP. Each mode reaches L0 at 8 GT/s and posts one RQ MemWr32. Config TLPs at 8 GT/s and switch forwarding are not in this phase. Gen4 port roles are Phase 7.
 
 | Slice | Content | Gate |
 |-------|---------|------|
@@ -85,7 +85,7 @@ USP is the same upstream equalization slave as EP. RC and DSP are the downstream
 
 Design: [2026-11-25-gen4-usp-dsp-rc](design/2026-11-25-gen4-usp-dsp-rc.md).
 
-The Gen3 downstream master already transmits EQ byte `8'h0A` and preset `8'h01` at any PIPE rate, so this phase changes no LTSSM RTL. USP uses the existing Gen4 downstream peer. RC and DSP set `peer_upstream`. After Gen3 L0 that slave holds speed-change TS2 (rate byte `8'h9E`) until TxElecIdle, then repeats the equalization walk at 16 GT/s. Each mode reaches L0 at 16 GT/s and posts one RQ MemWr32.
+The Gen3 downstream master already works at any PIPE rate, so this phase changes no LTSSM RTL. USP uses the existing Gen4 downstream peer. RC and DSP set `peer_upstream`. After Gen3 L0 that slave holds speed-change TS2 (rate byte `8'h9E`) until TxElecIdle, then repeats the equalization walk at 16 GT/s. Each mode reaches L0 at 16 GT/s and posts one RQ MemWr32.
 
 | Slice | Content | Gate |
 |-------|---------|------|
@@ -95,7 +95,7 @@ The Gen3 downstream master already transmits EQ byte `8'h0A` and preset `8'h01` 
 
 ## Phase 8 — Config, completions, reset, switch hop, equalization
 
-Closed 2026-11-25. Gen3 first, then the same shapes at Gen4. Default elaboration is still `GEN=2`, 16-bit PIPE, `MODE=EP`. Preset search stays off unless the testbench forces `eq_search`.
+Closed 2026-11-25. Gen3 first, then the same shapes at Gen4. Default elaboration is still `GEN=2`, 16-bit PIPE, `MODE=EP`.
 
 | Slice | Content | Gate |
 |-------|---------|------|
@@ -103,7 +103,7 @@ Closed 2026-11-25. Gen3 first, then the same shapes at Gen4. Default elaboration
 | **8B CplD** | USP, DSP, and RC post one CplD after L0 | `smoke_gen3_cpld_{usp,dsp,rc}_x4`, `smoke_gen4_cpld_{usp,dsp,rc}_x4` |
 | **8C Reset** | Hot Reset and Link Disable from L0. Endpoint reacts to TS byte 5. RC originates and the peer answers with a clean directed TS. | `smoke_hot_reset_gen3_x4`, `smoke_hot_reset_gen3_rc_x4`, `smoke_disabled_gen3_x4`, `smoke_disabled_gen3_rc_x4`, and the Gen4 twins |
 | **8D Switch hop** | `rivet_sw_posted_fwd` rewrites a CQ MemWr into the RQ descriptor at 64, 128, and 256 bits and drops config. It is the fabric between two controllers, not a second trained link. | `tb/switch/rivet_sw_fwd_tb.sv` |
-| **8E Equalization** | Opt-in EQ0 sends preset 0. With no phase-2 echo it moves to preset 1 and `8'h0A`. Adaptation done copies the new cursor into `pipe_txeq_coeff` with ctrl `2'b10`. A margin message whose high nibble is `4'h1` drives `pipe_txmargin`. | `smoke_eq_search_gen3_x4`, `smoke_eq_search_gen4_x4` |
+| **8E Equalization** | An opt-in preset search and a margin message whose high nibble is `4'h1` and which drives `pipe_txmargin`. The search was replaced by the standard phases 0 to 3 on 24 December 2026, see [mac.md](mac.md#link-equalization). | `smoke_eq_req_gen3_x4`, `smoke_eq_req_gen4_x4`, and `_rc_x4` of both |
 
 ## Phase 9+ — Gen5
 

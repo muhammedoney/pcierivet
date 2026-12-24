@@ -61,8 +61,11 @@ module rivet_mac_os_rx #(
   output logic [7:0]         rx_n_fts_o,
   output logic [7:0]         rx_rate_id_o,
   output logic [7:0]         rx_train_ctrl_o,
-  output logic [7:0]         rx_eq_ctrl_o,
-  output logic [7:0]         rx_eq_data_o,
+  // 8.0 and 16.0 GT/s, one pulse per Lane and TS: a valid TS1 with its Symbols
+  // 6 to 9 (Symbol 6 lowest), or any other TS.
+  output logic [LANES-1:0]    rx_ts1_eq_vld_o,
+  output logic [LANES-1:0]    rx_ts1_eq_break_o,
+  output logic [32*LANES-1:0] rx_ts1_eq_o,
   // Transmitter Preset of the last EQ TS2 at 2.5 or 5.0 GT/s, per lane. Not
   // valid once a standard TS2 follows. capture_clr_i keeps it.
   output logic [LANES-1:0]   rx_eq_preset_vld_o,
@@ -199,21 +202,25 @@ module rivet_mac_os_rx #(
   logic [7:0]       dcap_n_fts    [LANES];
   logic [7:0]       dcap_rate_id  [LANES];
   logic [7:0]       dcap_train    [LANES];
-  logic [7:0]       dcap_eq_ctrl  [LANES];
-  logic [7:0]       dcap_eq_data  [LANES];
+  logic [31:0]      dcap_eq       [LANES];   // TS1 symbols 6 to 9
+  logic [LANES-1:0] det_ts1_blk;
   logic [LANES-1:0] det_eq;                 // EQ TS1 or EQ TS2 at 8b/10b
   logic [3:0]       dcap_preset   [LANES];
 
   // Symbols 10 to 13 of a block, low byte first: the identifier in both TSs
   // (4.2.4.1). Symbols 14 and 15 may hold DC balance values instead.
   logic [31:0] blk_id [LANES];
+  logic [15:0] blk_89 [LANES];   // Symbols 8 and 9: still on the bus at 16.0 GT/s
   for (genvar l = 0; l < LANES; l++) begin : g_blk_id
     wire [31:0] id_g3 = {sym_data_i[PIPE_DATA_WIDTH*l +: 16], blk_q[l][11], blk_q[l][10]};
     if (PIPE_DATA_WIDTH == 64) begin : g_64
       assign blk_id[l] = (rate_i == RIVET_PIPE_RATE_GEN4)
           ? sym_data_i[PIPE_DATA_WIDTH*l + 16 +: 32] : id_g3;
+      assign blk_89[l] = (rate_i == RIVET_PIPE_RATE_GEN4)
+          ? sym_data_i[PIPE_DATA_WIDTH*l +: 16] : {blk_q[l][9], blk_q[l][8]};
     end else begin : g_32
       assign blk_id[l] = id_g3;
+      assign blk_89[l] = {blk_q[l][9], blk_q[l][8]};
     end
   end
 
@@ -230,6 +237,7 @@ module rivet_mac_os_rx #(
     det_ts2_cfg  = '0;
     det_any_ts   = '0;
     det_ts_cut   = '0;
+    det_ts1_blk  = '0;
     det_inverted = '0;
     det_idle     = '0;
     det_k        = '0;
@@ -240,8 +248,7 @@ module rivet_mac_os_rx #(
       dcap_n_fts[l]    = '0;
       dcap_rate_id[l]  = '0;
       dcap_train[l]    = '0;
-      dcap_eq_ctrl[l]  = '0;
-      dcap_eq_data[l]  = '0;
+      dcap_eq[l]       = '0;
       det_eq[l]        = 1'b0;
       dcap_preset[l]   = '0;
 
@@ -250,24 +257,29 @@ module rivet_mac_os_rx #(
           (((rate_i == RIVET_PIPE_RATE_GEN3) && (blk_n_q[l] == 5'd12)) ||
            ((rate_i == RIVET_PIPE_RATE_GEN4) && (blk_n_q[l] == 5'd8))) &&
           ts_blk_id(blk_q[l][0], blk_id[l])) begin
-        det_any_ts[l]   = 1'b1;
+        // Equalization fields are in the TS1 only. A TS1 with a wrong parity
+        // bit is not valid (4.2.4.1) and ends the run.
+        if (blk_q[l][0] == RIVET_SYM_TS1_BLK) begin
+          dcap_eq[l]     = {blk_89[l], blk_q[l][7], blk_q[l][6]};
+          det_ts1_blk[l] = !(^dcap_eq[l]);
+        end
+        det_any_ts[l]    = (blk_q[l][0] != RIVET_SYM_TS1_BLK) || det_ts1_blk[l];
+        det_ts_cut[l]    = !det_any_ts[l];
         dcap_link_num[l] = blk_q[l][1];
         dcap_lane_num[l] = blk_q[l][2];
         dcap_n_fts[l]    = blk_q[l][3];
         dcap_rate_id[l]  = blk_q[l][4];
         dcap_train[l]    = blk_q[l][5];
-        // Equalization fields are in the TS1 only.
-        if (blk_q[l][0] == RIVET_SYM_TS1_BLK) begin
-          dcap_eq_ctrl[l] = blk_q[l][6];
-          dcap_eq_data[l] = blk_q[l][7];
-        end
-        if (blk_q[l][0] == RIVET_SYM_TS1_BLK) begin
+        if (!det_any_ts[l]) begin
+          // Nothing to count
+        end else if (blk_q[l][0] == RIVET_SYM_TS1_BLK) begin
           if ((blk_q[l][1] == RIVET_SYM_PAD) && (blk_q[l][2] == RIVET_SYM_PAD))
             det_ts1_pad[l] = 1'b1;
           else if ((blk_q[l][1] != RIVET_SYM_PAD) && (blk_q[l][2] == RIVET_SYM_PAD))
             det_ts1_link[l] = 1'b1;
           else if ((blk_q[l][1] != RIVET_SYM_PAD) && (blk_q[l][2] != RIVET_SYM_PAD))
-            det_ts1_lane[l] = 1'b1;
+            // For Recovery.RcvrLock: the partner is out of equalization too.
+            det_ts1_lane[l] = (blk_q[l][6][1:0] == 2'b00);
         end else if ((blk_q[l][1] == RIVET_SYM_PAD) && (blk_q[l][2] == RIVET_SYM_PAD)) begin
           det_ts2_pad[l] = 1'b1;
         end else if ((blk_q[l][1] != RIVET_SYM_PAD) && (blk_q[l][2] != RIVET_SYM_PAD)) begin
@@ -399,8 +411,8 @@ module rivet_mac_os_rx #(
   logic [7:0]       cap_n_fts    [LANES];
   logic [7:0]       cap_rate_id  [LANES];
   logic [7:0]       cap_train    [LANES];
-  logic [7:0]       cap_eq_ctrl  [LANES];
-  logic [7:0]       cap_eq_data  [LANES];
+  logic [LANES-1:0] hit_ts1_blk;
+  logic [31:0]      cap_eq       [LANES];
   logic [LANES-1:0] hit_eq;
   logic [3:0]       cap_preset   [LANES];
 
@@ -413,6 +425,7 @@ module rivet_mac_os_rx #(
       hit_ts2_cfg  <= '0;
       hit_any_ts   <= '0;
       hit_ts_cut   <= '0;
+      hit_ts1_blk  <= '0;
       hit_inverted <= '0;
       hit_eq       <= '0;
       hit_idle     <= '0;
@@ -424,8 +437,7 @@ module rivet_mac_os_rx #(
         cap_n_fts[l]    <= '0;
         cap_rate_id[l]  <= '0;
         cap_train[l]    <= '0;
-        cap_eq_ctrl[l]  <= '0;
-        cap_eq_data[l]  <= '0;
+        cap_eq[l]       <= '0;
         cap_preset[l]   <= '0;
       end
     end else begin
@@ -436,6 +448,7 @@ module rivet_mac_os_rx #(
       hit_ts2_cfg  <= capture_clr_i ? '0 : det_ts2_cfg;
       hit_any_ts   <= capture_clr_i ? '0 : det_any_ts;
       hit_ts_cut   <= capture_clr_i ? '0 : det_ts_cut;
+      hit_ts1_blk  <= capture_clr_i ? '0 : det_ts1_blk;
       hit_inverted <= capture_clr_i ? '0 : det_inverted;
       hit_eq       <= capture_clr_i ? '0 : det_eq;
       hit_idle     <= capture_clr_i ? '0 : det_idle;
@@ -447,8 +460,7 @@ module rivet_mac_os_rx #(
         cap_n_fts[l]    <= dcap_n_fts[l];
         cap_rate_id[l]  <= dcap_rate_id[l];
         cap_train[l]    <= dcap_train[l];
-        cap_eq_ctrl[l]  <= dcap_eq_ctrl[l];
-        cap_eq_data[l]  <= dcap_eq_data[l];
+        cap_eq[l]       <= dcap_eq[l];
         cap_preset[l]   <= dcap_preset[l];
       end
     end
@@ -468,8 +480,6 @@ module rivet_mac_os_rx #(
   logic [7:0]       n_fts_q;
   logic [7:0]       rate_id_q;
   logic [7:0]       train_q;
-  logic [7:0]       eq_ctrl_q;
-  logic [7:0]       eq_data_q;
   logic [7:0]       lane_num_q     [LANES];
   logic [7:0]       lane_num_ref_q [LANES];
   logic             lane_num_seen_q;
@@ -594,8 +604,6 @@ module rivet_mac_os_rx #(
       n_fts_q         <= '0;
       rate_id_q       <= '0;
       train_q         <= '0;
-      eq_ctrl_q       <= '0;
-      eq_data_q       <= '0;
       lane_num_seen_q <= 1'b0;
       inverted_q      <= '0;
       deskew_q        <= 1'b0;
@@ -635,8 +643,6 @@ module rivet_mac_os_rx #(
             n_fts_q    <= cap_n_fts[l];
             rate_id_q  <= cap_rate_id[l];
             train_q    <= cap_train[l];
-            eq_ctrl_q  <= cap_eq_ctrl[l];
-            eq_data_q  <= cap_eq_data[l];
           end
         end
       end
@@ -739,8 +745,10 @@ module rivet_mac_os_rx #(
   assign rx_n_fts_o          = n_fts_q;
   assign rx_rate_id_o        = rate_id_q;
   assign rx_train_ctrl_o     = train_q;
-  assign rx_eq_ctrl_o        = eq_ctrl_q;
-  assign rx_eq_data_o        = eq_data_q;
+  assign rx_ts1_eq_vld_o     = hit_ts1_blk;
+  assign rx_ts1_eq_break_o   = (hit_any_ts | hit_ts_cut) & ~hit_ts1_blk;
+  always_comb
+    for (int unsigned l = 0; l < LANES; l++) rx_ts1_eq_o[32*l +: 32] = cap_eq[l];
   assign rx_eq_preset_vld_o  = preset_vld_q;
   assign polarity_inverted_o = inverted_q;
   assign deskew_done_o       = (LANES == 1) ? 1'b1 : deskew_q;

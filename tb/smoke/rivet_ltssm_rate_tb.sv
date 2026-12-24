@@ -92,7 +92,7 @@ module rivet_ltssm_rate_tb #(
     .rx_link_num_i (8'h00), .rx_lane_num_i ({8'd3, 8'd2, 8'd1, 8'd0}),
     .rx_rate_id_i ({heard && spd_bit && in_rec, adv}),
     .rx_train_ctrl_i ({7'h00, hot_reset}), .rx_n_fts_i (8'h20),
-    .rx_eq_ctrl_i ('0), .rx_eq_data_i ('0), .polarity_inverted_i ('0),
+    .polarity_inverted_i ('0),
     .deskew_done_i (1'b1), .rx_err_i (rx_err), .nak_storm_i (1'b0),
     .aspm_l0s_req_i (1'b0), .aspm_l1_req_i (1'b0),
     .hot_reset_req_i (1'b0), .link_disable_req_i (1'b0),

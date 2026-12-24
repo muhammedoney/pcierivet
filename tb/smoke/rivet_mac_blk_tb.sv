@@ -42,6 +42,14 @@ module rivet_mac_blk_tb #(
   // ---- device under test --------------------------------------------------
   logic [2:0]             rate = RIVET_PIPE_RATE_GEN2;
   rivet_mac_os_type_e     os_req = RIVET_MAC_OS_NONE;
+  // Equalization fields of the TS1s, Symbol 6 lowest: two sets with the right
+  // parity, and one with a wrong parity bit.
+  localparam logic [31:0] EQ_A = 32'h0828_0320, EQ_B = 32'h0D1B_00D0, EQ_BAD = EQ_A ^ 32'h8000_0000;
+  logic [LANES-1:0]       eq_alt = LANES'(4'b1010);   // Lanes 1 and 3 send EQ_B
+  logic                   eq_bad = 1'b0;
+  logic [32*LANES-1:0]    tx_eq;
+  always_comb for (int l = 0; l < LANES; l++)
+    tx_eq[32*l +: 32] = eq_bad ? EQ_BAD : (eq_alt[l] ? EQ_B : EQ_A);
   logic                   cnt_clr = 1'b0, pkt_en = 1'b0;
   rivet_dll_mac_tx_beat_t beat = '0;
   logic                   beat_v = 1'b0, beat_r;
@@ -65,7 +73,7 @@ module rivet_mac_blk_tb #(
     .lane_en_i('1), .pkt_en_i(pkt_en),
     .tx_link_num_i(8'h5A), .tx_lane_num_i(lane_num), .tx_link_pad_i(1'b0), .tx_lane_pad_i(1'b0),
     .tx_n_fts_i(8'h20), .tx_rate_id_i(8'h1E), .tx_train_ctrl_i(8'h00),
-    .tx_eq_ctrl_i(8'h02), .tx_eq_data_i(8'h01),
+    .tx_ts1_eq_i(tx_eq),
     .dll_tx_beat_i(beat), .dll_tx_valid_i(beat_v), .dll_tx_ready_o(beat_r),
     .sym_data_o(s_d), .sym_datak_o(s_k), .sym_os_d_o(s_osd), .sym_valid_o(s_v),
     .sym_blk_start_o(s_st), .sym_pause_o(s_ps), .os_sent_cnt_o(sent));
@@ -88,9 +96,7 @@ module rivet_mac_blk_tb #(
     .pipe_rxdata_i(q_d), .pipe_rxdatak_i('0), .pipe_rxdata_valid_i(q_v),
     .pipe_rxstart_block_i(q_st), .pipe_rxsync_header_i(q_hdr),
     .pipe_rxvalid_i('1), .pipe_phystatus_i('0), .pipe_phystatus_rst_i('0),
-    .pipe_rxelecidle_i('0), .pipe_rxstatus_i('0), .pipe_txeq_fs_i('0), .pipe_txeq_lf_i('0),
-    .pipe_txeq_new_coeff_i('0), .pipe_txeq_done_i('0), .pipe_rxeq_preset_sel_i('0),
-    .pipe_rxeq_new_txcoeff_i('0), .pipe_rxeq_adapt_done_i('0), .pipe_rxeq_done_i('0));
+    .pipe_rxelecidle_i('0), .pipe_rxstatus_i('0));
 
   rivet_mac_descrambler #(.LANES(LANES), .PIPE_DATA_WIDTH(PW)) u_dsc (
     .pclk_i(clk), .rst_ni(rst_n), .rate_i(rate),
@@ -100,7 +106,18 @@ module rivet_mac_blk_tb #(
 
   logic                   cap_clr = 1'b0;
   logic                   ts1_all, ts2_all, idle_all, ts_any, rx_err;
-  logic [7:0]             rx_link, rx_rate, rx_eqc, rx_eqd;
+  logic [7:0]             rx_link, rx_rate;
+  logic [LANES-1:0]       eq_v, eq_brk;
+  logic [32*LANES-1:0]    rx_eq;
+  int                     n_eq = 0, n_eq_bad = 0, n_eq_brk = 0;
+  always @(posedge clk) if (rst_n)
+    for (int l = 0; l < LANES; l++) begin
+      if (eq_v[l]) begin
+        n_eq++;
+        if (rx_eq[32*l +: 32] != (eq_alt[l] ? EQ_B : EQ_A)) n_eq_bad++;
+      end
+      if (eq_brk[l]) n_eq_brk++;
+    end
   logic [8*LANES-1:0]     rx_lanes;
   rivet_dll_mac_rx_beat_t rb;
   logic                   rbv;
@@ -110,7 +127,7 @@ module rivet_mac_blk_tb #(
     .block_start_i(r_st), .rxstatus_i('0), .lane_en_i('1), .capture_clr_i(cap_clr),
     .ts_lock_all_o(ts1_all), .ts2_cfg_all_o(ts2_all), .idle_all_o(idle_all),
     .ts_rx_any_o(ts_any), .rx_link_num_o(rx_link), .rx_lane_num_o(rx_lanes),
-    .rx_rate_id_o(rx_rate), .rx_eq_ctrl_o(rx_eqc), .rx_eq_data_o(rx_eqd), .rx_err_o(rx_err),
+    .rx_rate_id_o(rx_rate), .rx_ts1_eq_vld_o(eq_v), .rx_ts1_eq_break_o(eq_brk), .rx_ts1_eq_o(rx_eq), .rx_err_o(rx_err),
     .dll_rx_beat_o(rb), .dll_rx_valid_o(rbv), .dll_rx_ready_i(1'b1));
 
   // ---- transmit checker ---------------------------------------------------
@@ -283,7 +300,26 @@ module rivet_mac_blk_tb #(
     tx_clean("TS1");
     check(ts1_all, "receiver: TS1s on every lane");
     check((rx_link == 8'h5A) && (rx_rate == 8'h1E) && (rx_lanes == lane_num), "receiver: link, lanes and rate");
-    check((rx_eqc == 8'h02) && (rx_eqd == 8'h01), "receiver: symbols 6 and 7 of TS1");
+    check((n_eq >= 560 * LANES) && (n_eq_bad == 0) && (n_eq_brk == 0),
+          "receiver: symbols 6 to 9 of every TS1");
+    // The fields change at any time, but never inside a TS1.
+    for (int i = 0; i < 300; i++) begin
+      step(1 + (i % 7));
+      eq_alt = ~eq_alt;
+    end
+    blocks(10);
+    check(n_eq_brk == 0, "receiver: TS1 fields never mixed");
+    // A TS1 with a wrong parity bit is no TS1.
+    eq_bad = 1'b1;
+    blocks(40);
+    clr_rx();
+    n_eq = 0;
+    n_eq_brk = 0;
+    blocks(40);
+    check((n_eq == 0) && (n_eq_brk >= 36 * LANES) && !ts1_all, "receiver: TS1s with wrong parity dropped");
+    eq_bad = 1'b0;
+    blocks(40);
+    check(ts1_all, "receiver: TS1s again");
     clr_rx();
     ask(RIVET_MAC_OS_TS2);
     blocks(100);

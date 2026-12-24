@@ -274,6 +274,7 @@ function New-CompileDo {
       "rtl/pcie_ctrl/mac/rivet_mac_scrambler.sv",
       "rtl/pcie_ctrl/mac/rivet_mac_descrambler.sv",
       "rtl/pcie_ctrl/mac/rivet_mac_lane_map.sv",
+      "rtl/pcie_ctrl/mac/rivet_mac_eq.sv",
       "rtl/pcie_ctrl/mac/rivet_mac_rx_deskew.sv",
       "rtl/pcie_ctrl/mac/rivet_mac_pipe_adapter.sv",
       "rtl/pcie_ctrl/mac/rivet_mac.sv",

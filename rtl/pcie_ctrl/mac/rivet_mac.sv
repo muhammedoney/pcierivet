@@ -158,12 +158,13 @@ module rivet_mac #(
   logic [7:0]         rx_n_fts;
   logic [7:0]         rx_rate_id;
   logic [7:0]         rx_train_ctrl;
-  logic [7:0]         rx_eq_ctrl;
-  logic [7:0]         rx_eq_data;
-  logic [7:0]         tx_eq_ctrl;
-  logic [7:0]         tx_eq_data;
-  logic [1:0]         txeq_ctrl;
-  logic [3:0]         txeq_preset;
+  logic [LANES-1:0]    rx_ts1_eq_vld, rx_ts1_eq_break;
+  logic [32*LANES-1:0] rx_ts1_eq, tx_ts1_eq;
+  logic [LANES-1:0]    rx_eq_preset_vld;
+  logic [4*LANES-1:0]  rx_eq_preset;
+  logic [3:0]          eq_ec_all;
+  logic                eq_apply, eq_ready, eq_done;
+  logic [LANES-1:0][4:0] map_phys;
   logic               rx_lane_num_changed;
   logic [LANES-1:0]   polarity_inverted;
   logic               deskew_done;
@@ -189,11 +190,9 @@ module rivet_mac #(
   assign aspm_l1_req      = 1'b0;
   assign hot_reset_req    = 1'b0;
   assign link_disable_req = 1'b0;
-  // Opt-in equalization search and a PIPE margin message. Tied off here;
-  // the testbench forces the nets the same way it forces Hot Reset.
-  logic               eq_search;
+  // PIPE margin message. Tied off here; the testbench forces the net the same
+  // way it forces Hot Reset.
   logic [7:0]         margin_msg;
-  assign eq_search  = 1'b0;
   assign margin_msg = 8'h00;
 
   logic [PIPE_DATA_WIDTH*LANES-1:0] map_tx_data;
@@ -277,6 +276,7 @@ module rivet_mac #(
     .T_CFG_COMPLETE_CYC (rivet_scale_cyc(RIVET_T_2MS_CYC,  LTSSM_TIMER_SCALE)),
     .T_CFG_IDLE_CYC     (rivet_scale_cyc(RIVET_T_2MS_CYC,  LTSSM_TIMER_SCALE)),
     .T_RCVRLOCK_CYC     (rivet_scale_cyc(RIVET_T_24MS_CYC, LTSSM_TIMER_SCALE)),
+    .T_EQ_4MS_CYC       (rivet_scale_cyc(4 * RIVET_T_2MS_CYC, LTSSM_TIMER_SCALE)),
     .T_HOT_RESET_CYC    (rivet_scale_cyc(RIVET_T_2MS_CYC,  LTSSM_TIMER_SCALE)),
     .T_DISABLED_CYC     (rivet_scale_cyc(RIVET_T_2MS_CYC,  LTSSM_TIMER_SCALE)),
     .N_TS1_POLLING      (N_TS1_POLLING)
@@ -309,8 +309,6 @@ module rivet_mac #(
     .rx_rate_id_i         (rx_rate_id),
     .rx_train_ctrl_i      (rx_train_ctrl),
     .rx_n_fts_i           (rx_n_fts),
-    .rx_eq_ctrl_i         (rx_eq_ctrl),
-    .rx_eq_data_i         (rx_eq_data),
     .polarity_inverted_i  (polarity_inverted),
     .deskew_done_i        (deskew_done),
     .rx_err_i             (rx_err),
@@ -322,7 +320,11 @@ module rivet_mac #(
     .pm_enter_l23_i       (pm_enter_l23_i),
     .hot_reset_req_i      (hot_reset_req),
     .link_disable_req_i   (link_disable_req),
-    .eq_search_i          (eq_search),
+    .eq_ec_i              (eq_ec_all),
+    .eq_ready_i           (eq_ready),
+    .eq_done_i            (eq_done),
+    .eq_ts2_i             (|rx_eq_preset_vld),
+    .eq_apply_o           (eq_apply),
     .os_req_o             (os_req),
     .os_req_valid_o       (os_req_valid),
     .os_cnt_clr_o         (os_cnt_clr),
@@ -333,8 +335,6 @@ module rivet_mac #(
     .tx_n_fts_o           (tx_n_fts),
     .tx_rate_id_o         (tx_rate_id),
     .tx_train_ctrl_o      (tx_train_ctrl),
-    .tx_eq_ctrl_o         (tx_eq_ctrl),
-    .tx_eq_data_o         (tx_eq_data),
     .os_sent_cnt_i        (os_sent_cnt),
     .capture_clr_o        (capture_clr),
     .lane_en_o            (lane_en),
@@ -344,8 +344,6 @@ module rivet_mac #(
     .rxpolarity_o         (rxpolarity),
     .powerdown_o          (powerdown),
     .rate_o               (rate),
-    .txeq_ctrl_o          (txeq_ctrl),
-    .txeq_preset_o        (txeq_preset),
     .as_mac_in_detect_o   (as_mac_in_detect),
     .as_cdr_hold_req_o    (as_cdr_hold_req),
     .as_mac_in_L0_o       (as_mac_in_L0),
@@ -383,8 +381,7 @@ module rivet_mac #(
     .tx_rate_id_i    (tx_rate_id),
     .rate_i          (rate),
     .tx_train_ctrl_i (tx_train_ctrl),
-    .tx_eq_ctrl_i    (tx_eq_ctrl),
-    .tx_eq_data_i    (tx_eq_data),
+    .tx_ts1_eq_i     (tx_ts1_eq),
     .dll_tx_beat_i   (dll_tx_beat_i),
     .dll_tx_valid_i  (dll_tx_valid_i),
     .dll_tx_ready_o  (dll_tx_ready_o),
@@ -462,7 +459,8 @@ module rivet_mac #(
     .rx_datak_o (map_rx_datak),
     .rx_valid_o (map_rx_valid),
     .rx_os_o    (map_rx_os),
-    .rx_start_o (map_rx_start)
+    .rx_start_o (map_rx_start),
+    .map_phys_o (map_phys)
   );
 
   always_ff @(posedge pclk_i or negedge rst_ni) begin
@@ -586,11 +584,11 @@ module rivet_mac #(
     .rx_n_fts_o            (rx_n_fts),
     .rx_rate_id_o          (rx_rate_id),
     .rx_train_ctrl_o       (rx_train_ctrl),
-    .rx_eq_ctrl_o          (rx_eq_ctrl),
-    .rx_eq_data_o          (rx_eq_data),
-    // Not used yet: equalization still works with the fixed preset 1.
-    .rx_eq_preset_vld_o    (),
-    .rx_eq_preset_o        (),
+    .rx_ts1_eq_vld_o       (rx_ts1_eq_vld),
+    .rx_ts1_eq_break_o     (rx_ts1_eq_break),
+    .rx_ts1_eq_o           (rx_ts1_eq),
+    .rx_eq_preset_vld_o    (rx_eq_preset_vld),
+    .rx_eq_preset_o        (rx_eq_preset),
     .rx_lane_num_changed_o (rx_lane_num_changed),
     .polarity_inverted_o   (polarity_inverted),
     .deskew_done_o         (deskew_done),
@@ -599,6 +597,61 @@ module rivet_mac #(
     .dll_rx_valid_o        (dll_rx_valid_o),
     .dll_rx_ready_i        (dll_rx_ready_i)
   );
+
+  // Equalization fields of the TS1s and the PHY's equalization ports.
+  if (GEN >= 3) begin : g_eq
+    rivet_mac_eq #(
+      .MODE  (MODE),
+      .LANES (LANES)
+    ) u_eq (
+      .pclk_i                (pclk_i),
+      .rst_ni                (rst_ni),
+      .state_i               (ltssm_state_o),
+      .clr_i                 (capture_clr),
+      .lane_en_i             (lane_en),
+      .apply_i               (eq_apply),
+      .ready_o               (eq_ready),
+      .ec_all_o              (eq_ec_all),
+      .done_o                (eq_done),
+      .rx_ts1_i              (rx_ts1_eq_vld),
+      .rx_break_i            (rx_ts1_eq_break),
+      .rx_eq_i               (rx_ts1_eq),
+      .preset_vld_i          (rx_eq_preset_vld),
+      .preset_i              (rx_eq_preset),
+      .tx_eq_o               (tx_ts1_eq),
+      .map_phys_i            (map_phys),
+      .pipe_txeq_ctrl_o      (pipe_txeq_ctrl_o),
+      .pipe_txeq_preset_o    (pipe_txeq_preset_o),
+      .pipe_txeq_coeff_o     (pipe_txeq_coeff_o),
+      .pipe_txeq_fs_i        (pipe_txeq_fs_i),
+      .pipe_txeq_lf_i        (pipe_txeq_lf_i),
+      .pipe_txeq_new_coeff_i (pipe_txeq_new_coeff_i),
+      .pipe_txeq_done_i      (pipe_txeq_done_i),
+      .pipe_rxeq_ctrl_o      (pipe_rxeq_ctrl_o),
+      .pipe_rxeq_txpreset_o  (pipe_rxeq_txpreset_o),
+      .pipe_rxeq_done_i      (pipe_rxeq_done_i)
+    );
+    // Rivet keeps the partner's preset, so it needs no proposal from the PHY.
+    logic _unused_ok;
+    assign _unused_ok = (|pipe_rxeq_preset_sel_i) ^ (|pipe_rxeq_new_txcoeff_i) ^
+                        (|pipe_rxeq_adapt_done_i);
+  end else begin : g_no_eq
+    assign eq_ready             = 1'b1;
+    assign eq_ec_all            = '0;
+    assign eq_done              = 1'b0;
+    assign tx_ts1_eq            = '0;
+    assign pipe_txeq_ctrl_o     = '0;
+    assign pipe_txeq_preset_o   = '0;
+    assign pipe_txeq_coeff_o    = '0;
+    assign pipe_rxeq_ctrl_o     = '0;
+    assign pipe_rxeq_txpreset_o = '0;
+    logic _unused_ok;
+    assign _unused_ok = (|pipe_txeq_fs_i) ^ (|pipe_txeq_lf_i) ^ (|pipe_txeq_new_coeff_i) ^
+                        (|pipe_txeq_done_i) ^ (|pipe_rxeq_preset_sel_i) ^
+                        (|pipe_rxeq_new_txcoeff_i) ^ (|pipe_rxeq_adapt_done_i) ^
+                        (|pipe_rxeq_done_i) ^ eq_apply ^ (|rx_ts1_eq_vld) ^ (|rx_ts1_eq_break) ^
+                        (|rx_ts1_eq) ^ (|rx_eq_preset) ^ (|map_phys);
+  end
 
   rivet_mac_pipe_adapter #(
     .LANES           (LANES),
@@ -654,23 +707,7 @@ module rivet_mac #(
     .pipe_txmargin_o         (pipe_txmargin_o),
     .pipe_txswing_o          (pipe_txswing_o),
     .pipe_txdeemph_o         (pipe_txdeemph_o),
-    .txeq_ctrl_i             (txeq_ctrl),
-    .txeq_preset_i           (txeq_preset),
-    .eq_search_i             (eq_search),
     .pipe_margin_msg_i       (margin_msg),
-    .pipe_txeq_ctrl_o        (pipe_txeq_ctrl_o),
-    .pipe_txeq_preset_o      (pipe_txeq_preset_o),
-    .pipe_txeq_coeff_o       (pipe_txeq_coeff_o),
-    .pipe_txeq_fs_i          (pipe_txeq_fs_i),
-    .pipe_txeq_lf_i          (pipe_txeq_lf_i),
-    .pipe_txeq_new_coeff_i   (pipe_txeq_new_coeff_i),
-    .pipe_txeq_done_i        (pipe_txeq_done_i),
-    .pipe_rxeq_ctrl_o        (pipe_rxeq_ctrl_o),
-    .pipe_rxeq_txpreset_o    (pipe_rxeq_txpreset_o),
-    .pipe_rxeq_preset_sel_i  (pipe_rxeq_preset_sel_i),
-    .pipe_rxeq_new_txcoeff_i (pipe_rxeq_new_txcoeff_i),
-    .pipe_rxeq_adapt_done_i  (pipe_rxeq_adapt_done_i),
-    .pipe_rxeq_done_i        (pipe_rxeq_done_i),
     .pipe_as_mac_in_detect_o (pipe_as_mac_in_detect_o),
     .pipe_as_cdr_hold_req_o  (pipe_as_cdr_hold_req_o),
     .pipe_as_mac_in_L0_o     (pipe_as_mac_in_L0_o),

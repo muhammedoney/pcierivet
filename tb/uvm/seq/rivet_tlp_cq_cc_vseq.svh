@@ -14,6 +14,8 @@ class rivet_tlp_cq_cc_vseq extends uvm_sequence;
   bit [7:0]  tag = 8'h23;
   bit [15:0] requester_id = 16'h0100;
   bit [31:0] data = 32'hA5A5_5A5A;
+  int unsigned payload_dw = 1;
+  int unsigned beat_dw    = 2;
 
   rivet_link_status_vif status_vif;
 
@@ -71,6 +73,8 @@ class rivet_tlp_cq_cc_vseq extends uvm_sequence;
     cc_cpl.completer_id = 16'h0100;
     cc_cpl.data         = data;
     cc_cpl.lower_addr   = 7'h10;
+    cc_cpl.payload_dw   = payload_dw;
+    cc_cpl.beat_dw      = beat_dw;
 
     fork
       cq_rdy.start(p_sequencer.cq_sqr);
@@ -79,6 +83,7 @@ class rivet_tlp_cq_cc_vseq extends uvm_sequence;
       comp_grant.start(p_sequencer.comp_sqr);
       begin
         cfg_rw.start(p_sequencer.cfg_sqr);
+        uvm_config_db#(int unsigned)::set(null, "*", "peer_memrd_dw", payload_dw);
         uvm_config_db#(bit)::set(null, "*", "peer_memrd_go", 1'b1);
         peer_done = 1'b0;
         for (cyc = 0; cyc < 80_000; cyc++) begin

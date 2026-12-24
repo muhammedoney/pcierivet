@@ -5,6 +5,7 @@ package rivet_uvm_pkg;
   import uvm_pkg::*;
   import rivet_pkg::*;
   import rivet_blk_model_pkg::*;
+  import rivet_eq_model_pkg::*;
   `include "uvm_macros.svh"
 
 `ifndef RIVET_TB_LANES
@@ -148,7 +149,8 @@ package rivet_uvm_pkg;
   `include "tests/smoke_gen4_l0_usp_x4.svh"
   `include "tests/smoke_gen4_l0_dsp_x4.svh"
   `include "tests/smoke_gen4_l0_rc_x4.svh"
-  `include "tests/smoke_eq_search_gen3_x4.svh"
+  `include "tests/smoke_eq_req_x4.svh"
+  `include "tests/smoke_cq_cc_8dw_x4.svh"
   `include "tests/smoke_gen3_memwr_x4.svh"
   `include "tests/smoke_gen3_cpld_x4.svh"
   `include "tests/smoke_gen3_cpld_usp_x4.svh"

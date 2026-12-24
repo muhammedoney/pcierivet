@@ -1,6 +1,6 @@
 # Generation evolution (Gen4 x4 closed, Gen5 not started)
 
-**Default elaboration: Gen2** (`GEN=2`, `PIPE_DATA_WIDTH=16`, `MODE=EP`). **In simulation: Gen3 and Gen4 x4** for EP, RC, USP, and DSP (`PIPE_DATA_WIDTH` 32 then 64, user AXI-ST 128 then 256 bits). Phase 8 added RC Type 0/1 config, CplD on USP/DSP/RC, Hot Reset and Link Disable from L0, the posted forwarder `rtl/switch/rivet_sw_posted_fwd`, and opt-in preset search plus one coefficient and a margin nibble. Gen5 is not started.
+**Default elaboration: Gen2** (`GEN=2`, `PIPE_DATA_WIDTH=16`, `MODE=EP`). **In simulation: Gen3 and Gen4 x4** for EP, RC, USP, and DSP (`PIPE_DATA_WIDTH` 32 then 64, user AXI-ST 128 then 256 bits). Phase 8 added RC Type 0/1 config, CplD on USP/DSP/RC, Hot Reset and Link Disable from L0, the posted forwarder `rtl/switch/rivet_sw_posted_fwd`, and a margin nibble. Link equalization follows the standard since 24 December 2026. Gen5 is not started.
 
 Keep Gen2 behavior when `rate` is Gen1 or Gen2. A Gen3 or Gen4 change that breaks a Gen2 smoke is not done.
 
@@ -28,7 +28,7 @@ Throughput check (1 lane, after 8b/10b):
 |--------------|----------------------|
 | Classic 8b/10b path: `txdata`/`txdatak`, `rxdata`/`rxdatak`, `rxvalid`, `rxelecidle` | Block path is live: `txdata_valid`, `txstart_block`, `txsync_header`, and the RX twins |
 | `PIPE_DATA_WIDTH=16` | 32 at Gen3, 64 at Gen4 US+. Widths below the elaboration stay in the low bits |
-| `txmargin` stays 0 unless a test forces a margin message | High nibble `4'h1` on that message drives `txmargin[2:0]`. Preset search and one coefficient are opt-in on `txeq_*` |
+| `txmargin` stays 0 unless a test forces a margin message | High nibble `4'h1` on that message drives `txmargin[2:0]`. `txeq_*` and `rxeq_*` carry the link equalization |
 | Assist: Detect / CDR for the Gen2 LTSSM | Same assist model through Recovery.Speed and Recovery.Equalization |
 
 ### `rtl/pcie_ctrl/` (`rivet_pcie_ctrl.sv` + `mac/` / `dll/` / `tl/`)
@@ -38,7 +38,7 @@ Throughput check (1 lane, after 8b/10b):
 | 8b/10b ordered sets, SKP, disparity | 128b/130b blocks. DataK is idle at block rate |
 | 64-bit user AXI-ST and DLL beat | 128-bit at Gen3, 256-bit at Gen4. RC config headers are packed on all three widths |
 | `pipe_rate` Gen1↔Gen2 with PhyStatus | Same handshake through Gen3 (`rate=2`) and Gen4 (`rate=3`) |
-| Downstream EQ master sends `8'h0A` / preset 1 whenever `GEN>=3` | Opt-in `eq_search` offers preset 0 in EQ0, then preset 1. `eq_search` tied off keeps the preset-1 path |
+| No equalization | `rivet_mac_eq`: phases 0 to 3 of the standard at 8.0 GT/s and again at 16.0 GT/s |
 | Hot Reset and Link Disable from L0 | Same two directions at 8 GT/s and 16 GT/s. The block-rate peer puts the training-control bit in TS byte 5 |
 
 `rtl/switch/rivet_sw_posted_fwd` sits between two controllers. It rewrites a CQ MemWr into an RQ descriptor and drops config. It does not train a second link.
@@ -76,7 +76,7 @@ Throughput check (1 lane, after 8b/10b):
 | Gen2 default | Gen3/4 in simulation |
 |--------------|----------------------|
 | PIPE + AXI-ST agents, scoreboard, coverage | Gen3/4 peers, equalization, rate change, config, CplD, Hot Reset, Link Disable |
-| `smoke_gen2_*` | `smoke_gen3_*`, `smoke_gen4_*`, `smoke_eq_search_gen3_x4`, `smoke_eq_search_gen4_x4` |
+| `smoke_gen2_*` | `smoke_gen3_*`, `smoke_gen4_*`, `smoke_eq_req_gen3_x4`, `smoke_eq_req_gen4_x4` |
 
 ### Scripts / CI
 
@@ -89,4 +89,4 @@ Throughput check (1 lane, after 8b/10b):
 
 ## Phase priority reminder
 
-See [roadmap.md](roadmap.md). Phase 4 (Gen3 EP x4 L0, one MemWr32, one CplD) closed on 2026-11-24. Phase 5 (Gen4 EP x4 L0, one MemWr32, one CplD) closed on 2026-11-25. Phase 6 closed on 2026-11-25: at Gen3, USP is the upstream equalization slave (same machine as EP) and RC/DSP are the downstream master, transmitting EQ byte `8'h0A` and preset `8'h01`. Phase 7 closed on 2026-11-25: the same three modes reach L0 at 16 GT/s and post one RQ MemWr32. The master needs no new RTL. The upstream peer holds speed-change TS2 (rate byte `8'h9E`) across the Gen3-to-Gen4 recovery, then repeats the slave walk at rate 3. Phase 8 closed on 2026-11-25: RC config Type 0/1, CplD from USP/DSP/RC, Hot Reset, and Link Disable at both 8 GT/s and 16 GT/s; a posted CQ-to-RQ forwarder; and an opt-in preset search that falls through to preset 1, then one coefficient and a margin message. Next is the Gen5 backlog.
+See [roadmap.md](roadmap.md). Phase 4 (Gen3 EP x4 L0, one MemWr32, one CplD) closed on 2026-11-24. Phase 5 (Gen4 EP x4 L0, one MemWr32, one CplD) closed on 2026-11-25. Phase 6 closed on 2026-11-25: at Gen3, USP is the upstream equalization slave (same machine as EP) and RC/DSP are the downstream master. Phase 7 closed on 2026-11-25: the same three modes reach L0 at 16 GT/s and post one RQ MemWr32. The master needs no new RTL. The upstream peer holds speed-change TS2 (rate byte `8'h9E`) across the Gen3-to-Gen4 recovery, then repeats the slave walk at rate 3. Phase 8 closed on 2026-11-25: RC config Type 0/1, CplD from USP/DSP/RC, Hot Reset, and Link Disable at both 8 GT/s and 16 GT/s; a posted CQ-to-RQ forwarder; and a margin message. On 24 December 2026 the standard equalization replaced the first one ([mac.md](mac.md#link-equalization)). Next is the Gen5 backlog.

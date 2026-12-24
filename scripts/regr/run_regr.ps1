@@ -116,14 +116,15 @@ Add-Test "ltssm_l0_gen2_dsp_x4" 2 4 3 "g2dsp" "smoke"
 foreach ($n in @(
     "smoke_gen3_l0_x4", "smoke_gen3_memwr_x4", "smoke_gen3_cpld_x4",
     "smoke_gen3_block_x4", "smoke_gen3_ts_x4",
-    "smoke_hot_reset_gen3_x4", "smoke_disabled_gen3_x4", "smoke_dl_replay_gen3_x4"
+    "smoke_hot_reset_gen3_x4", "smoke_disabled_gen3_x4", "smoke_dl_replay_gen3_x4",
+    "smoke_eq_req_gen3_x4", "smoke_cq_cc_8dw_gen3_x4"
   )) { Add-Test $n 3 4 0 "g3ep" "smoke" }
 
 # --- Gen3 port roles --------------------------------------------------------
 foreach ($n in @(
     "smoke_gen3_cfg_rc_x4", "smoke_gen3_l0_rc_x4", "smoke_gen3_memwr_rc_x4",
     "smoke_gen3_cpld_rc_x4", "smoke_hot_reset_gen3_rc_x4",
-    "smoke_disabled_gen3_rc_x4", "smoke_eq_search_gen3_x4"
+    "smoke_disabled_gen3_rc_x4", "smoke_eq_req_gen3_rc_x4"
   )) { Add-Test $n 3 4 1 "g3rc" "smoke" }
 foreach ($n in @("smoke_gen3_l0_usp_x4", "smoke_gen3_memwr_usp_x4", "smoke_gen3_cpld_usp_x4")) {
   Add-Test $n 3 4 2 "g3usp" "smoke"
@@ -135,14 +136,15 @@ foreach ($n in @("smoke_gen3_l0_dsp_x4", "smoke_gen3_memwr_dsp_x4", "smoke_gen3_
 # --- Gen4 EP (64-bit PIPE, RIVET_RQ_G4) -------------------------------------
 foreach ($n in @(
     "smoke_gen4_l0_x4", "smoke_gen4_memwr_x4", "smoke_gen4_cpld_x4",
-    "smoke_gen4_block_x4", "smoke_hot_reset_gen4_x4", "smoke_disabled_gen4_x4", "smoke_dl_replay_gen4_x4"
+    "smoke_gen4_block_x4", "smoke_hot_reset_gen4_x4", "smoke_disabled_gen4_x4", "smoke_dl_replay_gen4_x4",
+    "smoke_eq_req_gen4_x4", "smoke_cq_cc_8dw_gen4_x4"
   )) { Add-Test $n 4 4 0 "g4ep" "smoke" }
 
 # --- Gen4 port roles --------------------------------------------------------
 foreach ($n in @(
     "smoke_gen4_cfg_rc_x4", "smoke_gen4_l0_rc_x4", "smoke_gen4_memwr_rc_x4",
     "smoke_gen4_cpld_rc_x4", "smoke_hot_reset_gen4_rc_x4",
-    "smoke_disabled_gen4_rc_x4", "smoke_eq_search_gen4_x4"
+    "smoke_disabled_gen4_rc_x4", "smoke_eq_req_gen4_rc_x4"
   )) { Add-Test $n 4 4 1 "g4rc" "smoke" }
 foreach ($n in @("smoke_gen4_l0_usp_x4", "smoke_gen4_memwr_usp_x4", "smoke_gen4_cpld_usp_x4")) {
   Add-Test $n 4 4 2 "g4usp" "smoke"
@@ -249,7 +251,7 @@ function Get-RtlFingerprint {
 }
 
 # Copy rivet_mac.sv with (* keep *) on every internal net the TB forces or
-# probes. The aspm/hot_reset/link_disable/eq_search/margin_msg nets are
+# probes. The aspm/hot_reset/link_disable/margin_msg nets are
 # constant-driven assigns that synthesis would otherwise tie off and delete
 # (breaking the TB's force), and the sym_rx_*/rx_* probe nets would lose
 # their names. Patched copy lives in the netlist dir; the tracked RTL is
@@ -258,7 +260,7 @@ function New-KeepMac([string]$dst) {
   $src = Join-Path $Root "rtl\pcie_ctrl\mac\rivet_mac.sv"
   $text = Get-Content -Path $src -Raw
   $sigs = @('aspm_l0s_req', 'aspm_l1_req', 'hot_reset_req', 'link_disable_req',
-            'eq_search', 'margin_msg', 'sym_rx_data_raw', 'sym_rx_valid_raw',
+            'margin_msg', 'sym_rx_data_raw', 'sym_rx_valid_raw',
             'rx_lane_num', 'rx_rate_id', 'rx_link_num')
   $pat = '(?m)^(\s*)logic(\s+\[[^\]]*\])?\s+(' + ($sigs -join '|') + ')\s*;'
   $re = [regex]$pat

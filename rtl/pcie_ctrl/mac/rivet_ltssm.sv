@@ -35,6 +35,8 @@ module rivet_ltssm #(
   parameter int unsigned T_CFG_IDLE_CYC     = rivet_pkg::RIVET_T_2MS_CYC,
   parameter int unsigned T_RCVRLOCK_CYC     = rivet_pkg::RIVET_T_24MS_CYC,
   parameter int unsigned T_SPEED_CYC        = rivet_pkg::RIVET_T_24MS_CYC,
+  // 4 ms at 250 MHz. The equalization phases last 12, 24 or 32 ms (4.2.6.4.2).
+  parameter int unsigned T_EQ_4MS_CYC       = 4 * rivet_pkg::RIVET_T_2MS_CYC,
   parameter int unsigned T_HOT_RESET_CYC    = rivet_pkg::RIVET_T_2MS_CYC,
   parameter int unsigned T_DISABLED_CYC     = rivet_pkg::RIVET_T_2MS_CYC,
   parameter int unsigned N_TS1_POLLING      = rivet_pkg::RIVET_N_TS1_POLLING,
@@ -74,8 +76,6 @@ module rivet_ltssm #(
   input  logic [7:0]       rx_rate_id_i,
   input  logic [7:0]       rx_train_ctrl_i,
   input  logic [7:0]       rx_n_fts_i,
-  input  logic [7:0]       rx_eq_ctrl_i,
-  input  logic [7:0]       rx_eq_data_i,
   input  logic [LANES-1:0] polarity_inverted_i,
   input  logic             deskew_done_i,
   input  logic             rx_err_i,
@@ -94,8 +94,13 @@ module rivet_ltssm #(
   // Downstream only. Level requests; Upstream ignores them.
   input  logic             hot_reset_req_i,
   input  logic             link_disable_req_i,
-  // Opt-in. EQ0 offers preset 0. With no phase-2 echo it moves to preset 1.
-  input  logic             eq_search_i = 1'b0,
+
+  // Equalization fields and PHY commands (rivet_mac_eq)
+  input  logic [3:0]       eq_ec_i = 4'b0000,      // every Lane received this EC twice in a row
+  input  logic             eq_ready_i = 1'b1,      // the PHY has the starting preset
+  input  logic             eq_done_i = 1'b0,       // nothing more to ask of the partner
+  input  logic             eq_ts2_i = 1'b0,        // the partner's last TS2s were EQ TS2s
+  output logic             eq_apply_o,             // pulse: starting preset to the PHY
 
   // Ordered-set transmission (rivet_mac_os_tx)
   output rivet_pkg::rivet_mac_os_type_e os_req_o,
@@ -108,8 +113,6 @@ module rivet_ltssm #(
   output logic [7:0]                    tx_n_fts_o,
   output logic [7:0]                    tx_rate_id_o,
   output logic [7:0]                    tx_train_ctrl_o,
-  output logic [7:0]                    tx_eq_ctrl_o,
-  output logic [7:0]                    tx_eq_data_o,
   input  logic [11:0]                   os_sent_cnt_i,
   output logic                          capture_clr_o,
   output logic [LANES-1:0]              lane_en_o,
@@ -123,8 +126,6 @@ module rivet_ltssm #(
   output logic [LANES-1:0]        rxpolarity_o,
   output logic [1:0]              powerdown_o,
   output logic [2:0]              rate_o,
-  output logic [1:0]              txeq_ctrl_o,
-  output logic [3:0]              txeq_preset_o,
   output logic                    as_mac_in_detect_o,
   output logic                    as_cdr_hold_req_o,
   output logic                    as_mac_in_L0_o,
@@ -219,7 +220,10 @@ module rivet_ltssm #(
   logic             dis_rx_ei_q, dis_rx_ei_d;  // Disabled: the receiver went electrically idle
   logic             dis_ts_q, dis_ts_d;        // Disabled: the TS1s with Disable Link are sent
   logic [1:0]       lb_rx_q, lb_rx_d;          // TS1s in a row with the Loopback bit
-  logic [7:0]       eq_preset_q;
+  logic [2:0]       rate_l0_q;                  // rate of the last L0
+  logic             eq_req_q, eq_req_d;         // Recovery.Speed leads to equalization
+  logic             eq_ap_q,  eq_ap_d;          // ... and the starting preset is on its way
+  logic [1:0]       eq_ok_q,  eq_ok_d;          // equalized since Detect: 8.0, 16.0 GT/s
   logic             l0s_exit_q,    l0s_exit_d;   // Tx_L0s exit (FTS) sub-phase
   logic             l23_q,         l23_d;        // L1_ENTRY leads to L2/L3 Ready
   logic             l1_rx_ei_q,    l1_rx_ei_d;   // L1/L2: the partner went idle too
@@ -459,6 +463,9 @@ module rivet_ltssm #(
     speed_chg_done_d = speed_chg_done_q;
     spd_same_d       = spd_same_q;
     spd_fail_d       = spd_fail_q;
+    eq_req_d         = eq_req_q;
+    eq_ap_d          = eq_ap_q;
+    eq_ok_d          = eq_ok_q;
     dq_hold_d        = dq_hold_q;
     dq_p0_d          = dq_p0_q;
     dq_ack_d         = dq_ack_q;
@@ -885,10 +892,10 @@ module rivet_ltssm #(
                  (!ext_synch_i || (os_sent_cnt_i >= 12'(N_TS1_POLLING))))
           state_d = RIVET_LTSSM_RECOVERY_RCVRCFG;
         else if (timer_expired) begin
-          // No lock at 5.0 GT/s, just after the change or later: go back to
-          // 2.5 GT/s, as the partner does. Detect only if that fails too
+          // No lock above 2.5 GT/s, just after the change or later: go to a
+          // lower rate, as the partner does. Detect only if that fails too
           // (4.2.6.4.1).
-          spd_fail_d = (rate_q == RIVET_PIPE_RATE_GEN2);
+          spd_fail_d = (rate_q != RIVET_PIPE_RATE_GEN1);
           state_d    = spd_fail_d ? RIVET_LTSSM_RECOVERY_SPEED : RIVET_LTSSM_DETECT_QUIET;
         end
       end
@@ -929,8 +936,11 @@ module rivet_ltssm #(
             // Gen3 → 16.0 GT/s, else Gen1 or Gen2 → 8.0 GT/s; at 8.0 or 16.0 GT/s
             // otherwise the same rate; else the highest 8b/10b rate both
             // advertised in Recovery.RcvrCfg.
+            // A failed change goes back to the rate before it, a rate that no
+            // longer works to 2.5 GT/s (4.2.6.4.3).
             if (spd_fail_q)
-              rate_d = RIVET_PIPE_RATE_GEN1;
+              rate_d = (speed_chg_done_q && (rate_l0_q != rate_q)) ? rate_l0_q
+                                                                   : RIVET_PIPE_RATE_GEN1;
             else if (want_gen4)
               rate_d = RIVET_PIPE_RATE_GEN4;
             else if (want_gen3)
@@ -945,16 +955,28 @@ module rivet_ltssm #(
             spd_fail_d = 1'b0;
             phy_ack_d  = '0;
             spd_same_d = (rate_d == rate_q);
+            // Equalization: once for each rate, and again when the partner
+            // sent EQ TS2s before the change from an 8b/10b rate.
+            eq_ap_d  = 1'b0;
+            eq_req_d = rivet_pipe_block_rate(rate_d) &&
+                       (!eq_ok_q[rate_d == RIVET_PIPE_RATE_GEN4] ||
+                        (eq_ts2_i && !rivet_pipe_block_rate(rate_q)));
           end
         end else begin
           os_req_c  = RIVET_MAC_OS_NONE;
           phy_ack_d = phy_ack_q | (phystatus_i & lane_en_q);
           // A PHY reports a rate change on PhyStatus; at the same rate
           // there is none to wait for.
-          if ((spd_same_q || ((phy_ack_d & lane_en_q) == lane_en_q)) && spd_ei_done)
-            state_d = ((rate_q == RIVET_PIPE_RATE_GEN3) ||
-                       (rate_q == RIVET_PIPE_RATE_GEN4)) ? RIVET_LTSSM_RCVRY_EQ0
-                                                        : RIVET_LTSSM_RECOVERY_RCVRLOCK;
+          if ((spd_same_q || ((phy_ack_d & lane_en_q) == lane_en_q)) && spd_ei_done) begin
+            if (!eq_req_q)
+              state_d = RIVET_LTSSM_RECOVERY_RCVRLOCK;
+            else begin
+              // The transmitter starts with its preset already set.
+              eq_ap_d = 1'b1;
+              if (eq_ap_q && eq_ready_i)
+                state_d = IS_DOWNSTREAM ? RIVET_LTSSM_RCVRY_EQ1 : RIVET_LTSSM_RCVRY_EQ0;
+            end
+          end
         end
         if (timer_expired)
           state_d = RIVET_LTSSM_DETECT_QUIET;
@@ -1045,73 +1067,63 @@ module rivet_ltssm #(
         end
       end
 
-      // Equalization at 8.0 GT/s. One fixed preset. Byte 6 of a TS is
-      // {success, 4'b0, phase[2:0]} and byte 7 is the preset.
-      // Upstream (EP, USP) is the slave and waits for the partner.
-      // Downstream (RC, DSP) is the master and transmits 8'h0A / preset 1.
+      // Equalization at 8.0 and 16.0 GT/s (4.2.6.4.2). rivet_mac_eq fills the
+      // TS1s and works on the requests. An Upstream Port starts in phase 0, a
+      // Downstream Port in phase 1. Without an answer in time the link goes
+      // back to a lower rate.
       RIVET_LTSSM_RCVRY_EQ0: begin
         os_req_c   = RIVET_MAC_OS_TS1;
         link_pad_d = 1'b0;
         lane_pad_d = 1'b0;
         speed_ei_d = 1'b0;
-        if (IS_DOWNSTREAM) begin
-          if (eq_search_i) begin
-            // One ordered set of preset 0 is enough when the partner already
-            // echoes phase 2. Otherwise four sets, then preset 1.
-            if ((os_sent_cnt_i >= 12'd4) ||
-                ((os_sent_cnt_i >= 12'd1) && (rx_eq_ctrl_i[2:0] == 3'd2)))
-              state_d = RIVET_LTSSM_RCVRY_EQ1;
-            else if (timer_expired)
-              state_d = RIVET_LTSSM_DETECT_QUIET;
-          end else if (os_sent_cnt_i >= 12'd1)
-            state_d = RIVET_LTSSM_RCVRY_EQ1;
-          else if (timer_expired)
-            state_d = RIVET_LTSSM_DETECT_QUIET;
-        end else if (rx_rate_id_i[3] &&
-                     (ts1_lane_any_i || ts1_link_any_i || ts1_pad_any_i))
+        if (eq_ec_i[1])
           state_d = RIVET_LTSSM_RCVRY_EQ1;
-        else if (timer_expired)
-          state_d = RIVET_LTSSM_DETECT_QUIET;
+        else if (timer_expired) begin
+          spd_fail_d = 1'b1;
+          state_d    = RIVET_LTSSM_RECOVERY_SPEED;
+        end
       end
 
       RIVET_LTSSM_RCVRY_EQ1: begin
         os_req_c   = RIVET_MAC_OS_TS1;
         link_pad_d = 1'b0;
         lane_pad_d = 1'b0;
-        if (IS_DOWNSTREAM) begin
-          if (os_sent_cnt_i >= 12'd1)
-            state_d = RIVET_LTSSM_RCVRY_EQ2;
-          else if (timer_expired)
-            state_d = RIVET_LTSSM_DETECT_QUIET;
-        end else if (rx_eq_ctrl_i[2:0] == 3'd2)
+        speed_ei_d = 1'b0;
+        if (IS_DOWNSTREAM ? eq_ec_i[1] : eq_ec_i[2])
           state_d = RIVET_LTSSM_RCVRY_EQ2;
-        else if (timer_expired)
-          state_d = RIVET_LTSSM_DETECT_QUIET;
+        else if (!IS_DOWNSTREAM && eq_ec_i[0]) begin
+          // The Downstream Port leaves out phases 2 and 3.
+          eq_ok_d[rate_q == RIVET_PIPE_RATE_GEN4] = 1'b1;
+          state_d = RIVET_LTSSM_RECOVERY_RCVRLOCK;
+        end else if (timer_expired) begin
+          spd_fail_d = 1'b1;
+          state_d    = RIVET_LTSSM_RECOVERY_SPEED;
+        end
       end
 
       RIVET_LTSSM_RCVRY_EQ2: begin
         os_req_c   = RIVET_MAC_OS_TS1;
         link_pad_d = 1'b0;
         lane_pad_d = 1'b0;
-        if (IS_DOWNSTREAM) begin
-          if ((rx_eq_ctrl_i[2:0] == 3'd2) || rx_eq_ctrl_i[3])
-            state_d = RIVET_LTSSM_RCVRY_EQ3;
-          else if (timer_expired)
-            state_d = RIVET_LTSSM_DETECT_QUIET;
-        end else if (rx_eq_ctrl_i[3])
+        if (IS_DOWNSTREAM ? eq_ec_i[3] : eq_done_i)
           state_d = RIVET_LTSSM_RCVRY_EQ3;
-        else if (timer_expired)
-          state_d = RIVET_LTSSM_DETECT_QUIET;
+        else if (timer_expired) begin
+          spd_fail_d = 1'b1;
+          state_d    = RIVET_LTSSM_RECOVERY_SPEED;
+        end
       end
 
       RIVET_LTSSM_RCVRY_EQ3: begin
         os_req_c   = RIVET_MAC_OS_TS1;
         link_pad_d = 1'b0;
         lane_pad_d = 1'b0;
-        if (os_sent_cnt_i >= 12'd1)
+        if (IS_DOWNSTREAM ? eq_done_i : eq_ec_i[0]) begin
+          eq_ok_d[rate_q == RIVET_PIPE_RATE_GEN4] = 1'b1;
           state_d = RIVET_LTSSM_RECOVERY_RCVRLOCK;
-        else if (timer_expired)
-          state_d = RIVET_LTSSM_DETECT_QUIET;
+        end else if (timer_expired) begin
+          spd_fail_d = 1'b1;
+          state_d    = RIVET_LTSSM_RECOVERY_SPEED;
+        end
       end
 
       // Loopback slave (4.2.6.10), from Recovery.Idle or
@@ -1150,7 +1162,8 @@ module rivet_ltssm #(
     end
     // Electrical Idle ends with the first TS1 of the next state, not a cycle
     // later: at a block rate that cycle holds the start of the EIEOS.
-    if ((state_d == RIVET_LTSSM_RECOVERY_RCVRLOCK) || (state_d == RIVET_LTSSM_RCVRY_EQ0))
+    if ((state_d == RIVET_LTSSM_RECOVERY_RCVRLOCK) || (state_d == RIVET_LTSSM_RCVRY_EQ0) ||
+        (state_d == RIVET_LTSSM_RCVRY_EQ1))
       speed_ei_d = 1'b0;
     if ((state_d == RIVET_LTSSM_DETECT_QUIET) && (state_q != RIVET_LTSSM_DETECT_QUIET)) begin
       // Also from P0 at 2.5 GT/s: the PHY has to reach P1 before a receiver
@@ -1206,11 +1219,15 @@ module rivet_ltssm #(
       RIVET_LTSSM_RECOVERY_RCVRCFG,
       RIVET_LTSSM_RECOVERY_IDLE:         timer_limit = fast_pclk ? 2 * T_RCVRLOCK_CYC
                                                                  : T_RCVRLOCK_CYC;
-      RIVET_LTSSM_RECOVERY_SPEED,
-      RIVET_LTSSM_RCVRY_EQ0,
-      RIVET_LTSSM_RCVRY_EQ1,
-      RIVET_LTSSM_RCVRY_EQ2,
-      RIVET_LTSSM_RCVRY_EQ3:             timer_limit = T_SPEED_CYC;
+      RIVET_LTSSM_RECOVERY_SPEED:        timer_limit = T_SPEED_CYC;
+      // Upstream Port 12, 12, 24 and 32 ms, Downstream Port 24, 32 and 24 ms.
+      RIVET_LTSSM_RCVRY_EQ0:             timer_limit = 3 * T_EQ_4MS_CYC;
+      RIVET_LTSSM_RCVRY_EQ1:             timer_limit = IS_DOWNSTREAM ? 6 * T_EQ_4MS_CYC
+                                                                     : 3 * T_EQ_4MS_CYC;
+      RIVET_LTSSM_RCVRY_EQ2:             timer_limit = IS_DOWNSTREAM ? 8 * T_EQ_4MS_CYC
+                                                                     : 6 * T_EQ_4MS_CYC;
+      RIVET_LTSSM_RCVRY_EQ3:             timer_limit = IS_DOWNSTREAM ? 6 * T_EQ_4MS_CYC
+                                                                     : 8 * T_EQ_4MS_CYC;
       RIVET_LTSSM_HOT_RESET:             timer_limit = fast_pclk ? 2 * T_HOT_RESET_CYC
                                                                  : T_HOT_RESET_CYC;
       RIVET_LTSSM_DISABLED:              timer_limit = fast_pclk ? 2 * T_DISABLED_CYC
@@ -1280,7 +1297,10 @@ module rivet_ltssm #(
       dis_rx_ei_q      <= 1'b0;
       dis_ts_q         <= 1'b0;
       lb_rx_q          <= 2'd0;
-      eq_preset_q     <= 8'h00;
+      rate_l0_q       <= RIVET_PIPE_RATE_GEN1;
+      eq_req_q        <= 1'b0;
+      eq_ap_q         <= 1'b0;
+      eq_ok_q         <= 2'b00;
       l0s_exit_q      <= 1'b0;
       l23_q           <= 1'b0;
       l1_pm_q         <= 1'b0;
@@ -1325,11 +1345,10 @@ module rivet_ltssm #(
       dis_rx_ei_q      <= dis_rx_ei_d;
       dis_ts_q         <= dis_ts_d;
       lb_rx_q          <= lb_rx_d;
-      if ((rx_eq_data_i != 8'h00) &&
-          ((state_q == RIVET_LTSSM_RCVRY_EQ0) ||
-           (state_q == RIVET_LTSSM_RCVRY_EQ1) ||
-           (state_q == RIVET_LTSSM_RCVRY_EQ2)))
-        eq_preset_q <= rx_eq_data_i;
+      if (state_q == RIVET_LTSSM_L0) rate_l0_q <= rate_q;
+      eq_req_q        <= eq_req_d;
+      eq_ap_q         <= eq_ap_d;
+      eq_ok_q         <= (state_d == RIVET_LTSSM_DETECT_QUIET) ? 2'b00 : eq_ok_d;
       l0s_exit_q      <= l0s_exit_d;
       l23_q           <= l23_d;
       l1_pm_q         <= l1_pm_d;
@@ -1381,30 +1400,7 @@ module rivet_ltssm #(
                            | (((want_speed_chg || want_downshift || want_gen3 ||
                                want_gen4) && in_rec_ts)
                               ? (8'h01 << RIVET_TS_RATE_SPEED_CHANGE_BIT) : 8'h00);
-  // Downstream master offers phase 2, the success bit, and preset 1
-  // for the whole EQ walk. Upstream slave still requests phase 2 in EQ2
-  // and echoes the partner byte in EQ3.
-  wire eq_master = IS_DOWNSTREAM &&
-                   ((state_q == RIVET_LTSSM_RCVRY_EQ0) ||
-                    (state_q == RIVET_LTSSM_RCVRY_EQ1) ||
-                    (state_q == RIVET_LTSSM_RCVRY_EQ2) ||
-                    (state_q == RIVET_LTSSM_RCVRY_EQ3));
-  // Preset search stays inside EQ0. EQ1..EQ3 keep preset 1 / 8'h0A.
-  wire eq_preset0 = eq_search_i && IS_DOWNSTREAM &&
-                    (state_q == RIVET_LTSSM_RCVRY_EQ0);
-  assign tx_eq_ctrl_o = eq_preset0 ? 8'h01 :
-                        eq_master ? 8'h0A :
-                        (state_q == RIVET_LTSSM_RCVRY_EQ2) ? 8'h02 :
-                        (state_q == RIVET_LTSSM_RCVRY_EQ3) ? rx_eq_ctrl_i : 8'h00;
-  assign tx_eq_data_o = eq_preset0 ? 8'h00 :
-                        eq_master ? 8'h01 :
-                        ((state_q == RIVET_LTSSM_RCVRY_EQ2) ||
-                         (state_q == RIVET_LTSSM_RCVRY_EQ3)) ? eq_preset_q : 8'h00;
-  assign txeq_ctrl_o    = (eq_master ||
-                           (state_q == RIVET_LTSSM_RCVRY_EQ2) ||
-                           (state_q == RIVET_LTSSM_RCVRY_EQ3)) ? 2'b01 : 2'b00;
-  assign txeq_preset_o  = eq_preset0 ? 4'h0 :
-                          eq_master ? 4'h1 : eq_preset_q[3:0];
+  assign eq_apply_o     = eq_ap_d && !eq_ap_q;
   // tx_train_ctrl_o driven in next-state comb (Hot Reset bit).
 
   assign remote_rate_id_o = remote_rate_q;

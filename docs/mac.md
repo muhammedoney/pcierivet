@@ -130,12 +130,12 @@ one (3.3.1).
 
 **EQ TS1 and EQ TS2.** At 2.5 and 5.0 GT/s a Downstream Port that wants 8.0 GT/s sends these, with
 bit 7 of symbol 6 set and a Transmitter Preset in bits 6:3. `rivet_mac_os_rx` counts them like the
-standard ones and keeps the preset of the last EQ TS2 for each lane (`rx_eq_preset`). Equalization does
-not use it yet. `scripts/sim_os_rx_eq.ps1` checks this.
+standard ones and keeps the preset of the last EQ TS2 for each lane (`rx_eq_preset`). Equalization starts
+from it. `scripts/sim_os_rx_eq.ps1` checks this.
 
 **When 5.0 GT/s does not hold.** A `Recovery.RcvrLock` timeout at 5.0 GT/s, just after the speed
 change or later, goes to `Recovery.Speed` and back to 2.5 GT/s. A timeout there goes to `Detect.Quiet`
-(4.2.6.4.1). `Detect.Quiet` lasts at least 1 ms when the PHY has to return to 2.5 GT/s or leave P0:
+(4.2.6.4.1). A failure at 8.0 GT/s or above is in [Link equalization](#link-equalization). `Detect.Quiet` lasts at least 1 ms when the PHY has to return to 2.5 GT/s or leave P0:
 the rate change comes first, then P1, then receiver detection. The Recovery, Hot Reset and Disabled
 timeouts count twice as many PCLK cycles above 2.5 GT/s, where PCLK is twice as fast.
 `scripts/sim_ltssm_rate.ps1` checks this.
@@ -168,6 +168,7 @@ Under `rtl/pcie_ctrl/mac/` (names locked for follow-on slices):
 | `rivet_mac_rx_blk` (in `rivet_mac_os_rx.sv`) | 128b/130b data stream → DLLPs and TLPs; framing errors |
 | `rivet_mac_scrambler` / `_descrambler` | Per-lane LFSR: 8b/10b (K/TS bypass) and 128b/130b, with the DC balance of a TS and the last symbols of a SKP set |
 | `rivet_mac_lane_map` | Full reverse logical↔physical (optional Spec; product) |
+| `rivet_mac_eq` | Link equalization at 8.0 and 16.0 GT/s: TS1 symbols 6 to 9, partner's requests, the PHY's equalization ports |
 | `rivet_mac_pipe_adapter` | Pack/unpack `LANES` × `PIPE_DATA_WIDTH`; drive `rivet_pipe_if.mac` |
 | `rivet_dll_mac_if` (pkg or SV IF) | DLL ↔ MAC streams + **control sideband** (may live under `dll/`) |
 | (M2) `rivet_mac_framer` / `rivet_mac_deframer` | *(folded into os_tx/os_rx)* STP/SDP/END/EDB + striping |
@@ -294,15 +295,38 @@ Ordered sets and scrambling at 8.0 and 16.0 GT/s follow Base 4.0, 4.2.2 to 4.2.7
 
 Not implemented: the Control SKP set that alternates with the standard one at 16.0 GT/s, and lane-to-lane deskew at the block rates.
 
-**No Gen3 or Gen4 link with other silicon yet.** Against AMD's Gen3 Root Port model, Rivet reaches L0 at 2.5 GT/s and both ends change to 8.0 GT/s. There Rivet stays in Recovery.Equalization, because the equalization fields are not standard yet. Rivet does lock on the blocks and accepts every TS1 the Root Port sends, and the Root Port receives every block Rivet sends without a lost or repeated word. A recorded run shows what still has to change:
+### Link equalization
 
-| Item | AMD Root Port at 8.0 GT/s | Rivet |
-|------|---------------------------|-------|
-| Presets for 8.0 GT/s | Sends EQ TS2s, with a preset in symbol 6 (`A0`), before the speed change | Receives them. As a Downstream Port it does not send them |
-| No link at 8.0 GT/s | Returns to 2.5 GT/s | Goes to Detect, after 24 ms in Recovery.Equalization |
-| Equalization, TS1 symbols 6 to 9 | Phase `01`, FS `28`, LF `0C`, parity `80` | Its own format in symbols 6 and 7 |
+`rivet_mac_eq` runs the equalization of 4.2.3 at 8.0 and 16.0 GT/s, one instance of its logic for each lane. The LTSSM walks through `Recovery.Equalization` and asks it whether the lanes agree.
 
-At x1 and x2 a token must also start on a DW boundary of the PIPE word. The UVM partner has these gaps too, so the Gen3 and Gen4 tests do not show them. The order of the fixes is in the [Gen3 link plan](design/2026-12-23-gen3-link-plan.md).
+| Phase | Endpoint (Upstream Port) | Root Port (Downstream Port) | Timeout, Upstream / Downstream |
+|-------|--------------------------|-----------------------------|-------------------------------|
+| 0 | Sends the preset it starts with and its coefficients | – | 12 ms / – |
+| 1 | Sends FS and LF | Sends FS and LF | 12 ms / 24 ms |
+| 2 | Asks for the preset the partner already uses, and lets the PHY adapt its receiver | Applies what the partner asks for | 24 ms / 32 ms |
+| 3 | Applies what the partner asks for | Asks for the preset the partner already uses, and lets the PHY adapt | 32 ms / 24 ms |
+
+- TS1 symbols 6 to 9 have the standard format: phase and preset; FS, LF or the coefficients; the reject bit; even parity. A TS1 with wrong parity is dropped.
+- The starting preset at 8.0 GT/s comes from the partner's EQ TS2s. Without one, or with a reserved value, it is preset 4.
+- A request counts after two equal TS1s. Rivet applies a preset or legal coefficients through the PHY's `txeq_*` ports and then answers with the new values. It rejects a reserved preset or coefficients outside the rules of 4.2.3.1, and keeps its setting.
+- A Root Port may leave out phases 2 and 3. Rivet as an Endpoint follows it.
+- Each rate is equalized once after the link comes up, and again if the partner sent EQ TS2s before the change.
+- If a phase times out, or `Recovery.RcvrLock` does at 8.0 GT/s or above, the link goes through `Recovery.Speed` back to the last rate that worked, or to 2.5 GT/s. It does not go to Detect.
+
+`scripts/sim_mac_eq.ps1` checks this with an independent model of the partner and the PHY ports.
+
+**Against AMD's Gen3 Root Port model** Rivet goes from 2.5 GT/s through equalization to L0 at 8.0 GT/s and exchanges TLPs, with the phases AMD's model uses by default (0 and 1) and with all four. No link with other silicon has been tried at 8.0 or 16.0 GT/s.
+
+Known gaps at 8.0 and 16.0 GT/s:
+
+| Item | Rivet today |
+|------|-------------|
+| Presets for 8.0 GT/s as a Downstream Port | Does not send EQ TS2s; the partner starts with its own default |
+| Presets for 16.0 GT/s | Not taken from the partner's 8.0 GT/s EQ TS2s; Rivet starts with preset 4 |
+| Asking for a better partner setting | Always keeps the partner's preset. The receiver adapts to it |
+| Request to equalize again from L0 | Not followed |
+
+At x1 and x2 a token must also start on a DW boundary of the PIPE word. The UVM partner has this gap too, so the Gen3 and Gen4 tests do not show it. The order of the fixes is in the [Gen3 link plan](design/2026-12-23-gen3-link-plan.md).
 
 ---
 
@@ -367,7 +391,7 @@ BFM Gen1 ×2 and ×4 serial pass NLW + Class A+B+C+E, including full pair revers
 | Encoding | Logical 8b/10b OS (PHY encodes) | 128b/130b OS / sync header |
 | LTSSM | Detect→…→L0, Recovery, Hot Reset, Disabled | Recovery.Equalization `0x28..0x2B` at 8 GT/s and again at 16 GT/s |
 | PIPE width | 16 | 32 then 64 |
-| EQ | Preset pins idle outside EQ | Downstream master sends `8'h0A` / preset 1. Opt-in `eq_search` tries preset 0 first. A margin nibble can drive `txmargin` |
+| EQ | Preset pins idle outside EQ | Phases 0 to 3 of the standard, see [Link equalization](#link-equalization). A margin nibble can drive `txmargin` |
 | Rate change | Gen1↔Gen2 | Recovery.Speed through Gen3 and Gen4, plus PhyStatus |
 
 Details: [gen-evolution.md](gen-evolution.md).
@@ -458,7 +482,7 @@ Prerequisites from [§6.2](#62-physical-layer-gaps-to-close-beforewith-dll):
 - Gen2 TLP/DLL complete (Phase 2, closed)
 - Gen2 Downstream / RC port roles (roadmap Phase 3, closed 2026-11-23)
 - Gen3 and Gen4 x4 L0, MemWr, and CplD for EP, USP, DSP, and RC (Phases 4–7, closed)
-- Phase 8 (closed 2026-11-25): RC config, directed Hot Reset and Link Disable at 8 GT/s and 16 GT/s, posted switch hop, opt-in preset search
+- Phase 8 (closed 2026-11-25): RC config, directed Hot Reset and Link Disable at 8 GT/s and 16 GT/s, posted switch hop
 - VCU118 + real PG239 (lab backlog)
 
 ---

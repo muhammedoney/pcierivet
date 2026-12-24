@@ -314,8 +314,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     input int unsigned idx,
     input bit          ts2,
     input logic [7:0]  lane_n,
-    input logic [7:0]  eq_ctrl,
-    input logic [7:0]  eq_data,
+    input logic [31:0] eq,        // Symbols 6 to 9 of a TS1, Symbol 6 lowest
     input logic [7:0]  rate_b,
     input logic [7:0]  train_b = 8'h00
   );
@@ -325,9 +324,10 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       4'd2:    return lane_n;
       4'd4:    return rate_b;
       4'd5:    return train_b;
-      4'd6:    return eq_ctrl;
-      4'd7:    return ts2 ? SYM_TS2_ID : eq_data;
-      4'd8, 4'd9: return ts2 ? SYM_TS2_ID : 8'h00;
+      4'd6:    return ts2 ? 8'h00 : eq[7:0];
+      4'd7:    return ts2 ? SYM_TS2_ID : eq[15:8];
+      4'd8:    return ts2 ? SYM_TS2_ID : eq[23:16];
+      4'd9:    return ts2 ? SYM_TS2_ID : eq[31:24];
       default: return 8'h00;
     endcase
   endfunction
@@ -868,7 +868,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           vif.rxdata[l*PW +: PW]      <= '0;
           for (int unsigned i = 0; i < 4; i++) begin
             logic [7:0] sym;
-            sym = gen3_ts_byte(4*w + i, 1'b0, 8'(l), 8'h00, 8'h00, rate_id);
+            sym = gen3_ts_byte(4*w + i, 1'b0, 8'(l), 32'h0, rate_id);
             if (4*w + i == 1) sym = link_num;
             vif.rxdata[l*PW + 8*i +: 8] <=
                 enc[l].sym((b == 0) ? BLK_EIEOS : BLK_TS1, 4*w + i, sym, 1'b0);
@@ -991,13 +991,18 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     int unsigned g3_tx_off;
     int unsigned g3_up_ph;
     int unsigned g3_up_blk;
-    bit          g3_saw_0a;
-    bit          g3_left_eq;
     bit          g3_saw_ts2;
+    // Link equalization (tb/common/rivet_eq_model_pkg.sv): once after each
+    // change to a new block rate, before the walk of TS1s, TS2s and data.
+    rivet_eq_partner g3_eq;
+    logic [2:0]  g3_eq_rate;         // the rate it was done for
+    bit          g3_in_eq;
+    bit          g3_eq_reqs;
+    int          g3_eq_errs;
+    logic [31:0] g3_dut_eq[0:3];     // Symbols 6 to 9 of the DUT's TS
     bit          g3_tx_is_ts;
     bit          g3_dir;
     int unsigned g3_dir_blk;
-    logic [7:0]  g3_dut_eq;
     logic [7:0]  g3_dut_id;
 
     if (!enable) return;
@@ -1041,6 +1046,24 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       g3_dec[l] = new(num);
     end
     g3_pace = new();
+    g3_eq          = new();
+    g3_eq.lanes    = peer_lanes;
+    g3_eq.upstream = peer_upstream;
+    g3_eq.dut_p    = int'(PEER_EQ_TS2[6:3]);
+    g3_eq_reqs     = 1'b0;
+    void'(uvm_config_db#(bit)::get(this, "", "peer_eq_reqs", g3_eq_reqs));
+    if (g3_eq_reqs) begin
+      // A preset, coefficients, coefficients and a preset to reject, a preset.
+      g3_eq.reqs.push_back('{use_p: 1'b1, p: 4'd7,  k: '0});
+      g3_eq.reqs.push_back('{use_p: 1'b0, p: 4'd0,  k: '{post: 6'd6, main: 6'd30, pre: 6'd4}});
+      g3_eq.reqs.push_back('{use_p: 1'b0, p: 4'd0,  k: '{post: 6'd4, main: 6'd25, pre: 6'd11}});
+      g3_eq.reqs.push_back('{use_p: 1'b1, p: 4'd12, k: '0});
+      g3_eq.reqs.push_back('{use_p: 1'b1, p: 4'd8,  k: '0});
+    end
+    g3_eq.reset();
+    g3_eq_rate = 3'd0;
+    g3_eq_errs = 0;
+    g3_in_eq   = 1'b0;
     g3_rx_words = 0;
     g3_pause    = 1'b0;
     wait (vif.preset_n === 1'b1);
@@ -1064,9 +1087,9 @@ class rivet_pipe_ltssm_peer extends uvm_component;
     g3_kind = BLK_NONE; g3_tx_ds = 1'b0; g3_eie_need = 1'b1; g3_ts_run = 0;
     g3_stop = 1'b0; g3_dut_v = 1'b0;
     g3_tx_off = 0; g3_up_ph = 0; g3_up_blk = 0;
-    g3_saw_0a = 1'b0; g3_left_eq = 1'b0; g3_saw_ts2 = 1'b0;
+    g3_saw_ts2 = 1'b0;
     g3_tx_is_ts = 1'b0; g3_dir = 1'b0; g3_dir_blk = 0;
-    g3_dut_eq = 8'h00; g3_dut_id = 8'h00;
+    g3_dut_eq = '{default: '0}; g3_dut_id = 8'h00;
     peer_train_byte = 8'h00; hot_reset_go = 1'b0; disable_go = 1'b0;
     tc_hold = 1'b0;
     dis_ei_cyc = 0; dis_ei_left = 0; dis_ei_done = 1'b0;
@@ -1451,8 +1474,6 @@ class rivet_pipe_ltssm_peer extends uvm_component;
               g3_sets    = 0;
               g3_up_ph   = 0;
               g3_up_blk  = 0;
-              g3_saw_0a  = 1'b0;
-              g3_left_eq = 1'b0;
               g3_saw_ts2 = 1'b0;
               if (dir_ts)
                 uvm_config_db#(bit)::set(null, "*", "peer_dir_ts", 1'b0);
@@ -1466,8 +1487,6 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             if (peer_upstream) begin
               g3_up_ph   = 5;
               g3_up_blk  = 0;
-              g3_saw_0a  = 1'b0;
-              g3_left_eq = 1'b0;
               g3_saw_ts2 = 1'b0;
             end
             end
@@ -1788,6 +1807,15 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             else
               rivet_axi_tlp_util::pack_memrd32_tl_beats(
                   tlp_memrd_addr, tlp_memrd_tag, tlp_memrd_rid, 4'hF, tlp_b0, tlp_b1);
+            begin
+              int unsigned dw;
+              dw = 1;
+              void'(uvm_config_db#(int unsigned)::get(null, "*", "peer_memrd_dw", dw));
+              if (dw > 1) begin
+                tlp_b0[31:24] = 8'(dw);   // Length
+                tlp_b0[63:60] = 4'hF;     // Last DW Byte Enables
+              end
+            end
             rivet_axi_tlp_util::pack_dll_tlp_frame(
                 tlp_seq[11:0], tlp_b0, tlp_b1, tlp_memrd64_enable ? 16 : 12, tlp_frame, tlp_nbytes);
             post_pack_frame(tlp_frame, tlp_nbytes);
@@ -2094,8 +2122,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       end
 
       // After the PIPE rate is 8 GT/s or 16 GT/s, replace the 8b/10b symbols
-      // with 16-byte blocks. The first blocks carry EQ phase 2 plus the
-      // success bit and preset 1, then TS2, then data blocks. peer_gen4
+      // with 16-byte blocks: link equalization, then TS1, TS2 and data
+      // blocks. peer_gen4
       // repeats that walk at Gen4, and sets the speed-change bit when the
       // DUT leaves Gen3 L0.
       if (((peer_gen3 && (vif.rate == 3'd2)) ||
@@ -2103,52 +2131,51 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           peer_active && (vif.txelecidle != '1)) begin
         bit          ts2;
         bit          data_blk;
-        logic [7:0]  eqc, eqd, rate_b, train_b;
+        logic [7:0]  rate_b, train_b;
         int unsigned nsym;
         nsym     = (vif.rate == 3'd3) ? 8 : 4;
         train_b  = 8'h00;
-        if (peer_upstream &&
-            ((vif.rate == 3'd2) || (vif.rate == 3'd3))) begin
-          // Sample the DUT TS byte 6. A block is 16 bytes: four per cycle at
-          // Gen3, eight per cycle at Gen4. Byte 6 is still in the first beat
-          // when the pipe is 64 bits wide.
+        // Symbols 6 to 9 of the DUT's TS1s. A block is 16 bytes: four per
+        // cycle at Gen3, eight at Gen4.
+        if (g3_dut_v) begin
           if (vif.txstart_block[0]) begin
             g3_tx_off   = 0;
-            g3_tx_is_ts = g3_dut_v && (g3_dec[0].kind inside {BLK_TS1, BLK_TS2});
+            g3_tx_is_ts = g3_dec[0].kind inside {BLK_TS1, BLK_TS2};
             if (g3_tx_is_ts)
               g3_dut_id = vif.txdata[7:0];
           end
           if (g3_tx_is_ts) begin
-            for (s = 0; s < nsym; s++) begin
-              if ((g3_tx_off + s) == 6)
-                g3_dut_eq = g3_dut[0][s];
-            end
+            for (l = 0; l < peer_lanes; l++)
+              for (s = 0; s < nsym; s++)
+                if (((g3_tx_off + s) >= 6) && ((g3_tx_off + s) <= 9))
+                  g3_dut_eq[l][8*(g3_tx_off + s - 6) +: 8] = g3_dut[l][s];
           end
           g3_tx_off = g3_tx_off + nsym;
           if (g3_tx_off >= 16) begin
             if (g3_tx_is_ts) begin
-              if (g3_dut_eq == 8'h0A)
-                g3_saw_0a = 1'b1;
-              else if (g3_saw_0a)
-                g3_left_eq = 1'b1;
               if (g3_dut_id == 8'h2D)
                 g3_saw_ts2 = 1'b1;
+              else
+                for (l = 0; l < peer_lanes; l++) g3_eq.rx_ts1(l, g3_dut_eq[l]);
             end
             g3_tx_off   = 0;
             g3_tx_is_ts = 1'b0;
           end
+        end
+        if (g3_eq.errors != g3_eq_errs) begin
+          g3_eq_errs = g3_eq.errors;
+          `uvm_error(get_type_name(), {"DUT equalization: ", g3_eq.msg})
+        end
+        if (g3_eq.done() && (g3_eq_rate != vif.rate)) begin
+          g3_eq_rate = vif.rate;
+          uvm_config_db#(int)::set(null, "*", "peer_eq_req_ok", g3_eq.n_ok);
+          `uvm_info(get_type_name(), $sformatf("Equalization done at rate %0d: phases 2 and 3 %0b, %0d requests answered",
+                                               vif.rate, g3_eq.full, g3_eq.n_ok), UVM_LOW)
+        end
+        g3_in_eq = (g3_eq_rate != vif.rate);
+        if (peer_upstream) begin
           data_blk = (g3_up_ph == 4);
           ts2      = (g3_up_ph == 3) || (g3_up_ph == 5);
-          if (g3_up_ph == 1) begin
-            eqc = 8'h02;
-            eqd = 8'h00;
-          end else if (g3_up_ph == 2) begin
-            eqc = 8'h0A;
-            eqd = 8'h01;
-          end else begin
-            eqc = 8'h00;
-            eqd = 8'h00;
-          end
           if (vif.rate == 3'd3)
             rate_b = 8'h1E;
           else if (g3_up_ph == 5)
@@ -2158,8 +2185,6 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         end else begin
           ts2      = (g3_sets >= 24) && (g3_sets < 40);
           data_blk = (g3_sets >= 40);
-          eqc      = (ts2 || data_blk) ? 8'h00 : 8'h0A;
-          eqd      = (ts2 || data_blk) ? 8'h00 : 8'h01;
           if (vif.rate == 3'd3)
             rate_b = 8'h1E;
           else if (g3_speed)
@@ -2173,8 +2198,6 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         if (g3_dir) begin
           data_blk = 1'b0;
           ts2      = (g3_dir_blk >= 8);
-          eqc      = 8'h00;
-          eqd      = 8'h00;
           train_b  = 8'h00;
           if (tc_inject_active && hot_reset_enable)
             train_b[0] = 1'b1;
@@ -2218,7 +2241,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           g3_eds_sent = 1'b0;
           data_blk    = 1'b0;
           ts2         = 1'b0;
-          eqc = 8'h00; eqd = 8'h00; train_b = 8'h00;
+          train_b     = 8'h00;
           rate_b      = (vif.rate == 3'd3) ? 8'h1E : 8'h0E;
         end else if (g3_rec) begin
           g3_hold = g3_dut_ts;
@@ -2279,7 +2302,7 @@ class rivet_pipe_ltssm_peer extends uvm_component;
           for (s = 0; s < nsym; s++) begin
             automatic logic [7:0] plain;
             if (g3_kind inside {BLK_TS1, BLK_TS2})
-              plain = gen3_ts_byte(g3_off + s, g3_kind == BLK_TS2, 8'(g3_enc[l].lane), eqc, eqd,
+              plain = gen3_ts_byte(g3_off + s, g3_kind == BLK_TS2, 8'(g3_enc[l].lane), g3_eq.tx(l),
                                    rate_b, train_b);
             else if (g3_frame_beat && (s < 8))
               plain = g3_plain[l][s];
@@ -2298,20 +2321,15 @@ class rivet_pipe_ltssm_peer extends uvm_component;
             // The walk waits.
           end else if (g3_dir)
             g3_dir_blk = g3_dir_blk + 1;
+          else if (g3_in_eq) begin
+            // The walk starts after equalization.
+          end
           else if (peer_upstream &&
               ((vif.rate == 3'd2) || (vif.rate == 3'd3))) begin
             case (g3_up_ph)
-              0: if (g3_saw_0a) begin
-                   g3_up_ph  = 1;
-                   g3_up_blk = 0;
-                 end
-              1: begin
-                   g3_up_ph  = 2;
-                   g3_up_blk = 0;
-                 end
-              2: begin
+              0: begin
                    g3_up_blk = g3_up_blk + 1;
-                   if ((g3_up_blk >= 1) && g3_left_eq) begin
+                   if (g3_up_blk >= 8) begin
                      g3_up_ph  = 3;
                      g3_up_blk = 0;
                    end
@@ -2344,14 +2362,15 @@ class rivet_pipe_ltssm_peer extends uvm_component;
         g3_tx_off = 0;
         g3_up_ph = 0;
         g3_up_blk = 0;
-        g3_saw_0a = 1'b0;
-        g3_left_eq = 1'b0;
         g3_saw_ts2 = 1'b0;
         g3_dir = 1'b0;
         g3_dir_blk = 0;
         g3_hold = 1'b0; g3_eds_sent = 1'b0; g3_skp_now = 1'b0; g3_skp_cnt = 0;
         g3_tx_is_ts = 1'b0;
-        g3_dut_eq = 8'h00;
+        // The DUT is in Electrical Idle: the next block rate is equalized
+        // if it is a new one.
+        if (vif.rate inside {3'd0, 3'd1}) g3_eq_rate = 3'd0;
+        if (vif.rate != g3_eq_rate) g3_eq.reset();
         g3_dut_id = 8'h00;
         g3_kind = BLK_NONE; g3_tx_ds = 1'b0; g3_eie_need = 1'b1; g3_ts_run = 0; g3_stop = 1'b0;
         for (l = 0; l < lanes; l++) g3_enc[l].restart();

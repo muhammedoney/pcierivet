@@ -51,13 +51,14 @@
 - AMD's Root Port pauses for one cycle after every 64 words, counted from the first word after Electrical Idle. Rivet does the same.
 - **Done when** the PHY model passes a long data stream without a lost or repeated block.
 
-### Task 5: equalization
+### Task 5: equalization (done)
 
 - Standard fields in TS1 symbols 6 to 9: phase, preset, FS and LF or coefficients, parity. The present format is not the standard one.
 - Endpoint side of phases 0 to 3. Phase 2 asks for no change, phase 3 applies what the Root Port asks for through the PHY's equalization ports.
 - Start from the presets of the EQ TS2s (`rx_eq_preset` of `rivet_mac_os_rx`).
 - If equalization or Recovery.RcvrLock at 8.0 GT/s times out, go back to 2.5 GT/s through Recovery.Speed, not to Detect. The equalization timeouts are 24 ms for every phase and are not scaled in simulation today.
 - **Done when** AMD's model goes through equalization to L0 at 8.0 GT/s.
+- Found on the way: completions, config completions and MSIs left the transaction layer in 8-byte beats, which the 16 and 32 byte link layers sent with gaps. `rivet_tl_tx_pack` fills the beats.
 
 ### Task 6: data stream at x1 and x2
 
@@ -66,7 +67,7 @@
 
 ### Task 7: full check
 
-- AMD Gen3 bench with traffic at x4, x2 and x1, and reversed lanes.
+- AMD Gen3 bench with traffic at x4, x2 and x1, and reversed lanes, each also with all equalization phases (`-FullEq`).
 - AMD Gen2 and Gen1 runs, openPCIE_BFM, the full UVM regression on RTL and on netlists, lint, and the throughput tests.
 - Timing of the Gen3 controller out of context at 250 MHz.
 - Update the documents and the result tables.

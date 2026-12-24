@@ -209,7 +209,7 @@ Later PIPE revisions add an 8-bit **Message Bus** (M2P / P2M) and **Low Pin Coun
 
 From 8 GT/s up, EQ is an active MAC↔PHY dialogue (presets, FS/LF, coefficient iteration, Recovery.Equalization).
 
-**Rivet:** the downstream master sends EQ byte `8'h0A` and preset 1 through EQ0–EQ3 at 8 GT/s and at 16 GT/s. With `eq_search` forced, EQ0 offers preset 0 and, if the partner does not echo phase 2, moves to preset 1. Adaptation done copies lane 0's new cursor into `pipe_txeq_coeff` with ctrl `2'b10`. Gen2 leaves those pins idle. The full PIPE message-bus EQ flow is not on `rivet_pipe_if`.
+**Rivet:** `rivet_mac_eq` drives the PHY's ports, lane by lane. `txeq_ctrl` `2'b01` applies a preset and `2'b10` coefficients, C-1, C0 and C+1 in the first three cycles; the control stays until `txeq_done` rises and returns to 0 before the next command. `rxeq_ctrl` `2'b11` makes the PHY adapt its receiver to the partner's present setting. The phases are in [mac.md](mac.md#link-equalization). Gen2 leaves these pins at 0. The PIPE message bus is not on `rivet_pipe_if`.
 
 ---
 
