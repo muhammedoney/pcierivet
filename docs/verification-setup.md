@@ -160,7 +160,7 @@ The first run clones the BFM from GitHub at a pinned commit into `build/openpcie
 ### The UVM regression
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\regr\run_regr.ps1               # all 119 default tests
+powershell -ExecutionPolicy Bypass -File scripts\regr\run_regr.ps1               # all 123 default tests
 powershell -ExecutionPolicy Bypass -File scripts\regr\run_regr.ps1 -List         # print the test list
 powershell -ExecutionPolicy Bypass -File scripts\regr\run_regr.ps1 -Test recovery    # names containing "recovery"
 powershell -ExecutionPolicy Bypass -File scripts\regr\run_regr.ps1 -Gen 3 -Mode 1    # Gen3 Root Complex only

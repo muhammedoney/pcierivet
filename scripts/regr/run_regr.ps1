@@ -117,7 +117,9 @@ foreach ($n in @(
     "smoke_gen3_l0_x4", "smoke_gen3_memwr_x4", "smoke_gen3_cpld_x4",
     "smoke_gen3_block_x4", "smoke_gen3_ts_x4",
     "smoke_hot_reset_gen3_x4", "smoke_disabled_gen3_x4", "smoke_dl_replay_gen3_x4",
-    "smoke_eq_req_gen3_x4", "smoke_cq_cc_8dw_gen3_x4"
+    "smoke_eq_req_gen3_x4", "smoke_cq_cc_8dw_gen3_x4",
+    "smoke_dl_replay_gen3_x4_at_x2", "smoke_dl_replay_gen3_x4_at_x1",
+    "smoke_cq_cc_8dw_gen3_x4_at_x2", "smoke_cq_cc_8dw_gen3_x4_at_x1"
   )) { Add-Test $n 3 4 0 "g3ep" "smoke" }
 
 # --- Gen3 port roles --------------------------------------------------------

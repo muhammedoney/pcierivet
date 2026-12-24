@@ -1535,7 +1535,8 @@ class rivet_pipe_ltssm_peer extends uvm_component;
       begin
         automatic int unsigned ends_before;
         ends_before = tlp_ends;
-      if (perf_rc && peer_active && (vif.txelecidle == '0) &&
+      // Lanes outside a narrower link stay in Electrical Idle.
+      if (perf_rc && peer_active && !vif.txelecidle[0] &&
           (vif.txdata_valid != '0) &&
           (((peer_gen3 || peer_gen4) && (vif.rate == 3'd2)) ||
            (peer_gen4 && (vif.rate == 3'd3)))) begin

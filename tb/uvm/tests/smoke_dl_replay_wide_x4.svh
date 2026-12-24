@@ -10,6 +10,7 @@ class rivet_dl_replay_wide_vseq extends rivet_perf_vseq;
   `uvm_object_utils(rivet_dl_replay_wide_vseq)
 
   int unsigned n_tlp = 6;
+  int unsigned slow = 1;    // a narrow link takes this many times longer
   int unsigned sent;
   bit          seen_rec;
 
@@ -37,13 +38,13 @@ class rivet_dl_replay_wide_vseq extends rivet_perf_vseq;
     wr.start(p_sequencer.rq_sqr);
     sent += n_tlp;
     done = 1'b0;
-    for (int unsigned c = 0; (c < 8_000) && !done; c++) begin
+    for (int unsigned c = 0; (c < 8_000 * slow) && !done; c++) begin
       @(posedge status_vif.pclk);
       done = (stat("peer_stat_rx_accepted") == sent) &&
              ((flag != "peer_ack_drop_until_dup") || (stat("peer_stat_dut_dup") > dup0));
     end
     // A replay in progress ends, and its Acks return.
-    repeat (600) @(posedge status_vif.pclk);
+    repeat (600 * slow) @(posedge status_vif.pclk);
     if (!done)
       `uvm_fatal(get_type_name(), $sformatf("%0d DW, %s: partner accepted %0d of %0d TLPs, %0d replayed",
                  dw, (flag == "") ? "undisturbed" : flag, stat("peer_stat_rx_accepted"), sent,
@@ -57,7 +58,7 @@ class rivet_dl_replay_wide_vseq extends rivet_perf_vseq;
     rivet_cfg_mgmt_rw_seq cfg_rw;
     sizes = {1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 127, 128};
     wait_l0();
-    start_sidebands(400_000, 1'b0, 1'b1);
+    start_sidebands(400_000 * slow, 1'b0, 1'b1);
     // Sets Bus Master Enable, without which no request leaves.
     cfg_rw = rivet_cfg_mgmt_rw_seq::type_id::create("cfg_rw");
     cfg_rw.start(p_sequencer.cfg_sqr);
@@ -73,7 +74,7 @@ class rivet_dl_replay_wide_vseq extends rivet_perf_vseq;
     foreach (sizes[s]) if (sizes[s] inside {4, 32}) begin
       seen_rec = 1'b0;
       fork
-        repeat (8_600) begin
+        repeat (8_600 * slow) begin
           @(posedge status_vif.pclk);
           if (status_vif.cfg_ltssm_state != 6'h10) seen_rec = 1'b1;
         end
@@ -96,6 +97,8 @@ endclass : rivet_dl_replay_wide_vseq
 class smoke_dl_replay_gen3_x4 extends rivet_base_test;
   `uvm_component_utils(smoke_dl_replay_gen3_x4)
 
+  int unsigned link_w = 4;
+
   function new(string name, uvm_component parent);
     super.new(name, parent);
     gen = 3;
@@ -105,6 +108,7 @@ class smoke_dl_replay_gen3_x4 extends rivet_base_test;
     lanes = 4;
     uvm_config_db#(int unsigned)::set(this, "*", "lanes", lanes);
     uvm_config_db#(int unsigned)::set(this, "*", "gen", gen);
+    uvm_config_db#(int unsigned)::set(this, "*", "peer_lanes", link_w);
     uvm_config_db#(uvm_active_passive_enum)::set(this, "env.pipe_agent", "is_active", UVM_PASSIVE);
     uvm_config_db#(bit)::set(this, "env.ltssm_peer", "ltssm_peer_enable", 1'b1);
     uvm_config_db#(bit)::set(this, "env.ltssm_peer", (gen == 4) ? "peer_gen4" : "peer_gen3", 1'b1);
@@ -122,11 +126,45 @@ class smoke_dl_replay_gen3_x4 extends rivet_base_test;
     if (gen == 4) l0 = rivet_gen4_l0_vseq::type_id::create("gen4_l0");
     else          l0 = rivet_gen3_l0_vseq::type_id::create("gen3_l0");
     rp = rivet_dl_replay_wide_vseq::type_id::create("replay");
+    rp.slow = 4 / link_w;
     l0.start(env.vsqr);
+    check_link_width(link_w);
     rp.start(env.vsqr);
     phase.drop_objection(this);
   endtask
+
+  function void check_link_width(int unsigned want);
+    rivet_link_status_vif st;
+    if (!uvm_config_db#(rivet_link_status_vif)::get(null, "uvm_test_top", "status_vif", st))
+      `uvm_fatal(get_type_name(), "rivet_link_status_if not set")
+    if (st.negotiated_width != want[2:0])
+      `uvm_error(get_type_name(), $sformatf("Link width %0d, wanted %0d", st.negotiated_width, want))
+  endfunction
 endclass : smoke_dl_replay_gen3_x4
+
+
+// The same x4 Endpoint with a partner of 2 Lanes: tokens start on every DW of the
+// narrower stream.
+class smoke_dl_replay_gen3_x4_at_x2 extends smoke_dl_replay_gen3_x4;
+  `uvm_component_utils(smoke_dl_replay_gen3_x4_at_x2)
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+    link_w = 2;
+  endfunction
+endclass : smoke_dl_replay_gen3_x4_at_x2
+
+
+// The same x4 Endpoint with a partner of 1 Lane: tokens start on every DW of the
+// narrower stream.
+class smoke_dl_replay_gen3_x4_at_x1 extends smoke_dl_replay_gen3_x4;
+  `uvm_component_utils(smoke_dl_replay_gen3_x4_at_x1)
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+    link_w = 1;
+  endfunction
+endclass : smoke_dl_replay_gen3_x4_at_x1
 
 
 class smoke_dl_replay_gen4_x4 extends smoke_dl_replay_gen3_x4;

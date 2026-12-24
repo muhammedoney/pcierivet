@@ -60,10 +60,11 @@
 - **Done when** AMD's model goes through equalization to L0 at 8.0 GT/s.
 - Found on the way: completions, config completions and MSIs left the transaction layer in 8-byte beats, which the 16 and 32 byte link layers sent with gaps. `rivet_tl_tx_pack` fills the beats.
 
-### Task 6: data stream at x1 and x2
+### Task 6: data stream at x1 and x2 (done)
 
 - A token must start on a DW boundary of the PIPE word.
 - **Done when** the token unit test covers x1, x2 and x4.
+- Result: the transmitter and the receiver already did this, so the RTL did not change. The new tests cover it, and AMD's Root Port passes the traffic test at x1 and x2. Only the UVM partner was wrong: on a link narrower than the port it read none of Rivet's packets at 8.0 GT/s.
 
 ### Task 7: full check
 

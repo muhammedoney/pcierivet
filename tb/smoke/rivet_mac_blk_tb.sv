@@ -9,6 +9,11 @@
 //                                                a model of the PHY's elastic buffer
 //
 // The checker is tb/common/rivet_blk_model_pkg.sv, written from the standard.
+// Packets: every framing token has to start on a DW of the stream, Symbol 0, 4,
+// 8 or 12 of a block at x1, and Lane 0 of an even Symbol at x2 (4.2.2.3.2). The
+// checker cuts the PIPE words into DWs, reads the tokens and compares the
+// packets with those sent; the receiver has to give back the same ones.
+//
 // The buffer model changes the length of SKP sets (8 to 24 symbols) and drops
 // every block until its first EIEOS, as a PHY does before it has block lock. It
 // takes 64 words in 65 cycles on transmit and gives 64 in 65 on receive.
@@ -17,7 +22,8 @@
 
 module rivet_mac_blk_tb #(
   parameter int unsigned GEN   = 3,
-  parameter int unsigned LANES = 4
+  parameter int unsigned LANES = 4,
+  parameter int unsigned ACTIVE = LANES    // Lanes in the link; the others stay idle
 );
   import rivet_pkg::*;
   import rivet_blk_model_pkg::*;
@@ -25,6 +31,7 @@ module rivet_mac_blk_tb #(
   localparam int unsigned PW   = (GEN == 4) ? 64 : 32;
   localparam int unsigned NS   = PW / 8;
   localparam bit          G4   = (GEN == 4);
+  localparam logic [LANES-1:0] ON = LANES'((1 << ACTIVE) - 1);
   localparam logic [2:0]  RATE = G4 ? RIVET_PIPE_RATE_GEN4 : RIVET_PIPE_RATE_GEN3;
 
   logic clk = 1'b0, rst_n = 1'b0;
@@ -70,7 +77,7 @@ module rivet_mac_blk_tb #(
   rivet_mac_os_tx #(.LANES(LANES), .PIPE_DATA_WIDTH(PW)) u_tx (
     .pclk_i(clk), .rst_ni(rst_n), .rate_i(rate),
     .os_req_i(os_req), .os_req_valid_i(os_req != RIVET_MAC_OS_NONE), .os_cnt_clr_i(cnt_clr),
-    .lane_en_i('1), .pkt_en_i(pkt_en),
+    .lane_en_i(ON), .pkt_en_i(pkt_en),
     .tx_link_num_i(8'h5A), .tx_lane_num_i(lane_num), .tx_link_pad_i(1'b0), .tx_lane_pad_i(1'b0),
     .tx_n_fts_i(8'h20), .tx_rate_id_i(8'h1E), .tx_train_ctrl_i(8'h00),
     .tx_ts1_eq_i(tx_eq),
@@ -81,7 +88,7 @@ module rivet_mac_blk_tb #(
   rivet_mac_scrambler #(.LANES(LANES), .PIPE_DATA_WIDTH(PW)) u_scr (
     .pclk_i(clk), .rst_ni(rst_n), .rate_i(rate),
     .data_i(s_d), .datak_i(s_k), .os_d_i(s_osd), .valid_i(s_v), .blk_start_i(s_st), .pause_i(s_ps),
-    .lane_en_i('1), .data_o(c_d), .datak_o(c_k), .valid_o(c_v), .os_o(c_os), .blk_start_o(c_st));
+    .lane_en_i(ON), .data_o(c_d), .datak_o(c_k), .valid_o(c_v), .os_o(c_os), .blk_start_o(c_st));
 
   rivet_mac_pipe_adapter #(.LANES(LANES), .PIPE_DATA_WIDTH(PW)) u_pipe (
     .pclk_i(clk), .rst_ni(rst_n),
@@ -100,7 +107,7 @@ module rivet_mac_blk_tb #(
 
   rivet_mac_descrambler #(.LANES(LANES), .PIPE_DATA_WIDTH(PW)) u_dsc (
     .pclk_i(clk), .rst_ni(rst_n), .rate_i(rate),
-    .data_i(r_raw), .datak_i(r_rk), .valid_i(r_rv), .lane_en_i('1),
+    .data_i(r_raw), .datak_i(r_rk), .valid_i(r_rv), .lane_en_i(ON),
     .os_block_i(r_ros), .block_start_i(r_rst),
     .data_o(r_d), .datak_o(r_k), .valid_o(r_v), .os_block_o(r_os), .block_start_o(r_st));
 
@@ -124,51 +131,115 @@ module rivet_mac_blk_tb #(
   rivet_mac_os_rx #(.LANES(LANES), .PIPE_DATA_WIDTH(PW)) u_rx (
     .pclk_i(clk), .rst_ni(rst_n), .rate_i(rate),
     .sym_data_i(r_d), .sym_datak_i(r_k), .sym_valid_i(r_v), .os_block_i(r_os),
-    .block_start_i(r_st), .rxstatus_i('0), .lane_en_i('1), .capture_clr_i(cap_clr),
+    .block_start_i(r_st), .rxstatus_i('0), .lane_en_i(ON), .capture_clr_i(cap_clr),
     .ts_lock_all_o(ts1_all), .ts2_cfg_all_o(ts2_all), .idle_all_o(idle_all),
     .ts_rx_any_o(ts_any), .rx_link_num_o(rx_link), .rx_lane_num_o(rx_lanes),
     .rx_rate_id_o(rx_rate), .rx_ts1_eq_vld_o(eq_v), .rx_ts1_eq_break_o(eq_brk), .rx_ts1_eq_o(rx_eq), .rx_err_o(rx_err),
     .dll_rx_beat_o(rb), .dll_rx_valid_o(rbv), .dll_rx_ready_i(1'b1));
 
   // ---- transmit checker ---------------------------------------------------
-  rivet_blk_dec dec [LANES];
+  rivet_blk_dec dec [ACTIVE];
   rivet_blk_pace pace = new();
   bit   taken;                 // the PHY takes this word
   logic [PW*LANES-1:0] plain;
   int   n_dllp_tx = 0;
 
+  // Token reader. It takes one DW of the stream after the other.
+  typedef logic [7:0] bytes_t [$];
+  bytes_t      wire_exp [$];   // packets in the order in which they were sent
+  bytes_t      wire_cur;
+  int          wire_left = 0;  // DWs of the packet still to come
+  bit          wire_eds  = 1'b0;
+  int          n_wire_tlp = 0, n_wire_dllp = 0;
+  int          n_start [4];    // tokens by the DW of the block, x1 has all four
+  string       wire_errs [$];
+
+  // STP token by long division: FCRC over Length, then even parity.
+  function automatic logic [31:0] tok_stp(input int len, input logic [11:0] seq);
+    logic [14:0] m;
+    m = '0;
+    for (int i = 0; i < 11; i++) m[14 - i] = len[i];
+    for (int i = 14; i >= 4; i--) if (m[i]) m ^= 15'h13 << (i - 4);
+    return {seq[7:0], m[3:0], seq[11:8], (^len[10:0]) ^ (^m[3:0]), len[10:4], len[3:0], 4'hF};
+  endfunction
+
+  function automatic void wire_err(input string s);
+    if (wire_errs.size() < 20) wire_errs.push_back(s);
+  endfunction
+
+  function automatic void wire_dw(input logic [31:0] dw, input int pos);
+    wire_eds = 1'b0;
+    if (wire_left != 0) begin
+      for (int i = 0; i < 4; i++) wire_cur.push_back(dw[8*i +: 8]);
+      wire_left--;
+    end else if (dw == 32'h0) return;
+    else if (dw == 32'h0090_801F) begin
+      wire_eds = 1'b1;
+      if (pos != 3) wire_err($sformatf("EDS in DW %0d of the last Symbols", pos));
+      return;
+    end else if (dw[15:0] == 16'hACF0) begin
+      wire_cur  = '{dw[23:16], dw[31:24]};
+      wire_left = 1;
+      n_wire_dllp++;
+      if (ACTIVE == 1) n_start[pos]++;
+    end else if ((dw[3:0] == 4'hF) && (dw == tok_stp({dw[14:8], dw[7:4]}, {dw[19:16], dw[31:24]}))) begin
+      wire_cur  = '{{4'h0, dw[19:16]}, dw[31:24]};
+      wire_left = int'({dw[14:8], dw[7:4]}) - 1;
+      n_wire_tlp++;
+      if (ACTIVE == 1) n_start[pos]++;
+    end else begin
+      wire_err($sformatf("%08h where a token has to start", dw));
+      return;
+    end
+    if (wire_left == 0) begin
+      if (wire_exp.size() == 0) wire_err("a packet nobody sent");
+      else if (wire_cur != wire_exp.pop_front())
+        wire_err($sformatf("packet of %0d bytes is not the one sent", wire_cur.size()));
+    end
+  endfunction
+
   always @(posedge clk) if (rst_n && (rate == RATE)) begin
     taken = 1'b0;
-    if (&p_ei) pace.restart();
+    if (p_ei[0]) pace.restart();
     else       taken = pace.cycle(p_v[0]);
     if (taken) begin
       logic [31:0] dw;
+      if ((p_ei | ON) != '1 || (p_ei & ON) != '0) wire_err("an idle Lane is not idle");
       for (int s = 0; s < NS; s++)
-        for (int l = 0; l < LANES; l++)
+        for (int l = 0; l < ACTIVE; l++)
           plain[PW*l + 8*s +: 8] = dec[l].sym((s == 0) && p_st[l], p_hdr[2*l +: 2],
                                               p_d[PW*l + 8*s +: 8], G4);
-      for (int i = 0; i < 4; i++)
-        dw[8*i +: 8] = plain[PW*((4 - LANES + i) % LANES) + 8*(NS - (4/LANES) + i/LANES) +: 8];
-      for (int l = 0; l < LANES; l++)
-        dec[l].eds = (dec[l].kind == BLK_DATA) && (dec[l].idx == 16) && (dw == 32'h0090_801F);
-    end else if (&p_ei)
-      for (int l = 0; l < LANES; l++) dec[l].restart();
+      if (dec[0].kind == BLK_DATA)
+        for (int k = 0; k < NS * ACTIVE / 4; k++) begin
+          for (int i = 0; i < 4; i++)
+            dw[8*i +: 8] = plain[PW*(i % ACTIVE) + 8*((4*k + i) / ACTIVE) +: 8];
+          // At x4 and x2 the EDS is the last DW of the block, not of the word.
+          wire_dw(dw, (ACTIVE == 1) ? (dec[0].idx / 4 - NS / 4 + k)
+                      : (((dec[0].idx == 16) && (k == NS * ACTIVE / 4 - 1)) ? 3 : 0));
+        end
+      for (int l = 0; l < ACTIVE; l++)
+        dec[l].eds = (dec[l].kind == BLK_DATA) && (dec[l].idx == 16) && wire_eds;
+    end else if (p_ei[0])
+      for (int l = 0; l < ACTIVE; l++) dec[l].restart();
   end
 
   function automatic int n_errs();
     int n = 0;
-    for (int l = 0; l < LANES; l++) n += dec[l].errs.size();
+    for (int l = 0; l < ACTIVE; l++) n += dec[l].errs.size();
     return n;
   endfunction
   task automatic tx_clean(input string what);
-    for (int l = 0; l < LANES; l++)
+    for (int l = 0; l < ACTIVE; l++)
       for (int i = 0; (i < dec[l].errs.size()) && (i < 3); i++)
         $display("     %s", dec[l].errs[i]);
     check(n_errs() == 0, {what, ": every symbol as in the standard"});
-    for (int l = 0; l < LANES; l++) dec[l].errs.delete();
+    for (int l = 0; l < ACTIVE; l++) dec[l].errs.delete();
     for (int i = 0; (i < pace.errs.size()) && (i < 3); i++) $display("     %s", pace.errs[i]);
     check(pace.errs.size() == 0, {what, ": no word lost or missing at the PHY"});
     pace.errs.delete();
+    for (int i = 0; (i < wire_errs.size()) && (i < 3); i++) $display("     %s", wire_errs[i]);
+    check(wire_errs.size() == 0, {what, ": tokens on DW boundaries, packets as sent"});
+    wire_errs.delete();
   endtask
 
   // ---- PHY: elastic buffer ------------------------------------------------
@@ -220,7 +291,7 @@ module rivet_mac_blk_tb #(
         if (p_st[0]) blk.delete();
         blk.push_back('{st: p_st[0], hdr: p_hdr[1:0], d: p_d});
         if (blk.size() == 16 / NS) push_block();
-      end else if (&ei) begin
+      end else if (ei[0]) begin
         blk.delete(); phy_lock = 1'b0;
       end
       if (phy_hold && (buf_q.size() >= 12)) phy_hold = 1'b0;
@@ -228,7 +299,7 @@ module rivet_mac_blk_tb #(
       if (!phy_hold && (rx_slot != 7) && (buf_q.size() != 0)) begin
         word_t w;
         w = buf_q.pop_front();
-        q_v <= '1;
+        q_v <= ON;
         q_d <= w.d;
         for (int l = 0; l < LANES; l++) begin
           q_st[2*l +: 2]  <= w.st ? 2'b01 : 2'b00;
@@ -241,6 +312,8 @@ module rivet_mac_blk_tb #(
   // ---- receive side -------------------------------------------------------
   int          n_rxerr = 0, n_dllp = 0, n_bad = 0;
   logic [47:0] exp_d [$];
+  int          n_tlp = 0, n_tbad = 0;
+  bytes_t      exp_t [$], rx_cur;
   always @(posedge clk) if (rst_n) begin
     if (rx_err && pkt_en) n_rxerr++;
     if (rbv && (rb.pkt_type == RIVET_MAC_PKT_DLLP)) begin
@@ -248,6 +321,14 @@ module rivet_mac_blk_tb #(
       n_dllp++;
       e = (exp_d.size() != 0) ? exp_d.pop_front() : 48'h0;
       if (rb.data[47:0] !== e) n_bad++;
+    end else if (rbv) begin
+      if (rb.sop) rx_cur.delete();
+      for (int i = 0; i < 32; i++) if (rb.keep[i]) rx_cur.push_back(rb.data[8*i +: 8]);
+      if (rb.eop) begin
+        n_tlp++;
+        if (rb.err || (exp_t.size() == 0)) n_tbad++;
+        else if (rx_cur != exp_t.pop_front()) n_tbad++;
+      end
     end
   end
 
@@ -271,7 +352,7 @@ module rivet_mac_blk_tb #(
   task automatic leave_ei(input rivet_mac_os_type_e t);
     ask(t);
     step(1);
-    ei = '0;
+    ei = ~ON;
   endtask
   task automatic enter_ei();
     ask(RIVET_MAC_OS_EIOS);
@@ -282,9 +363,61 @@ module rivet_mac_blk_tb #(
     blocks(20);
   endtask
 
-  int eie0, sds0;
+  task automatic give_beat();
+    beat_v = 1'b1;
+    while (!beat_r) step(1);
+    step(1);
+    beat_v = 1'b0;
+  endtask
+
+  task automatic send_dllp();
+    beat          = '0;
+    beat.data     = {208'h0, 48'({$urandom(), $urandom()})};
+    beat.keep     = 32'hFF;
+    beat.sop      = 1'b1;
+    beat.eop      = 1'b1;
+    beat.pkt_type = RIVET_MAC_PKT_DLLP;
+    exp_d.push_back(beat.data[47:0]);
+    begin
+      bytes_t b;
+      for (int i = 0; i < 6; i++) b.push_back(beat.data[8*i +: 8]);
+      wire_exp.push_back(b);
+    end
+    n_dllp_tx++;
+    give_beat();
+  endtask
+
+  // Sequence number, 3 or 4 DW of header, payload and LCRC in full beats.
+  task automatic send_tlp(input int seq, input bit hdr4, input int pld_dw);
+    bytes_t b;
+    int     n;
+    b = '{8'(seq >> 8) & 8'h0F, 8'(seq)};
+    for (int i = 0; i < 4 * (3 + int'(hdr4) + pld_dw + 1); i++) b.push_back(8'($urandom()));
+    b[2] = {1'b0, (pld_dw != 0), hdr4, 5'h0};
+    b[4] = {6'h0, 2'(pld_dw >> 8)};
+    b[5] = 8'(pld_dw);
+    wire_exp.push_back(b);
+    exp_t.push_back(b);
+    n = b.size();
+    for (int o = 0; o < n; o += PW / 2) begin
+      beat          = '0;
+      beat.pkt_type = RIVET_MAC_PKT_TLP;
+      beat.sop      = (o == 0);
+      beat.eop      = (o + PW / 2 >= n);
+      for (int i = 0; (i < PW / 2) && (o + i < n); i++) begin
+        beat.data[8*i +: 8] = b[o + i];
+        beat.keep[i]        = 1'b1;
+      end
+      give_beat();
+    end
+  endtask
+
+  logic [8*LANES-1:0] on8;
+  always_comb for (int l = 0; l < LANES; l++) on8[8*l +: 8] = {8{ON[l]}};
+
+  int eie0, sds0, n_tlp_tx = 0;
   initial begin
-    for (int l = 0; l < LANES; l++) dec[l] = new(l);
+    for (int l = 0; l < ACTIVE; l++) dec[l] = new(l);
     step(4);
     rst_n = 1'b1;
     step(4);
@@ -299,8 +432,8 @@ module rivet_mac_blk_tb #(
     check(dec[0].n_blk[BLK_SKP] >= 1, "SKP sets during training");
     tx_clean("TS1");
     check(ts1_all, "receiver: TS1s on every lane");
-    check((rx_link == 8'h5A) && (rx_rate == 8'h1E) && (rx_lanes == lane_num), "receiver: link, lanes and rate");
-    check((n_eq >= 560 * LANES) && (n_eq_bad == 0) && (n_eq_brk == 0),
+    check((rx_link == 8'h5A) && (rx_rate == 8'h1E) && ((rx_lanes & on8) == (lane_num & on8)), "receiver: link, lanes and rate");
+    check((n_eq >= 560 * ACTIVE) && (n_eq_bad == 0) && (n_eq_brk == 0),
           "receiver: symbols 6 to 9 of every TS1");
     // The fields change at any time, but never inside a TS1.
     for (int i = 0; i < 300; i++) begin
@@ -316,7 +449,7 @@ module rivet_mac_blk_tb #(
     n_eq = 0;
     n_eq_brk = 0;
     blocks(40);
-    check((n_eq == 0) && (n_eq_brk >= 36 * LANES) && !ts1_all, "receiver: TS1s with wrong parity dropped");
+    check((n_eq == 0) && (n_eq_brk >= 36 * ACTIVE) && !ts1_all, "receiver: TS1s with wrong parity dropped");
     eq_bad = 1'b0;
     blocks(40);
     check(ts1_all, "receiver: TS1s again");
@@ -335,29 +468,33 @@ module rivet_mac_blk_tb #(
     check(idle_all, "receiver: Idle after SDS");
     pkt_en = 1'b1;
     for (int i = 0; i < 6000 * (16 / NS); i++) begin
-      if ((i % 7) == 0) begin
-        beat          = '0;
-        beat.data     = {208'h0, 48'({$urandom(), $urandom()})};
-        beat.keep     = 32'hFF;
-        beat.sop      = 1'b1;
-        beat.eop      = 1'b1;
-        beat.pkt_type = RIVET_MAC_PKT_DLLP;
-        beat_v        = 1'b1;
-        while (!beat_r) step(1);
-        exp_d.push_back(beat.data[47:0]);
-        n_dllp_tx++;
-      end
-      step(1);
-      beat_v = 1'b0;
+      if ((i % 7) == 0) send_dllp();
+      else              step(1);
     end
-    blocks(20);
-    check(dec[0].n_blk[BLK_SDS] == sds0 + 1, "one SDS for one data stream");
+    // Without long packets: a SKP set waits for the end of one.
     check((dec[0].gap_min >= 368) && (dec[0].gap_max <= 377),
           $sformatf("SKP every 370 to 375 blocks (%0d to %0d)", dec[0].gap_min, dec[0].gap_max));
+    // TLPs of every length and header size, alone and back to back, with
+    // DLLPs and pauses between them.
+    for (int i = 0; i < 1200; i++) begin
+      send_tlp(i, i[0], (i % 100 == 99) ? 256 : ((i % 3 == 0) ? 0 : $urandom_range(20, 1)));
+      n_tlp_tx++;
+      if ($urandom_range(3) == 0) repeat ($urandom_range(3, 1)) send_dllp();
+      if ($urandom_range(3) == 0) step($urandom_range(40, 1));
+    end
+    blocks(200);
+    blocks(20);
+    check(dec[0].n_blk[BLK_SDS] == sds0 + 1, "one SDS for one data stream");
     check(dec[0].n_blk[BLK_SKP] >= 16, "SKP sets in the data stream");
     check(pace.n_pause >= 360 * (16 / NS) / 4, $sformatf("%0d pauses for the sync headers", pace.n_pause));
     tx_clean("data");
     check((n_dllp == n_dllp_tx) && (n_bad == 0), $sformatf("receiver: %0d of %0d DLLPs, %0d wrong", n_dllp, n_dllp_tx, n_bad));
+    check((wire_exp.size() == 0) && (n_wire_tlp == n_tlp_tx) && (n_wire_dllp == n_dllp_tx),
+          $sformatf("%0d TLPs and %0d DLLPs on the link", n_wire_tlp, n_wire_dllp));
+    check((n_tlp == n_tlp_tx) && (n_tbad == 0), $sformatf("receiver: %0d of %0d TLPs, %0d wrong", n_tlp, n_tlp_tx, n_tbad));
+    if (ACTIVE == 1)    // a word is one DW at 8.0 GT/s and two at 16.0 GT/s
+      check((n_start[0] != 0) && (n_start[2] != 0) &&
+            (G4 || ((n_start[1] != 0) && (n_start[3] != 0))), "x1: tokens start in the middle of a block too");
     check(n_rxerr == 0, "receiver: no error");
     pkt_en = 1'b0;
 
@@ -392,8 +529,8 @@ module rivet_mac_blk_tb #(
     check(dec[0].kind == BLK_DATA, "data after FTS");
     tx_clean("FTS");
 
-    if (errors != 0) $fatal(1, "FAIL: rivet_mac_blk_tb GEN=%0d LANES=%0d, %0d checks", GEN, LANES, errors);
-    $display("PASS: rivet_mac_blk_tb GEN=%0d LANES=%0d", GEN, LANES);
+    if (errors != 0) $fatal(1, "FAIL: rivet_mac_blk_tb GEN=%0d LANES=%0d ACTIVE=%0d, %0d checks", GEN, LANES, ACTIVE, errors);
+    $display("PASS: rivet_mac_blk_tb GEN=%0d LANES=%0d ACTIVE=%0d", GEN, LANES, ACTIVE);
     $finish;
   end
 

@@ -5,6 +5,8 @@
 // completer's beats have to be packed: a TLP has no gap on the link.
 
 class rivet_cq_cc_8dw_test extends rivet_base_test;
+  int unsigned link_w = 4;
+
   function new(string name, uvm_component parent);
     super.new(name, parent);
   endfunction
@@ -13,6 +15,7 @@ class rivet_cq_cc_8dw_test extends rivet_base_test;
     lanes = 4;
     uvm_config_db#(int unsigned)::set(this, "*", "lanes", lanes);
     uvm_config_db#(int unsigned)::set(this, "*", "gen", gen);
+    uvm_config_db#(int unsigned)::set(this, "*", "peer_lanes", link_w);
     uvm_config_db#(uvm_active_passive_enum)::set(this, "env.pipe_agent", "is_active", UVM_PASSIVE);
     uvm_config_db#(bit)::set(this, "env.ltssm_peer", "ltssm_peer_enable", 1'b1);
     uvm_config_db#(bit)::set(this, "env.ltssm_peer", (gen == 4) ? "peer_gen4" : "peer_gen3", 1'b1);
@@ -43,6 +46,8 @@ class rivet_cq_cc_8dw_test extends rivet_base_test;
       v3 = rivet_gen3_l0_vseq::type_id::create("v3");
       v3.start(env.vsqr);
     end
+    if (st.negotiated_width != link_w[2:0])
+      `uvm_error(get_type_name(), $sformatf("Link width %0d, wanted %0d", st.negotiated_width, link_w))
     rd = rivet_tlp_cq_cc_vseq::type_id::create("rd");
     rd.payload_dw = 8;
     // At Gen3 the CC port has the 64-bit layout (docs/pg213-interface.md).
@@ -74,6 +79,30 @@ class smoke_cq_cc_8dw_gen3_x4 extends rivet_cq_cc_8dw_test;
     gen = 3;
   endfunction
 endclass : smoke_cq_cc_8dw_gen3_x4
+
+
+// The same x4 Endpoint with a partner of 2 Lanes: tokens start on every DW of the
+// narrower stream.
+class smoke_cq_cc_8dw_gen3_x4_at_x2 extends smoke_cq_cc_8dw_gen3_x4;
+  `uvm_component_utils(smoke_cq_cc_8dw_gen3_x4_at_x2)
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+    link_w = 2;
+  endfunction
+endclass : smoke_cq_cc_8dw_gen3_x4_at_x2
+
+
+// The same x4 Endpoint with a partner of 1 Lane: tokens start on every DW of the
+// narrower stream.
+class smoke_cq_cc_8dw_gen3_x4_at_x1 extends smoke_cq_cc_8dw_gen3_x4;
+  `uvm_component_utils(smoke_cq_cc_8dw_gen3_x4_at_x1)
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+    link_w = 1;
+  endfunction
+endclass : smoke_cq_cc_8dw_gen3_x4_at_x1
 
 class smoke_cq_cc_8dw_gen4_x4 extends rivet_cq_cc_8dw_test;
   `uvm_component_utils(smoke_cq_cc_8dw_gen4_x4)

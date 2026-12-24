@@ -87,15 +87,17 @@ Each run writes `summary.txt` (or `summary_gate.txt`) with one `RESULT` line per
 
 The same two tests then send a bad framing token. The link must go through Recovery and carry traffic again.
 
-`scripts\sim_mac_blk.ps1` (Verilator) compares every symbol the MAC sends at 8.0 GT/s (x1, x2, x4) and 16.0 GT/s (x4) with an independent model of the standard (`tb/common/rivet_blk_model_pkg.sv`): sync headers, EIEOS, SDS, SKP content and interval, scrambling, and DC balance. It then sends the stream back through a model of the PHY's elastic buffer, which changes the length of the SKP sets, and checks the receiver. A model of the PHY's transmit side takes 64 words in 65 cycles and fails on a word that is lost or missing. The UVM link partner uses the same model, so every Gen3 and Gen4 UVM test checks Rivet's blocks too.
+`scripts\sim_mac_blk.ps1` (Verilator) compares every symbol the MAC sends at 8.0 and 16.0 GT/s, at x4, x2 and x1 and with an x4 port in an x2 or x1 link, with an independent model of the standard (`tb/common/rivet_blk_model_pkg.sv`): sync headers, EIEOS, SDS, SKP content and interval, scrambling, and DC balance. It then sends the stream back through a model of the PHY's elastic buffer, which changes the length of the SKP sets, and checks the receiver. A model of the PHY's transmit side takes 64 words in 65 cycles and fails on a word that is lost or missing. It also reads the framing tokens from the stream, checks that each one starts on a DW, and compares every TLP and DLLP with the one sent. The UVM link partner uses the same model, so every Gen3 and Gen4 UVM test checks Rivet's blocks too.
 
 `scripts\sim_mac_eq.ps1` (Verilator) runs the LTSSM and the equalization logic as an Endpoint (x1, x2, x4) and as a Root Port against a model of the partner and of the PHY's equalization ports (`tb/common/rivet_eq_model_pkg.sv`). The partner checks every TS1, asks for presets and coefficients, legal and not, and in other runs leaves out phases 2 and 3 or stops in one phase after another. A link that fails has to come back at 2.5 GT/s without Detect, after the timeout of the standard. `smoke_eq_req_gen3_x4`, `smoke_eq_req_gen4_x4` and their `_rc_x4` versions do the same requests on the whole controller, and every Gen3 and Gen4 UVM test goes through the standard phases.
+
+The `smoke_dl_replay_gen3_x4_at_x2` and `_at_x1` tests repeat the replay test on an x4 port whose partner has two lanes or one, and the `smoke_cq_cc_8dw_gen3_x4_at_x2` and `_at_x1` tests do so for completions.
 
 `smoke_cq_cc_8dw_gen3_x4` and `smoke_cq_cc_8dw_gen4_x4` answer an 8 DW read with one completion. They cover a fault AMD's model showed once the link was up: completions longer than one beat left the transaction layer 8 bytes at a time and had gaps on the link, so the Root Port went to Recovery and got them from the replay.
 
 `scripts\sim_rx_blk.ps1` (Verilator) sends random packed streams to the 128b/130b receiver at every beat width: payload that looks like a token, nullified TLPs, bit errors in STP tokens, bad lengths, stray EDB tokens, a missing EDS, an ordered set inside a TLP, and a DLL that stalls until the receive RAM overflows.
 
-Latest RTL result (2026-12-24): 119 of 119 pass.
+Latest RTL result (2026-12-24): 123 of 123 pass.
 
 Latest gate-level result (2026-12-23): 115 of 115 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set. It is older than the standard ordered sets and equalization at 8.0 and 16.0 GT/s.
 
@@ -175,7 +177,7 @@ Latest result (2026-12-23): PASS, with no reset order error. The run matches the
 | RQ↔RC | `.\scripts\sim_questa.ps1 smoke_tlp_rq_rc_gen2_x4 4` | PASS |
 | PG213 BAR0 PIO | `.\scripts\sim_bfm_pg213.ps1 -Dut rivet`: Root Port test `rivet_pio_classes_test0` writes 1, 2 and 8 DW, reads every DW back and reads 8 DW in one request | PASS |
 | PG213 Class A to E | same run, on a link that has changed to 5.0 GT/s (`-Gen 1` stays at 2.5 GT/s): `Class A` to `Class E PASS`, then `PASS - Test Completed Successfully` | PASS |
-| PG213 at 8.0 GT/s | `.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Gen 3`: the same checks at 8.0 GT/s, x4. `-FullEq` makes AMD's model do phases 2 and 3 of the equalization, which it leaves out by default. x1, x2 and reversed lanes follow in the [Gen3 link plan](design/2026-12-23-gen3-link-plan.md) | PASS |
+| PG213 at 8.0 GT/s | `.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Gen 3`: the same checks at 8.0 GT/s, x4. `-FullEq` makes AMD's model do phases 2 and 3 of the equalization, which it leaves out by default. Also run at x1 (`-Lanes 1`) and at x2 with `-FullEq`. Reversed lanes follow in the [Gen3 link plan](design/2026-12-23-gen3-link-plan.md) | PASS |
 | PG239 Stage-2 | `.\scripts\sim_bfm_pg239.ps1 -Dut rivet` → `Test Completed Successfully (Rivet+PG239 link_up)` | PASS |
 
 ```powershell

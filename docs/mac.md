@@ -326,7 +326,7 @@ Known gaps at 8.0 and 16.0 GT/s:
 | Asking for a better partner setting | Always keeps the partner's preset. The receiver adapts to it |
 | Request to equalize again from L0 | Not followed |
 
-At x1 and x2 a token must also start on a DW boundary of the PIPE word. The UVM partner has this gap too, so the Gen3 and Gen4 tests do not show it. The order of the fixes is in the [Gen3 link plan](design/2026-12-23-gen3-link-plan.md).
+**Narrow links.** A token starts on a DW of the stream: any symbol at x4, an even symbol at x2, symbol 0, 4, 8 or 12 of a block at x1. This also holds for an x4 port in an x2 or x1 link. `sim_mac_blk.ps1` checks it, and Rivet passes the traffic test with AMD's Root Port at x1 and x2 too. What is left to check is in the [Gen3 link plan](design/2026-12-23-gen3-link-plan.md).
 
 ---
 
