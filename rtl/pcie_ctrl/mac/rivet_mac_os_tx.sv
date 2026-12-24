@@ -326,6 +326,7 @@ module rivet_mac_os_tx #(
   // than the DLL bytes at every rate: STP and END, or half of the STP token.
   logic [15:0]            tlp_rem_q, tlp_rem_d;
   logic [TLP_AW-1:0]      tlp_ram_occ_q;
+  logic                   occ_z_q;       // tlp_ram_occ_q == 0
   logic                   pos_z_q;
   logic [5:0]             slot_b_q;
   logic [6:0]             emit_cnt_sub_q;
@@ -345,6 +346,7 @@ module rivet_mac_os_tx #(
   logic                   emit_fire;
   logic                   last_beat_g3;
   logic                   have_bytes_g3;
+  logic                   fire_g3;       // emit_fire at a block rate, from registers only
   logic [3:0]             take_b_g2;
   logic                   gen3_pkt;
   logic [5:0]             slot_b;
@@ -479,7 +481,8 @@ module rivet_mac_os_tx #(
   assign gen3_pkt      = gen3_pkt_q;
   assign slot_b        = slot_b_q;
   assign last_beat_g3  = last_beat_g3_q;
-  assign have_bytes_g3 = last_beat_g3_q ? (tlp_ram_occ_q == '0) : emit_ge_slot_q;
+  assign have_bytes_g3 = last_beat_g3_q ? occ_z_q : emit_ge_slot_q;
+  assign fire_g3       = (tlp_flow_q || (mode_q == ST_TLP_EM)) && have_bytes_g3;
   assign take_b_g2     = pos_z_q ? (sym_step[3:0] - 4'd1) : sym_step[3:0];
   // At a block rate the last beat ends the packet as it goes out. At 8b/10b
   // the END symbol does, and it needs no more bytes from the buffer.
@@ -616,7 +619,7 @@ module rivet_mac_os_tx #(
     // 512-bit barrel shifter). Step 2: Single mutually exclusive refill or
     // bypass merge into the 64-byte window.
     if (!take_tlp_start && gen3_pkt) begin
-      if (emit_fire) begin
+      if (fire_g3) begin
         if (last_beat_g3) begin
           base_buf = 512'h0;
           base_cnt = 7'd0;
@@ -638,7 +641,7 @@ module rivet_mac_os_tx #(
       emit_buf_d = base_buf;
       emit_cnt_d = base_cnt;
 
-      if (!(emit_fire && last_beat_g3) &&
+      if (!(fire_g3 && last_beat_g3) &&
           ((mode_q == ST_TLP_COL) || (mode_q == ST_TLP_EM))) begin
         if ((base_cnt <= 7'd32) && (|tlp_ram_occ_q[TLP_AW-1:2])) begin
           add_en        = 1'b1;
@@ -650,12 +653,12 @@ module rivet_mac_os_tx #(
           add_n         = 6'd16;
           add_data      = {128'd0, tlp_ram_rdata_b, tlp_ram_rdata};
           tlp_rd_slot_d = tlp_rd_slot_q + TLP_AW'(2);
-        end else if ((base_cnt <= 7'd56) && (|tlp_ram_occ_q)) begin
+        end else if ((base_cnt <= 7'd56) && !occ_z_q) begin
           add_en        = 1'b1;
           add_n         = 6'd8;
           add_data      = {192'd0, tlp_ram_rdata};
           tlp_rd_slot_d = tlp_rd_slot_q + TLP_AW'(1);
-        end else if (take_tlp_col && (tlp_ram_occ_q == '0) &&
+        end else if (take_tlp_col && occ_z_q &&
                      (beat_n != 8'd0) && ((base_cnt + 7'(beat_n)) <= 7'd64)) begin
           add_en        = 1'b1;
           add_n         = beat_n[5:0];
@@ -685,7 +688,7 @@ module rivet_mac_os_tx #(
         default: shifted = {64'd0, emit_buf_q[127:64]};
       endcase
       base_cnt = emit_cnt_q - {3'd0, take_b_g2};
-      if ((base_cnt <= 7'd8) && (|tlp_ram_occ_q)) begin
+      if ((base_cnt <= 7'd8) && !occ_z_q) begin
         unique case (base_cnt[3:0])
           4'd0:    emit_buf_d = {384'd0, 64'd0, tlp_ram_rdata};
           4'd1:    emit_buf_d = {384'd0, 56'd0, tlp_ram_rdata, shifted[ 7:0]};
@@ -977,6 +980,7 @@ module rivet_mac_os_tx #(
       in_data_q[0]    <= '0;
       in_data_q[1]    <= '0;
       tlp_ram_occ_q   <= '0;
+      occ_z_q         <= 1'b1;
       tlp_len_q       <= '0;
       stp_tok_q       <= '0;
       tlp_pos_q       <= '0;
@@ -1034,6 +1038,7 @@ module rivet_mac_os_tx #(
                          ((2'(b) < tlp_rd_slot_d[1:0]) ? (TLP_AW-2)'(1) : (TLP_AW-2)'(0));
       end
       tlp_ram_occ_q   <= tlp_wr_slot_d - tlp_rd_slot_d;
+      occ_z_q         <= (tlp_wr_slot_d == tlp_rd_slot_d);
 
       // 2-entry decoded input skid update.
       begin
@@ -1250,6 +1255,7 @@ module rivet_mac_os_tx #(
         for (int unsigned b = 0; b < 4; b++)
           tlp_ridx_q[b] <= '0;
         tlp_ram_occ_q   <= '0;
+        occ_z_q         <= 1'b1;
         tlp_pos_q       <= '0;
         tlp_rem_q       <= '0;
         pos_z_q         <= 1'b1;
@@ -1299,6 +1305,12 @@ module rivet_mac_os_tx #(
       end
     end
   end
+
+`ifndef SYNTHESIS
+  always @(posedge pclk_i)
+    if (rst_ni && (occ_z_q !== (tlp_ram_occ_q == '0)))
+      $error("rivet_mac_os_tx: the RAM empty flag does not match the count");
+`endif
 
   assign sym_data_o      = sym_data_q;
   assign sym_datak_o     = sym_datak_q;

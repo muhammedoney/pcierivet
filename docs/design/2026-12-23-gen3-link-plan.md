@@ -2,7 +2,7 @@
 
 **Goal:** Rivet as a Gen3 Endpoint links up at 8.0 GT/s with AMD's PG213 Gen3 Root Port model and passes the same traffic test that it passes at Gen2, at x4, x2 and x1.
 
-**Why:** Rivet's Gen3 tests pass only against the project's own UVM partner, which has the same mistakes. The gaps are listed in [mac.md](../mac.md#data-stream-at-80-and-160-gts), taken from a recording of AMD's model.
+**Why:** before this plan, Rivet's Gen3 tests passed only against the project's own UVM partner, which had the same mistakes. The gaps were taken from a recording of AMD's model.
 
 **Approach:** put the AMD bench in the repository first, so that an independent partner judges every step. Then fix the gaps in the order in which the link meets them. Each task changes the RTL and the UVM partner together.
 
@@ -66,12 +66,13 @@
 - **Done when** the token unit test covers x1, x2 and x4.
 - Result: the transmitter and the receiver already did this, so the RTL did not change. The new tests cover it, and AMD's Root Port passes the traffic test at x1 and x2. Only the UVM partner was wrong: on a link narrower than the port it read none of Rivet's packets at 8.0 GT/s.
 
-### Task 7: full check
+### Task 7: full check (done)
 
 - AMD Gen3 bench with traffic at x4, x2 and x1, and reversed lanes, each also with all equalization phases (`-FullEq`).
 - AMD Gen2 and Gen1 runs, openPCIE_BFM, the full UVM regression on RTL and on netlists, lint, and the throughput tests.
 - Timing of the Gen3 controller out of context at 250 MHz.
 - Update the documents and the result tables.
+- Result: all checks pass, see [verification.md](../verification.md). The controller had missed 250 MHz by 0.353 ns after Task 5. Four paths were shortened without changing behavior on the link, and it now meets it.
 
 ## Not part of this plan
 

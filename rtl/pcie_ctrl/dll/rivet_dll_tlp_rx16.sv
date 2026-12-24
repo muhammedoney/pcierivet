@@ -499,6 +499,9 @@ module rivet_dll_tlp_rx16 #(
           wr_idx_q        <= '0;
           ack_new          = '0;
           ack_push = 1'b1;
+          // With a bad LCRC the playback is dropped, so the count is not used.
+          if (play_open_q && pld_delta_gt)
+            add_delta = 1'b1;
           if (lcrc_ok && seq_ok) begin
             last_good_q    <= cap_seq_q;
             expect_q       <= cap_seq_q + 12'd1;
@@ -509,8 +512,6 @@ module rivet_dll_tlp_rx16 #(
               // Bytes are already moving. Releasing the held tail is enough.
               // cap_bank already moved off this frame at EOP.
               close_live = 1'b1;
-              if (pld_delta_gt)
-                add_delta = 1'b1;
             end else if (pld_len != 14'd0) begin
               bank_len_q[cap_bank_q]   <= cap_len_q;
               bank_seq_q[cap_bank_q]   <= cap_seq_q;
@@ -582,6 +583,7 @@ module rivet_dll_tlp_rx16 #(
 
       if (play_st_q == PLAY_PREP) begin
         fresh_q    <= 1'b1;
+        acc_n_q    <= '0;
         word_idx_q <= '0;
         rd_addr_q  <= IDX_W'(NWORD);
         play_st_q  <= PLAY_RUN;
@@ -656,6 +658,12 @@ module rivet_dll_tlp_rx16 #(
       end
 
       if (play_st_q == PLAY_IDLE) begin
+        // Loaded whether or not a playback starts: the start may hang on the
+        // LCRC compare, too late to enable these registers. A frame that is
+        // not in a ready bank is the one in capture.
+        rd_addr_q  <= '0;
+        pld_left_q <= bank_ready_q[0] ? bank_pld_q[0]
+                    : bank_ready_q[1] ? bank_pld_q[1] : cap_pld_q;
         if (ready_b0) begin
           launch   = 1'b1;
           launch_b = 1'b0;
@@ -667,14 +675,14 @@ module rivet_dll_tlp_rx16 #(
       if (launch) begin
         play_bank_q <= launch_b;
         play_len_q  <= launch_b ? blen1 : blen0;
-        pld_left_q  <= launch_b ? bpld1 : bpld0;
+`ifndef SYNTHESIS
+        if ((launch_b ? bpld1 : bpld0) != (bank_ready_q[0] ? bank_pld_q[0]
+                                         : bank_ready_q[1] ? bank_pld_q[1] : cap_pld_q))
+          $error("rivet_dll_tlp_rx16: playback starts with the length of another frame");
+`endif
         seq_q       <= launch_b ? bseq1 : bseq0;
         bank_ready_q[launch_b] <= 1'b0;
-        acc_q       <= '0;
-        acc_n_q     <= '0;
-        word_idx_q  <= '0;
         fresh_q     <= 1'b0;
-        rd_addr_q   <= '0;
         play_st_q   <= PLAY_PREP;
         if (bank_ready_q[cap_bank_q] || (cap_bank_q == launch_b))
           cap_bank_q <= ~launch_b;
@@ -699,7 +707,6 @@ module rivet_dll_tlp_rx16 #(
       if (abort_live) begin
         play_open_q <= 1'b0;
         play_st_q   <= PLAY_IDLE;
-        pld_left_q  <= '0;
         pld_seen_q  <= '0;
         tl_v_q      <= 1'b0;
         tl_last_q   <= 1'b0;
@@ -710,14 +717,9 @@ module rivet_dll_tlp_rx16 #(
         play_open_q <= 1'b1;
         play_bank_q <= cap_bank_q;
         play_len_q  <= frame_vis_c;
-        pld_left_q  <= pld_vis_c;
         pld_seen_q  <= pld_vis_c;
         seq_q       <= cap_seq_q;
-        acc_q       <= '0;
-        acc_n_q     <= '0;
-        word_idx_q  <= '0;
         fresh_q     <= 1'b0;
-        rd_addr_q   <= '0;
         play_st_q   <= PLAY_PREP;
         tl_sent_q   <= 1'b0;
       end else if (finish && !play_open_q) begin

@@ -120,10 +120,17 @@ module rivet_mac_eq_tb #(
 
   always_comb for (int l = 0; l < LANES; l++) map_phys[l] = 5'(reverse ? LANES - 1 - l : l);
 
+  // rivet_mac_os_rx clears its detection stage when the LTSSM changes state, so
+  // it shows no TS1 in the first cycle of a state.
+  logic cap_clr_q;
+  always_ff @(posedge clk or negedge rst_n)
+    if (!rst_n) cap_clr_q <= 1'b0;
+    else        cap_clr_q <= cap_clr;
+
   rivet_mac_eq #(.MODE (MODE), .LANES (LANES)) u_eq (
     .pclk_i (clk), .rst_ni (rst_n), .state_i (st), .clr_i (cap_clr), .lane_en_i (lane_en),
     .apply_i (eq_apply), .ready_o (eq_ready), .ec_all_o (ec_all), .done_o (eq_done),
-    .rx_ts1_i (ts1_v), .rx_break_i ('0), .rx_eq_i (ts1_eq),
+    .rx_ts1_i (cap_clr_q ? '0 : ts1_v), .rx_break_i ('0), .rx_eq_i (ts1_eq),
     .preset_vld_i ({LANES{eq_ts2}}), .preset_i (ts2_preset), .tx_eq_o (tx_eq),
     .map_phys_i (map_phys),
     .pipe_txeq_ctrl_o (txc), .pipe_txeq_preset_o (txp), .pipe_txeq_coeff_o (txk),

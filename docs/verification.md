@@ -99,7 +99,7 @@ The `smoke_dl_replay_gen3_x4_at_x2` and `_at_x1` tests repeat the replay test on
 
 Latest RTL result (2026-12-24): 123 of 123 pass.
 
-Latest gate-level result (2026-12-23): 115 of 115 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set. It is older than the standard ordered sets and equalization at 8.0 and 16.0 GT/s.
+Latest gate-level result (2026-12-24): 123 of 123 pass, the same tests as the RTL run, on post-synthesis netlists of every configuration in the default set.
 
 ### Board netlist against the PG213 Root Port
 
@@ -156,7 +156,30 @@ The last miss was a routing detour rather than logic. A reset register placed cl
 
 The lab bitstream from `impl.cmd`, built from the same RTL, closes with WNS +0.212 ns and WHS +0.013 ns. `fpga/vcu118/debug/check_ltx.tcl` finds every trigger probe in its `.ltx` file, and `write_cfgmem` makes both flash files from it.
 
-CDC and methodology review of the same build: no unwaived critical item.
+The sweep and the bitstream above are older than the RTL changes of 2026-12-24 (see below). Build them again before using a board.
+
+### Gen3 controller at 250 MHz
+
+`scripts/timing_ooc.tcl` synthesizes and places the controller alone and estimates its setup slack:
+
+```powershell
+vivado -mode batch -source scripts/timing_ooc.tcl -tclargs build\timing_gen3 3 4.000 0
+```
+
+Latest result (2026-12-24, Gen3 x4 Endpoint, VU9P -2L): WNS +0.206 ns, no failing path. This is an estimate before routing, without the PHY and the board logic. There is no Gen3 board build yet.
+
+The standard equalization had brought it to -0.353 ns. These changes fixed it:
+
+| Path | Change | Effect on behavior |
+|---|---|---|
+| MAC transmit buffer refill | "RAM empty" is a register | None |
+| DLL TLP receive (Gen3 and Gen4 builds) | The LCRC result no longer enables the playback data and counters; they load while playback is idle | None |
+| Equalization clear on a state change | The clear is a register, and its flags are masked for that cycle | None |
+| Unexpected and poisoned completions to the config space | Both events are registered | Status bits and ERR_COR are one PIPE clock later |
+
+### CDC and methodology review
+
+CDC and methodology review of the Gen2 lab build: no unwaived critical item.
 
 - `report_cdc` had found 28 critical CDC-7 endpoints: PERST# reached the heartbeat counter and the PIO reset synchronizer through one LUT, as an asynchronous reset. Each clock now has its own two-flop reset synchronizer (`prst_sync_q` in the PIPE clock, `urst_sync_q` in the user clock), and only its output drives asynchronous resets in that clock.
 - `report_methodology` lists eight critical warnings. All come from the AMD PG239 PHY's own constraints: TIMING-1 and TIMING-3 for `txoutclk` and `intclk`, and TIMING-54 for its scoped clock groups. They are waived in `fpga/vcu118/constraints/vcu118_waivers.xdc`, each with its reason. The IP's files are not changed.
@@ -177,7 +200,7 @@ Latest result (2026-12-23): PASS, with no reset order error. The run matches the
 | RQ↔RC | `.\scripts\sim_questa.ps1 smoke_tlp_rq_rc_gen2_x4 4` | PASS |
 | PG213 BAR0 PIO | `.\scripts\sim_bfm_pg213.ps1 -Dut rivet`: Root Port test `rivet_pio_classes_test0` writes 1, 2 and 8 DW, reads every DW back and reads 8 DW in one request | PASS |
 | PG213 Class A to E | same run, on a link that has changed to 5.0 GT/s (`-Gen 1` stays at 2.5 GT/s): `Class A` to `Class E PASS`, then `PASS - Test Completed Successfully` | PASS |
-| PG213 at 8.0 GT/s | `.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Gen 3`: the same checks at 8.0 GT/s, x4. `-FullEq` makes AMD's model do phases 2 and 3 of the equalization, which it leaves out by default. Also run at x1 (`-Lanes 1`) and at x2 with `-FullEq`. Reversed lanes follow in the [Gen3 link plan](design/2026-12-23-gen3-link-plan.md) | PASS |
+| PG213 at 8.0 GT/s | `.\scripts\sim_bfm_pg213.ps1 -Dut rivet -Gen 3`: the same checks at 8.0 GT/s. `-FullEq` makes AMD's model do phases 2 and 3 of the equalization, which it leaves out by default. Run at x4, x2 and x1 (`-Lanes`) and with reversed lanes at x4 and x2 (`-Reverse`), each with and without `-FullEq`: ten runs, last on 2026-12-24 | PASS |
 | PG239 Stage-2 | `.\scripts\sim_bfm_pg239.ps1 -Dut rivet` → `Test Completed Successfully (Rivet+PG239 link_up)` | PASS |
 
 ```powershell

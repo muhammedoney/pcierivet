@@ -317,7 +317,13 @@ module rivet_pcie_ctrl #(
   // completion, all cleared while the link is down.
   logic [255:0] tag_pend_q;
   logic         tl_tx_sop_q;
-  logic         rc_unexp, rc_cpl_done, rc_poison;
+  logic         rc_unexp_c, rc_cpl_done, rc_poison_c;
+  // Registered: they only set error status, and the tag lookup is long.
+  logic         rc_unexp, rc_poison;
+  always_ff @(posedge pclk or negedge pclk_rst_sync_n) begin
+    if (!pclk_rst_sync_n) {rc_unexp, rc_poison} <= 2'b00;
+    else                  {rc_unexp, rc_poison} <= {rc_unexp_c, rc_poison_c};
+  end
   logic [7:0]   rc_cpl_tag;
   function automatic logic tlp_np_req(input logic [7:0] b0);
     unique case (b0)
@@ -994,10 +1000,10 @@ module rivet_pcie_ctrl #(
         .rx_len_dw_o      (cr_rx_len_rc),
         .tag_free_o       (rq_tag_free_p),
         .tag_pend_i       (tag_pend_q),
-        .unexp_o          (rc_unexp),
+        .unexp_o          (rc_unexp_c),
         .cpl_done_o       (rc_cpl_done),
         .cpl_tag_o        (rc_cpl_tag),
-        .poison_o         (rc_poison)
+        .poison_o         (rc_poison_c)
       );
     end else if (AXI_DATA_WIDTH == 128) begin : g_rc128
       rivet_tl_rc_wide #(.DATA_W(AXI_DATA_WIDTH)) u_tl_rc (
@@ -1020,10 +1026,10 @@ module rivet_pcie_ctrl #(
         .rx_len_dw_o      (cr_rx_len_rc),
         .tag_free_o       (rq_tag_free_p),
         .tag_pend_i       (tag_pend_q),
-        .unexp_o          (rc_unexp),
+        .unexp_o          (rc_unexp_c),
         .cpl_done_o       (rc_cpl_done),
         .cpl_tag_o        (rc_cpl_tag),
-        .poison_o         (rc_poison)
+        .poison_o         (rc_poison_c)
       );
     end else begin : g_rc64
       rivet_tl_rc #(.DATA_W(AXI_DATA_WIDTH)) u_tl_rc (
@@ -1046,10 +1052,10 @@ module rivet_pcie_ctrl #(
         .tag_free_o       (rq_tag_free_p),
         .rx_abort_i       (tl_rx_abort),
         .tag_pend_i       (tag_pend_q),
-        .unexp_o          (rc_unexp),
+        .unexp_o          (rc_unexp_c),
         .cpl_done_o       (rc_cpl_done),
         .cpl_tag_o        (rc_cpl_tag),
-        .poison_o         (rc_poison)
+        .poison_o         (rc_poison_c)
       );
     end
   endgenerate

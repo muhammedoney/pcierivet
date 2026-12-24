@@ -103,6 +103,20 @@ module rivet_mac_eq
     end
   end
 
+  // clr_i comes from the next-state logic of the LTSSM and is late. The clear
+  // acts one cycle after the state entry; in that cycle the registers it clears
+  // are masked. No TS1 is lost: rivet_mac_os_rx shows none then.
+  logic clr_q;
+  always_ff @(posedge pclk_i or negedge rst_ni) begin
+    if (!rst_ni) clr_q <= 1'b0;
+    else         clr_q <= clr_i;
+  end
+`ifndef SYNTHESIS
+  always_ff @(posedge pclk_i)
+    if (rst_ni && clr_q && ((rx_ts1_i != '0) || (rx_break_i != '0)))
+      $error("rivet_mac_eq: a TS in the first cycle of a state");
+`endif
+
   logic [LANES-1:0]      tx_idle, ask_done, ec_run;
   logic [LANES-1:0][1:0] ec_rx;
   logic [LANES-1:0][1:0] txc, rxc;
@@ -118,6 +132,7 @@ module rivet_mac_eq
     // -------------------------------------------------------------------------
     logic [31:0] last_q;
     logic        seen_q, ec_run_q, same_q;
+    wire         same = same_q && !clr_q;
     wire [31:0]  rx = rx_eq_i[32*l +: 32];
 
     always_ff @(posedge pclk_i or negedge rst_ni) begin
@@ -126,7 +141,7 @@ module rivet_mac_eq
         seen_q   <= 1'b0;
         ec_run_q <= 1'b0;
         same_q   <= 1'b0;
-      end else if (clr_i || rx_break_i[l]) begin
+      end else if (clr_q || rx_break_i[l]) begin
         seen_q   <= 1'b0;
         ec_run_q <= 1'b0;
         same_q   <= 1'b0;
@@ -202,7 +217,7 @@ module rivet_mac_eq
               cmd_q <= '{use_preset: 1'b1, preset: start, default: '0};
               ini_q <= 1'b1;
               tx_q  <= T_PRESET;
-            end else if (st_answer && same_q && (last_q[1:0] == ec) &&
+            end else if (st_answer && same && (last_q[1:0] == ec) &&
                          (!asked_q || (rx_set != cmd_q))) begin
               cmd_q   <= rx_set;
               ini_q   <= 1'b0;
@@ -239,7 +254,7 @@ module rivet_mac_eq
           T_RELEASE: if (!txdone_q) tx_q <= T_IDLE;
           default:   tx_q <= T_IDLE;
         endcase
-        if (clr_i) begin
+        if (clr_q) begin
           asked_q <= 1'b0;
           ans_v_q <= 1'b0;
         end
@@ -271,11 +286,11 @@ module rivet_mac_eq
         ask_q     <= A_IDLE;
         partner_q <= PRESET_DEFAULT;
       end else begin
-        if (same_q && (last_q[1:0] == 2'd1))
+        if (same && (last_q[1:0] == 2'd1))
           partner_q <= (rx_set.preset <= PRESET_MAX) ? rx_set.preset : PRESET_DEFAULT;
         unique case (ask_q)
           A_IDLE:
-            if (st_ask && same_q && (last_q[1:0] == ec) &&
+            if (st_ask && same && (last_q[1:0] == ec) &&
                 ((rx_set.preset == partner_q) || rx_reject))
               ask_q <= A_ADAPT;
           A_ADAPT:   if (rxdone_q || !st_ask) ask_q <= A_RELEASE;
@@ -299,7 +314,7 @@ module rivet_mac_eq
         f[23:8] = {2'b00, lf_q, 2'b00, fs_q};
       else if (st_ask)
         f = {23'd0, 1'b1, partner_q, 1'b0, ec};
-      else if (st_answer && ans_v_q)
+      else if (st_answer && ans_v_q && !clr_q)
         f = {rej_q, ans_q.post, 2'b00, ans_q.main, 2'b00, ans_q.pre,
              ans_q.use_preset, ans_q.preset, 1'b0, ec};
     end
@@ -312,19 +327,24 @@ module rivet_mac_eq
 
   assign ready_o = &tx_idle;
 
+  logic [3:0] ec_all_q;
+  logic       done_q;
+  assign ec_all_o = clr_q ? '0 : ec_all_q;
+  assign done_o   = done_q && !clr_q;
+
   always_ff @(posedge pclk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      ec_all_o <= '0;
-      done_o   <= 1'b0;
+      ec_all_q <= '0;
+      done_q   <= 1'b0;
     end else begin
       for (int unsigned k = 0; k < 4; k++) begin
         logic all;
-        all = (lane_en_i != '0) && !clr_i;
+        all = (lane_en_i != '0) && !clr_q;
         for (int unsigned l = 0; l < LANES; l++)
           if (lane_en_i[l] && !(ec_run[l] && (ec_rx[l] == 2'(k)))) all = 1'b0;
-        ec_all_o[k] <= all;
+        ec_all_q[k] <= all;
       end
-      done_o <= st_ask && !clr_i && ((ask_done | ~lane_en_i) == {LANES{1'b1}});
+      done_q <= st_ask && ((ask_done | ~lane_en_i) == {LANES{1'b1}});
     end
   end
 
